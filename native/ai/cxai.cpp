@@ -12,7 +12,7 @@ static const OrtApi* s_api;
 static OrtEnv* s_env;
 static OrtSession* s_session[Slots];
 static OrtMemoryInfo* s_mem;
-static SRWLOCK s_run = SRWLOCK_INIT;   // one Run at a time: the DirectML provider does not take concurrent calls
+static SRWLOCK s_run = SRWLOCK_INIT;   // one call at a time: the DirectML provider takes no open or Run beside a Run
 
 // 0 = ok, else a stage code with the ORT status released.
 static int Fail(OrtStatus* st, int code)
@@ -26,9 +26,20 @@ extern "C" {
 // Open <model> in <slot> with onnxruntime.dll from <dir>: 0 when the DirectML session is up.
 // 1 no onnxruntime.dll, 2 no OrtGetApiBase, 3 the API version is too old, 4 env, 5 options,
 // 6 no DirectML provider (no D3D12 GPU), 7 the session refused the model, 8 memory info, 9 a bad slot.
+static int Open(int slot, const wchar_t* dir, const wchar_t* model);
+
 int cxai_open(int slot, const wchar_t* dir, const wchar_t* model)
 {
     if (slot < 0 || slot >= Slots) return 9;
+    AcquireSRWLockExclusive(&s_run);
+    int rc = Open(slot, dir, model);
+    ReleaseSRWLockExclusive(&s_run);
+    return rc;
+}
+
+// cxai_open's body; the caller holds s_run.
+static int Open(int slot, const wchar_t* dir, const wchar_t* model)
+{
     if (s_session[slot]) return 0;
     if (!s_api)
     {
