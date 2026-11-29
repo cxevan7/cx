@@ -29,6 +29,9 @@ internal static unsafe partial class Particles
     /// <summary>The class draws into the display-space glow layer, as the stock client adds it to its 8-bit target,
     /// and not into the linear scene: the additive class alone.</summary>
     internal static bool VkInGlow(int cls) => cls == VkAdd;
+    /// <summary>Class <paramref name="cls"/>'s colour is in the upscaler's input, so its reactive and velocity count there.
+    /// A jittered frame (<paramref name="jittered"/>) resolves the glow layer on its own, so that class claims no share.</summary>
+    internal static bool VkFeedsUpscaler(int cls, bool jittered) => !(jittered && VkInGlow(cls));
     /// <summary>The alpha cut of the punch-through class and of every other.</summary>
     internal const float VkPunchCut = PunchDiscard, VkNoCut = NoDiscard;
 

@@ -146,7 +146,8 @@ rule fails `run-demo.sh` (ADR 0030 §5):
 
 - the three constraints above, over every declared knob;
 - **`MaxUserRows = 14`**: User rows one submenu may hold, every group in it counted (link rows
-  excepted). Past that it is a wall of dials -- merge, or move tuning to Advanced.
+  and `ShowIf` rows excepted: a row shown only while its switch asks for it is that switch's detail).
+  Past that it is a wall of dials -- merge, or move tuning to Advanced.
 - **`DevWords = { "A/B", "debug", "diagnostic", "bisect" }`**: no User or Advanced row's label or
   help may contain one. A knob that needs those words is ChatOnly.
 - the command gate: `/settings` always dispatches; every generated `/<group>` only when
@@ -397,6 +398,9 @@ scrollbar, which the text width reserves and the thumb hit-test shares.
 | chat.enabled | Enable the CX chatbox | T | on | U | **R** | — | CX's own chat: multiple windows, tabs, portraits, tells routing. Off, the stock chat window runs. Takes effect at the next launch. |
 | chat.tellopen | When a tell arrives | D | nothing / open a tab / open a window · nothing | U | L | — | Where a tell from someone new lands: nowhere special, a new tab in the main window, or its own window. |
 | chat.notify | Desktop notification when a player speaks | T | **off** | U | L | — | While the game window is in the background, a line another player's character says to you (talk, whisper, shout, party, tell, or a DM speaking) shows as a desktop notification. Server messages, combat and feedback never do. |
+| chat.voicemenu | Voice command menu | D | over the chat window / in its own window · over the chat window | U | L | — | Where the menu V opens shows. Over the chat window, it fades in on top of the main chat window. In its own window, drag it by its title to anywhere on the screen and it opens there from then on. |
+| chat.voicegrow | Voice command menu grows | D | down / up · down | U | L | — | In its own window, which way the menu grows when a longer list opens. Up keeps its bottom edge where you put it. |
+| chat.voicex / voicey / voicebottom / voicew / voiceplaced | — | S, T | 0 / 0 / 0 / 0 / off | H | L | — | where the player dragged the voice command menu's own window, its bottom edge and the width they gave it, and whether they ever did |
 | chat.complete | Complete names with Tab | T | on | U | L | Typing | Tab finishes the name you started typing: the people and creatures around you, nearest first, then everyone online. Press Tab again for the next match, Shift+Tab for the one before. |
 | chat.markup | Colour emotes, speech and OOC | T | **off** | U | L | Typing | While you type, `*emotes*`, "speech" and ((out of character)) text take their own colours, so a missing closing `*` shows before you send. |
 | chat.mouse | Place the cursor with the mouse | T | on | U | L | Editing | Click in the typing bar to move the cursor, drag to select, double-click to select a word, triple-click for the whole line. Shift+click extends the selection. |
@@ -421,7 +425,7 @@ an item escaped with `\`.
 
 `/newwin` / `/closewin` stay (actions). Chat's `SettingsWindow` survives as the per-window
 editor: since CX-696 it *is* `KnobPanel` (a row `Source` + `Publish`, `SubFrac = 0`, `Modal`)
-with ONE category column -- *Window settings*, one entry per kept tab, *Add new tab...* -- and
+with ONE category column -- *Window settings*, one entry per tab (ephemeral Tell tabs stay hidden), *Add new tab...* -- and
 the font rows are the window's own (`w<N>.font` / `w<N>.typeface`, absent = follow `ui.font` /
 `ui.typeface`; `w<N>.outline` off / thin / thick), drawn from a face of its own on the shared
 sheet. Its *Background* section holds only the fill's shape — `bgmode`, and for a gradient the
@@ -490,6 +494,7 @@ takes no pointer. *Click-through* (`w<N>.clickthrough`) is a row of every window
 | radial.lock | Lock the layout | T | off | U | L | — | Rows cannot be dragged and right-clicking one opens no edit popup. Turn off to rearrange again. |
 | radial.mode | Submenus | D | Cascade beside the row / Drill down in place · cascade | U | L | — | Cascade: a submenu opens beside its row, on hover. Drill down: it replaces the list where it is, on click, with a Back row on top -- the pointer never travels. |
 | radial.opacity | Opacity | S | 0.2–1 step 0.05 · 1 | U | L | Look | The whole menu's opacity. Its colours follow Interface > Look. |
+| radial.size | Size | S | 0.75–3 × step 0.05 · 1 | U | L | Look | Scale over the UI scale for the whole menu: rows, icons, text and margins. The menu shrinks itself to fit the screen. |
 | radial.anim | Animate | T | on | U | L | Animation | Lists fade and slide in as they open. |
 | radial.dwell | Submenu delay | S | 0–600 ms step 10 · 250 | A | L | — | Cascade only: how long the pointer rests on a row before its submenu opens; 0 opens it at once. |
 | radial.animms | Animation length | S | 40–400 ms step 10 · 120 | A | L | Animation | How long a list takes to appear. |
@@ -936,12 +941,12 @@ between Driving and the other one you picked. Each mode keeps its own settings h
 | `<mode>.right` | Right-drag looks around | T | off | U | L | Mouse-look | Hold the right button and drag to orbit; a still right-click still opens the radial menu. |
 | `<mode>.sens` | Sensitivity | S | 0.05–20 × step 0.05 · 1 | U | L | Mouse-look | 1 matches the stock middle-drag. |
 | `<mode>.invert` | Invert vertical | T | off | U | L | Mouse-look | Dragging up tilts the view down. |
-| `<mode>.action` | Action camera | T | off | U | L | Action camera | Hides the cursor and pins it to a crosshair in the centre of the screen. Moving the mouse turns the camera; whatever the crosshair points at is what you hover, tooltip and click. Left-click acts on it, a right-click opens its menu. Alt frees the cursor; the toggle key switches the camera on and off. |
-| `<mode>.actionkey` | Action camera toggle key | X | `]` | U | L | Action camera | An SDL key name (F8, Tab, Backspace, Z...) or Mouse4 / Mouse5 for the thumb buttons. Blank binds nothing. |
+| `<mode>.action` | Action camera | T | off | U | L | Action camera | Hides the cursor and pins it to a crosshair in the centre of the screen. Moving the mouse turns the camera; whatever the crosshair points at is what you hover, tooltip and click. Left-click acts on it, a right-click opens its menu. The cursor key frees the cursor; the toggle key (`actioncam.key`) switches it on and off in whichever mode you are in. |
 | `<mode>.pitchcurve` | Tilt down when zoomed out | S | −10–10 °/m step 0.5 · 0 | A | L | View | Degrees of extra tilt per metre of zoom past the reference distance. Negative lowers the angle instead. 0 leaves the tilt where you put it. |
 | `<mode>.siderun` | Turn keys run sideways | T | off | A | L | Movement | With *Face where the camera looks* on: the turn keys run you sideways instead of turning you and the camera. Locked on a target this is always so. |
 | `<mode>.rate` | Recenter speed | S | 1–720 °/s step 5 · 360 | A | L | Movement | Fastest swing behind your movement; it eases in near the target. |
 | `<mode>.assist` | Aim assist | T | on | A | L | Action camera | The crosshair snaps its aim to the nearest creature, placeable or door within a few pixels of the centre. The camera never moves; only what you point at changes. |
+| `<mode>.cursorkey` | Cursor key | X | `Alt` (either Alt) | U | L | Action camera | Held under the action camera, frees the cursor for the game's panels; with `alttoggle` on, a tap frees it until the next tap. An SDL key name or Mouse4 / Mouse5; blank binds nothing. Swallowed while the camera's gate is open, except a modifier key, which the game still sees. The row shows only while that mode's `action` is on (`Knob.ShowIf`); chat reaches it either way. |
 | `<mode>.autotarget` | Cast at the crosshair | T | on | A | L | Action camera | A spell, feat or item that asks you to pick a target fires straight away on whatever the crosshair is pointing at. A ground-targeted spell still asks you to aim it. |
 | `<mode>.headtrack` | Head follows the crosshair | T | on | A | L | Action camera | Your character turns their head toward whatever you are aiming at. Only you see it. |
 | `<mode>.pinyaw / pinpitch / pindist / pitchref / lagrot / lagzoom / deadzone / idle / grace / idlerate / keyturn / hz / turn / threshold / alttoggle / assistpx / feedback / headyaw / headpitch` | — | T, S | as declared | C | L | — | the view held for a repeatable measurement (-1 = off), the two lag keys *Smoothing* carries, the recenter and heading-send tuning, and the action camera's fine dials |
@@ -966,6 +971,13 @@ mode's master is on. Mouse-look is a per-mode toggle, not a group of its own.
 
 `Leave()` restores FOV when `free.fov` was set.
 
+The same submenu holds group `actioncam` (513, *Action camera*), no master: the one toggle key for every camera mode. It flips the live mode's `<mode>.action` and binds nothing in a mode whose `<mode>.enabled` is off, where that mode's action camera stays off too.
+
+| key | label | kind | range · default | tier | eff | section | help |
+|---|---|---|---|---|---|---|---|
+| actioncam.key | Action camera toggle key | K | Unbound | U | L | — | Switches the action camera on and off in the camera mode you are in, when that mode's CX camera is on. A key or Mouse4 / Mouse5. An upgrade keeps the key the old per-mode `actionkey` held (Top Down's, else Chase Cam's, else Driving's, else `]`), once. |
+| actioncam.migrated | — | T | off | H | L | — | Set once that upgrade has run, so a key the player clears stays cleared. |
+
 **Targeting** — group `tabtarget` (520). Master = the whole mode; off = stock Tab and stock
 clicks, the lock and any pending preview cast dropped on the off edge. With it on, its cast
 mode supersedes the mode's `autotarget`. Header: "Clicking a creature only picks it as your
@@ -975,10 +987,10 @@ target; the walk, attack or talk a click used to start is not sent. …"
 |---|---|---|---|---|---|---|---|
 | tabtarget.enabled | Enable tab-target mode | T | **off** | U | L | — | MMO-style targeting: pick one target with Tab or a left-click, then quickbar spells, feats, items and the attack button fire at it with no second click. Off, Tab and clicks are the stock ones. |
 | tabtarget.cast | Cast mode | D | Normal / Quick / Quick with preview · Quick | U | L | — | Normal: press the button, then click a target, as the game always did. Quick: the button fires at once -- at your target, or with none at what the cursor points at; a ground spell lands at the cursor. Quick with preview: hold the button to see the game's own targeting preview, release to fire; right-click or Escape before release cancels. |
-| tabtarget.cyclekey | Cycle key | X | Tab | U | L | — | Locks the candidate nearest the centre of the screen, then steps through the others. Shift with it steps back. An SDL key name. |
-| tabtarget.clearkey | Clear key | X | Backspace | U | L | — | Drops the lock. Blank binds nothing. |
+| tabtarget.cyclekey | Cycle key | K | Tab | U | L | — | Locks the candidate nearest the centre of the screen, then steps through the others. Shift with it steps back. Keys only, no thumb button. |
+| tabtarget.clearkey | Clear key | K | Backspace | U | L | — | Drops the lock. Keys only. |
 | tabtarget.camera | After picking a target | D | Nothing / Turn the camera to it / Lock the camera on it · Turn | U | L | — | Turn: the camera swings once to look at the new target. Lock on: it keeps looking at the target as you both move, until you press the lock key; the turn and strafe keys then run you sideways around the target. |
-| tabtarget.lockkey | Lock-on key | X | F | U | L | — | Locks the camera on the creature nearest the middle of the screen (it becomes your target); pressed while locked on, lets go. |
+| tabtarget.lockkey | Lock-on key | K | F | U | L | — | Locks the camera on the creature nearest the middle of the screen (it becomes your target); pressed while locked on, lets go. Keys only. |
 | tabtarget.filter | Tab cycles | D | Hostile creatures / All creatures · Hostile creatures | U | L | — | Hostile only keeps allies and townsfolk out of a fight; all creatures lets you lock an ally for a heal. |
 | tabtarget.objects | Include placeables and doors | T | off | U | L | — | Tab can also lock a lever, chest or door. |
 | tabtarget.range | Maximum range | S | 5–80 m step 1 · 30 | U | L | — | Tab ignores anything farther from you than this. |
@@ -1008,6 +1020,27 @@ Master off gates `Fire/Emit`, `Prompt` (an open modal is `Reset`) and capture; n
 `PresentToken`/`ArmSet` keep being consumed so re-enable is instant. *Forget every server* =
 wipe every `[token=…]` section (no packet; #418's fail-closed rule) plus, in session, today's
 Revoke-all. Both revoke rows confirm on a second click within 3 s. `MaxArmed` stays a const.
+
+**Interact** — group `interact` (545), its own submenu beside Hotkeys. Kind K is a press-to-bind
+key row: a press waits for a key or a thumb button, Backspace unbinds, a key in use warns first.
+
+| key | label | kind | range · default | tier | eff | section | help |
+|---|---|---|---|---|---|---|---|
+| interact.enabled | Enable the Interact keys | T | on | U | L | — | One key acts on the nearest thing worth acting on: an exit, loot, an item, a door or someone to talk to, as clicking it would. Off, every Interact key reaches the game. |
+| interact.key | Interact | K | Unbound | U | L | Keys | Runs every rule below in order and acts on the first thing that qualifies. |
+| interact.transitionkey | Transition | K | Unbound | U | L | Keys | Takes an area transition within 2m. |
+| interact.lootkey | Loot | K | Unbound | U | L | Keys | Opens the nearest corpse or body bag within 10m. |
+| interact.pickupkey | Pick up | K | Unbound | U | L | Keys | Picks up the nearest item on the ground within 10m. |
+| interact.doorkey | Door | K | Unbound | U | L | Keys | Opens the nearest closed door within 10m. |
+| interact.talkkey | Talk | K | Unbound | U | L | Keys | Talks to the nearest friendly or neutral creature within 10m. |
+| interact.transition | Area transitions | T | on | U | L | The Interact key runs | An exit within 2m comes before everything else. |
+| interact.loot | Loot | T | on | U | L | The Interact key runs | A corpse or body bag you can loot, within 10m. |
+| interact.pickup | Pick up | T | on | U | L | The Interact key runs | An item on the ground, within 10m. |
+| interact.door | Doors | T | on | U | L | The Interact key runs | A closed door, within 10m. |
+| interact.talk | Talk | T | on | U | L | The Interact key runs | A friendly or neutral creature outside your party, within 10m. |
+| interact.feedbacktext | Show a line | T | on | U | L | When nothing qualifies | A short line at the top of the screen says why nothing happened. |
+| interact.feedbacksound | Play a sound | T | on | U | L | When nothing qualifies | A quiet sound plays. |
+| interact.sound | Sound | X | gui_nowalk | U | L | When nothing qualifies | The sound's resref. The default is the one the game plays when it refuses a move. The row shows only while `interact.feedbacksound` is on (`Knob.ShowIf`); chat reaches it either way. |
 
 ### 4.6 Quality presets
 
@@ -1095,6 +1128,7 @@ is not "the stock one draws", it is "nothing draws". The caveat is what the buil
 | Mouse-look | `<mode>.mouselook` | U · live | `Release()` on the off edge; per mode, not a group. |
 | Tab-target | tabtarget.enabled | U · live | off (the default) = stock Tab and clicks; the lock and a pending preview cast drop on the off edge. |
 | Hotkeys | hotkeys.enabled | U · live | gate the actions, never the hooks or the advertise. |
+| Interact | interact.enabled | U · live | off = every Interact key reaches the game; no line, no sound. |
 | General, About, Preset, Lights, Ambient occlusion, Effects, Image, Free camera | none | — | the header says why. |
 
 Framework facts: the window registry is immutable after frame 1, so every live hide is a

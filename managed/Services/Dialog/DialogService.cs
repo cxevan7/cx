@@ -9,6 +9,7 @@ using CX.Framework;
 using CX.Services.Chat;
 using CX.Services.Chat.Core;
 using CX.Services.Chat.Render;
+using CX.Services.Interact;
 using CX.Ui;
 
 namespace CX.Services.Dialog;
@@ -88,6 +89,9 @@ public sealed unsafe partial class DialogService : IExtenderService
     // ---- grab / pointer (input thread) ----
     private enum Grab { None, Move, Resize, Scroll, SelectText }
     private static Grab _grab;
+
+    /// <summary>True while the dialog window is being moved or resized, the drags that snap to the grid.</summary>
+    internal static bool Placing => _grab is Grab.Move or Grab.Resize;
     private static float _gx, _gy, _gw, _gh, _gScroll;
     private static bool _pressConsumed;
     private static int _lastMx, _lastMy;
@@ -164,10 +168,11 @@ public sealed unsafe partial class DialogService : IExtenderService
     /// <summary>The ownership boundary. Off, or CX's window cannot paint this node: the node is the stock panel's
     /// -- CX's window fades if it was up and the engine call runs, making its panel at <c>+0x70</c> if it has none.
     /// On: CX's; a stock panel still up from an off interlude is torn down first through the engine's own
-    /// <c>CloseDialog</c>.</summary>
+    /// <c>CloseDialog</c>. Either way the dialog's owner, <paramref name="dialogId"/>, opened a conversation for Interact.</summary>
     [UnmanagedCallersOnly]
     private static long OnShowEntry(IntPtr self, IntPtr text, uint dialogId, uint speakerId)
     {
+        InteractInput.ConversationOpened(dialogId);
         string? blocked = DialogKnobs.Enabled.V ? PaintBlocked(self) : null;
         if (!DialogKnobs.Enabled.V || blocked != null)
         {
@@ -440,9 +445,6 @@ public sealed unsafe partial class DialogService : IExtenderService
         return true;
     }
 
-    /// <summary>SDL_Keymod LCTRL | RCTRL (matches HotkeyInputService), for the Ctrl+C copy chord.</summary>
-    private const int KmodCtrl = 0x00C0;  // not-an-offset: SDL key/event code
-
     /// <summary>The SDL keycode Escape arrives as.</summary>
     private const uint EscapeKey = 0x1B;   // not-an-offset: SDL key/event code
 
@@ -453,7 +455,7 @@ public sealed unsafe partial class DialogService : IExtenderService
     {
         if (!_visible) return false;
         if (sdlKey == EscapeKey) { if (_open) SendEscape(); SoftClose(); return true; }
-        if ((mods & KmodCtrl) != 0 && sdlKey == 0x63) { Copy(); return true; }   // Ctrl+C: selection, else whole node text
+        if ((mods & SdlKeymod.Ctrl) != 0 && sdlKey == 0x63) { Copy(); return true; }   // Ctrl+C: selection, else whole node text
         if (!_open) return true;                                  // await-node gap: swallow digits (no selection yet)
         if (sdlKey == 0x30) { Select(9); return true; }
         if (sdlKey >= 0x31 && sdlKey <= 0x39) { Select((int)sdlKey - 0x31); return true; }
@@ -1099,14 +1101,22 @@ public sealed unsafe partial class DialogService : IExtenderService
     private static void DrawPlain(VertexBatch b, GlyphAtlas atlas, string s, float x, float baseline, uint rgb)
         => DrawPlainClipped(b, atlas, s, x, baseline, rgb, float.MaxValue);
 
-    /// <summary>Draw a plain string, stopping (with an ellipsis) once the pen would pass <paramref name="maxX"/>.</summary>
+    /// <summary>Draw one line, its colour tokens applied over <paramref name="rgb"/>, stopping (with an ellipsis) once
+    /// the pen would pass <paramref name="maxX"/>.</summary>
     private static void DrawPlainClipped(VertexBatch b, GlyphAtlas atlas, string s, float x, float baseline,
                                          uint rgb, float maxX)
     {
-        float r = ((rgb >> 16) & 0xFF) / 255f, g = ((rgb >> 8) & 0xFF) / 255f, bl = (rgb & 0xFF) / 255f;
+        var pen = new ColorTokens.Pen(stackalloc uint[ColorTokens.MaxDepth], rgb);
         float penX = x;
-        foreach (System.Text.Rune ru in s.EnumerateRunes())
+        int i = 0;
+        while (i < s.Length)
         {
+            int token = pen.Step(s, i);
+            if (token > 0) { i += token; continue; }
+            System.Text.Rune.DecodeFromUtf16(s.AsSpan(i), out System.Text.Rune ru, out int used);
+            i += used;
+            uint c = pen.Rgb;
+            float r = ((c >> 16) & 0xFF) / 255f, g = ((c >> 8) & 0xFF) / 255f, bl = (c & 0xFF) / 255f;
             float adv = atlas.TryGet(ru.Value, out Glyph gl) ? gl.Advance : atlas.AdvanceOf(ru);
             if (penX + adv > maxX)
             {

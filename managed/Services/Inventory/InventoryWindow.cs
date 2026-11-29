@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using CX.Engine;
 using CX.Framework;
 using CX.Ui;
 using static CX.Ui.PanelChrome;
@@ -49,7 +50,6 @@ internal sealed partial class InventoryWindow
     /// <summary>Pointer travel before a press becomes a drag (design px).</summary>
     private const float DragSlop = 4f;
     private const int ButtonLeft = 1, ButtonRight = 3;
-    private const int KmodCtrl = 0x00C0, KmodShift = 0x0003;                                      // not-an-offset: SDL KMOD_CTRL / KMOD_SHIFT
     /// <summary>The refusal of a drop onto a page the server has not sent yet.</summary>
     private const string Loading = "That page is still loading.";
     /// <summary>A move the server has not answered within this is forgotten (the item draws where the engine says).</summary>
@@ -301,6 +301,13 @@ internal sealed partial class InventoryWindow
         if (!Scrolled) Top = _target;
     }
 
+    /// <summary>Whether the server has sent the worn slots this login: it sends them only while the window is open with no
+    /// container, so until then an empty slot is one not sent yet and draws the loader.</summary>
+    private bool _wornSent;
+
+    /// <summary>A new login: the worn slots wait for the server again.</summary>
+    public void WornUnsent() => _wornSent = false;
+
     /// <summary>The backpack pages with a row on screen.</summary>
     public void BagView(out int first, out int last)
     {
@@ -320,6 +327,8 @@ internal sealed partial class InventoryWindow
         float dt = _tickAt == 0 ? 0f : Math.Min(0.1f, (now - _tickAt) / (float)Stopwatch.Frequency);
         _tickAt = now;
         if (!Open) return;
+        if (!Loot.Open) _wornSent = true;
+        if (Model.BackpackChanged()) Model.Stale();
         TakeAllTick(now);
         LootTick(dt);
         if (!Scrolled) return;
@@ -429,14 +438,14 @@ internal sealed partial class InventoryWindow
             else DoubleClick(oid, px, py);
             return true;
         }
-        if ((mods & KmodCtrl) != 0)
+        if ((mods & SdlKeymod.Ctrl) != 0)
         {
             if (loot) TakeAuto(oid);
             else QuickMove(oid);
             return true;
         }
         if (ReadOnly) return true;
-        if (!loot && (mods & KmodShift) != 0 && Info(oid) is { Stackable: true, Stack: > 1 } stack)
+        if (!loot && (mods & SdlKeymod.Shift) != 0 && Info(oid) is { Stackable: true, Stack: > 1 } stack)
         {
             Act?.Invoke(new InvAction(InvActKind.Split, oid, X: stack.Stack / 2));
             return true;
@@ -508,7 +517,7 @@ internal sealed partial class InventoryWindow
             Act?.Invoke(new InvAction(InvActKind.Close));
             return true;
         }
-        if (key == KeyF && (mods & KmodCtrl) != 0 && SearchOn && _search.On) { SearchFocused = true; return true; }
+        if (key == KeyF && (mods & SdlKeymod.Ctrl) != 0 && SearchOn && _search.On) { SearchFocused = true; return true; }
         if (SearchFocused)
         {
             if (key == KeyReturn) SearchFocused = false;

@@ -36,6 +36,8 @@ internal static unsafe partial class PostStack
         /// <summary>The history images' move-back count the resolve last saw: a move starts their contents over.</summary>
         public int HistMoves;
         public int W, H, VelW, VelH, HistW, HistH, Cur, FsrW, FsrH;
+        /// <summary>The frame whose velocity <see cref="Vel"/> holds; -1 before the first.</summary>
+        public int VelSeq = -1;
         /// <summary>The exposure last written into <see cref="FsrExposure"/>; NaN before the first.</summary>
         public float FsrExposureSet = float.NaN;
         public bool HistValid, Up;
@@ -95,6 +97,13 @@ internal static unsafe partial class PostStack
         FbPostStage.DropProgram();
     }
 
+    /// <summary>This frame's velocity, render size, with the movers in it; null on a frame neither TAA nor FSR painted one.</summary>
+    internal static ImageId VkVelocity => _vk.VelSeq == AlloyRenderer.FrameSeq ? _vk.Vel : default;
+
+    /// <summary>Can the stack draw its stages this frame: switched on, with the engine's shader parameters to read? The
+    /// taa stage is one, so a frame without them draws unjittered.</summary>
+    internal static bool StagesDraw => Post.Stack.V && _gspI != null;
+
     /// <summary>Is the Vulkan taa stage refused on this device? The frame then draws unjittered.</summary>
     internal static bool TaaVkFailed => (_vk.TaaTried && _vk.Taa == null) || (_vk.MotionTried && _vk.Motion == null);
 
@@ -119,7 +128,7 @@ internal static unsafe partial class PostStack
         int live = 0;
         string missing = "";
         bool taa = false;
-        if (Post.Stack.V && _gspI != null)
+        if (StagesDraw)
             for (int i = 0; i < _stages.Length; i++)
             {
                 Stage st = _stages[i];
@@ -164,16 +173,22 @@ internal static unsafe partial class PostStack
         if (!AlloyRenderer.VkWeatherLate(vk, cl, over ? wx : hdr, over, wide ? dw : viewport[2], wide ? dh : viewport[3], near, far, log))
             return false;
         ImageId vel = taa || fsr ? s.Vel : default;
+        ImageId layer = AlloyRenderer.VkGlowLayer;
+        ImageId held = (fsr || taa) && !layer.IsNull
+            ? AlloyRenderer.VkGlowResolve(vk, cl, layer, depth, depthW, depthH, *vpClean, fsr ? s.FsrReset : !s.HistValid, log)
+            : default;
+        PostChainVk.GlowInput glow = !held.IsNull ? PostChainVk.GlowInput.Resolved(held)
+                                   : taa ? PostChainVk.GlowInput.Resolved(layer) : PostChainVk.GlowInput.Shifted(layer);
         PostChainVk.SkyInput sky = (fsr ? FsrSkyVk(vk, cl, depth, s.Vel, depthW, depthH, dw, dh, s.FsrReset, log)
                                         : new PostChainVk.SkyInput(depth)) with { Fogged = s.SkyFogged };
         if (live == 0)
         {
             if (fsr) MotionVectors.RollHistory();
-            return PostChainVk.Record(vk, cl, hdr, sky, vk.Screen(), true, viewport, display, vel, log);
+            return PostChainVk.Record(vk, cl, hdr, sky, glow, vk.Screen(), true, viewport, display, vel, log);
         }
         int* pair = stackalloc int[4] { 0, 0, s.W, s.H };
         // the pair is exactly s.W x s.H and the resolve draws all of it, so nothing of the clear would survive
-        if (!PostChainVk.Record(vk, cl, hdr, sky, s.A, false, viewport, pair, vel, log, LoadOp.DontCare)) return false;
+        if (!PostChainVk.Record(vk, cl, hdr, sky, glow, s.A, false, viewport, pair, vel, log, LoadOp.DontCare)) return false;
         ImageId read = s.A, write = s.B;
         int left = System.Numerics.BitOperations.PopCount((uint)live);
         for (int i = 0; i < _stages.Length; i++)
@@ -346,6 +361,7 @@ internal static unsafe partial class PostStack
         AlloyRenderer.VkWeatherMotion(vk, cl, s.Vel, w, h, vp, prev, log);
         AlloyRenderer.VkParticleMotion(vk, cl, s.Vel, w, h, prev, log);
         cl.EndLabel();
+        s.VelSeq = AlloyRenderer.FrameSeq;
         return true;
     }
 

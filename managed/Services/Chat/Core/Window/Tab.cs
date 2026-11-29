@@ -16,9 +16,6 @@ public sealed class Tab
     /// The name is stable across relogs; the live PlayerId is resolved fresh on each send.</summary>
     public string PinnedName = "";
 
-    /// <summary>Explicitly kept by the user (pin button). Only meaningful on Tell-only tabs.</summary>
-    public bool Kept;
-
     /// <summary>New messages arrived while this tab was not active. Cleared on focus.</summary>
     public bool Unread;
 
@@ -31,17 +28,17 @@ public sealed class Tab
     /// typing moves to another tab, taken back when typing returns here. Session memory, not persisted.</summary>
     public string Draft = "";
 
-    /// <summary>A Tell-only tab that hasn't been explicitly kept. Shows a close-X + pin button,
-    /// excluded from the persisted layout. Structural: any Tell-only tab is ephemeral until pinned.</summary>
-    public bool Ephemeral => ChannelMask == 0x002 && !Kept;
+    /// <summary>A Tell tab (Tell-only or player-pinned). Always ephemeral: shows a close-X when not the lone
+    /// tab, hidden from settings, and excluded from the persisted layout.</summary>
+    public bool Ephemeral => ChannelMask == 0x002 || PinnedName.Length > 0;
 
     public Tab(string label, uint channelMask, uint? playerId = null)
     { Label = label; ChannelMask = channelMask; PlayerId = playerId; }
 
     /// <summary>Does a line show in this tab? Includes outbound Tell echoes whose recipient matches
-    /// <see cref="PinnedName"/> (two-sided conversation).</summary>
+    /// <see cref="PinnedName"/> (two-sided conversation), and lines its sender sent under an id from before a relog.</summary>
     public bool Matches(ChatLine line)
         => (ChannelMask & line.Channel) != 0
            && (!PlayerId.HasValue || line.PlayerId == PlayerId.Value
-               || (PinnedName.Length > 0 && line.TellRecipient == PinnedName));
+               || (PinnedName.Length > 0 && (line.TellRecipient == PinnedName || line.SenderName == PinnedName)));
 }

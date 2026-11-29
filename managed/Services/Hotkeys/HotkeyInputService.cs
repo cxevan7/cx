@@ -21,13 +21,6 @@ public sealed unsafe class HotkeyInputService : IExtenderService
     private static volatile bool _typing;   // the vanilla chat prompt has focus (chat master off); input thread
     private static readonly Dictionary<int, long> _lastSent = new();
 
-    // SDL_Keymod bits. Ctrl/Shift take both sides; Alt is LALT ONLY -- RALT is AltGr (accented
-    // chars; on Windows AltGr = LCTRL+RALT), so binding it would hijack normal typing.
-    // ponytail: expose RAlt only if someone genuinely wants an AltGr chord.
-    private const int KmodShift = 0x0003;   // not-an-offset: SDL key/event code; LSHIFT | RSHIFT
-    private const int KmodCtrl  = 0x00C0;   // not-an-offset: SDL key/event code; LCTRL | RCTRL
-    private const int KmodLAlt  = 0x0100;   // not-an-offset: SDL key/event code; LALT only
-
     // Vanilla chat-focus trampolines (chat master off only).
     private static SetFocusChatPromptFn _chatOnOrig;
     private static ChatHandleLMouseDownFn _clickOrig;
@@ -50,7 +43,7 @@ public sealed unsafe class HotkeyInputService : IExtenderService
 
         // the framework input layer owns raw capture. Hotkeys are a chord consumer at tier 2 -- fired only
         // when no window consumed the key and the chord gate is clear (the arbiter's job). No raw hooks here.
-        UiHost.AddChordConsumer(new Consumer());
+        UiHost.AddChordConsumer(Chord);
         log.Info("HotkeyInputService: registered as a chord consumer (framework owns raw capture)");
         // Vanilla-prompt typing observer. With the chatbox up ChatService SKIPS the chat-focus openers
         // (suppressing vanilla) and owns the keyboard through the arbiter, so these must NOT also install
@@ -70,11 +63,14 @@ public sealed unsafe class HotkeyInputService : IExtenderService
     private static int ModsFrom(int m)
     {
         int bits = 0;
-        if ((m & KmodCtrl)  != 0) bits |= HotkeyProtocol.ModCtrl;
-        if ((m & KmodShift) != 0) bits |= HotkeyProtocol.ModShift;
-        if ((m & KmodLAlt)  != 0) bits |= HotkeyProtocol.ModAlt;
+        if ((m & SdlKeymod.Ctrl)  != 0) bits |= HotkeyProtocol.ModCtrl;
+        if ((m & SdlKeymod.Shift) != 0) bits |= HotkeyProtocol.ModShift;
+        if ((m & SdlKeymod.LAlt)  != 0) bits |= HotkeyProtocol.ModAlt;
         return bits;
     }
+
+    /// <summary>Hotkeys' one chord consumer, registered once the symbols resolve.</summary>
+    internal static readonly IChordConsumer Chord = new Consumer();
 
     /// <summary>The chord-consumer face of hotkeys (the default path). The framework input layer owns raw
     /// capture, precedence, the auto-repeat gate, and every environmental gate; this consumer only maps a
@@ -84,13 +80,14 @@ public sealed unsafe class HotkeyInputService : IExtenderService
     {
         public int Priority => 2;
 
-        /// <summary>Arbiter query: true when some armed code shares this base key. Off master: nothing is
-        /// wanted, the key reaches the game only.</summary>
+        /// <summary>Arbiter query: true when some armed code shares this base key, a mouse button asked as key -button
+        /// matching its mouse code. Off master: nothing is wanted, the key reaches the game only.</summary>
         public bool WantsKey(int key)
         {
             if (!Hotkeys.Enabled.V) return false;
+            int wire = key < 0 ? HotkeyProtocol.MouseBase - key : key;
             foreach (int code in HotkeyStore.Armed)
-                if ((code & ~HotkeyProtocol.ModMask) == key) return true;
+                if ((code & ~HotkeyProtocol.ModMask) == wire) return true;
             return false;
         }
 

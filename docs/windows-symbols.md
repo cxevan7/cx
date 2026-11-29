@@ -61,6 +61,7 @@ deriving anything — required, or the RVAs point into a different build.
 | `CGuiInGameChatPrompt::HandleLMouseDownGuiEvent` | `0x87b450` | Notify event enum **1** (matches Linux) |
 | `CGuiInGameChatPrompt::HandleLoseKeyboardFocusLMouseDownGuiEvent` | `0x87b4b0` | Notify event enum **2** (matches Linux) |
 | `TurnOffKeyboardModal()` | `0x6e5d80` | decompile of `CGuiEdit::SetFocus` (exported): the call right after `CExoInput::KeyboardModeOn`; body reads `*(*g_pAppManager+8)`, resets modal keys, clears the WASD drive latch + sends `AbortDriveControl` (#34) |
+| `CClientExoAppInternal::UpdateQuickBarAppearance()` | `0x6f35d0` | a caller of `CExoInput::GetModalKeys` (`0x14016eb00`): reads modal keys [2] and [3], then sets the quickbar's button set to 1, 2 or 0 (#398) |
 | `operator new(size_t)` (consent modal alloc) | `0xc10324` | `_malloc_base` + `_callnewh` loop (VS2017/2019 release); the exact allocator the ExitButton `CPanelOkCancel` spawn calls |
 | `CGuiInGame::AppendToMsgBuffer` | `0x6f68d0` | unique strings `"[CHAT WINDOW TEXT] [%s] %s\n"` + `"AppendToMsgBuffer"` (guiingame.cpp:0x2a3). **Win64 ABI: 6th arg is `CResRef*`** (17-byte aggregate -> pointer to a caller copy) |
 | `CGuiInGameChatWindow::AppendToChatBuffer` | `0x879080` | the 6-arg callee AppendToMsgBuffer calls twice (once per window); shares `"BUT_CHAT_REPLY"` with SetFilter |
@@ -297,6 +298,17 @@ against the Linux decompile; the two ctors were already paired above. `anchors.t
 | `CClientSpellMenu::RadialMenuCast(long)` @0x6efb10 | `0x9a4540` | as before (the `PerformCastSpell` unpack) |
 | `CClientSpellMenu::RadialMenuCastSpellLikeAbility(long)` @0x6efbc0 | `0x9a4610` | next function; `SetButtonSpellLikeAbility` twin on `+0x890`, `PerformCastSpellLikeAbility(spell & 0xffff, level)` |
 | `CClientSpellMenu::RadialMenuUseFeat(long)` @0x6f0050 | `0x9a4770` | `"RadialMenuUseFeat"` / `guispellmenu.cpp:0x7eb`; `+0x88c` / `+0x880` |
+
+### Voice command menu -- the quick chat hooks, build `0x68e408bc`
+
+None of these is exported. The quick chat class sits in one block after its constructor, which is the
+only cross-reference to the string `"QUICKCHAT"` (`0x835cf0`); each method was confirmed by body against Linux.
+
+| Linux | Windows rva | Evidence |
+|---|---|---|
+| `CQuickChat::Activate()` @0x841330 | `0x836680` | the one callee of `CClientExoAppInternal::QuickChatActivate` (`0x6de350`) on `internal+0x178`; same calls as Linux |
+| `CQuickChat::UnHide()` @0x8414b0 | `0x836f10` | called from `UnHideQuickChat` (`0x6acda0`); tests the panel's hidden bit, then `CGuiPanel::UnHide` and keyboard capture |
+| `CQuickChat::HandleGuiMouseSelection(int)` @0x841050 | `0x8369e0` | the constructor stores it in the panel's mouse callback slot (`+0x510`; Linux `+0x5b0`) |
 | `CClientSpellMenu::TargetIsValid(uint)` @0x6f0450 | `0x9a4910` | `GetSpell`, `+0x898 & spell+0x50`, the type-byte ladder 5 / 6 / 0xa / 9 / 7 |
 | `CGuiCreatureMenu::CGuiCreatureMenu(CNWCCreature*, Vector)` @0x73f110 | `0x98e140` | `(this, creature, Vector*)`; `sizeof` `0x840` from `operator_new` at its caller |
 | `CClientSpellMenu::CClientSpellMenu(Vector, uint, CGuiQuickButton*, int)` @0x6f1650 | `0x9a10e0` | `(this, Vector*, target, btn, build)`; stores `+0x880/+0x888/+0x88c/+0x890` after the player-creature-with-stats guard |

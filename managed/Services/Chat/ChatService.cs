@@ -69,6 +69,7 @@ public sealed unsafe partial class ChatService : IExtenderService
         InputWindowApprovedExamples.SelfCheck(log);
         ClickThroughApprovedExamples.SelfCheck(log);
         WindowPickerApprovedExamples.SelfCheck(log);
+        VoiceMenuRegressions.SelfCheck(log);
         if (!Enabled)   // chat.enabled=0 at boot: install nothing -> the stock chat window runs
         {
             log.Info("ChatService: chat.enabled=0 -- standing down, vanilla chat left intact (/chat enabled 1 + relaunch)");
@@ -176,7 +177,7 @@ public sealed unsafe partial class ChatService : IExtenderService
             // anywhere in it (nwserver SendServerToPlayerChatMessage case 4), so the name comes from what we sent.
             string tellRecip = (channel & 0x002) != 0 && _playerResolver?.LocalIngestId() == playerId
                 ? TellTarget.TakeEcho(raw) : "";
-            string speaker = hasPortrait != 0 ? _playerResolver?.NameOf(playerId) ?? "" : "";
+            string speaker = hasPortrait != 0 || (channel & InboundChannel.Tell) != 0 ? _playerResolver?.NameOf(playerId) ?? "" : "";
             var line = new ChatLine(channel, speaker, playerId, portraitRef,
                 ColorRunParser.Parse(raw), DateTime.UtcNow, raw, GameNow(), tellRecip);
             // Tells are rare + this path is cold: log every one unconditionally (throttle covers the rest).
@@ -229,6 +230,20 @@ public sealed unsafe partial class ChatService : IExtenderService
 
     /// <summary>Swap the layout the hit-test and input read, handing back the one it replaces: a self-check's fixture seam.</summary>
     internal static ChatLayout? UseLayout(ChatLayout? layout) { ChatLayout? was = _layout; _layout = layout; return was; }
+
+    /// <summary>The main chat window, which the voice command menu sits over; null before the chatbox is built.</summary>
+    internal static ChatWindow? MainWindow => _layout?.Main;
+
+    /// <summary>True while any chat window is being moved or resized. Hot: read every frame, allocates nothing.</summary>
+    internal static bool AnyWindowPlacing()
+    {
+        ChatLayout? layout = _layout;
+        if (layout == null) return false;
+        ChatWindow[] wins = layout.Windows;
+        int n = System.Math.Min(layout.Count, wins.Length);
+        for (int i = 0; i < n; i++) if (wins[i]?.Placing == true) return true;
+        return false;
+    }
 
     /// <summary>The chat settings window (opened from the gear icon). Edits
     /// <see cref="ChatWindow.Toggles"/>; holds no option state of its own.</summary>

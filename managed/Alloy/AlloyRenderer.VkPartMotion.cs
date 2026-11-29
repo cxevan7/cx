@@ -35,12 +35,13 @@ public sealed unsafe partial class AlloyRenderer
         for (int gi = 0; gi < s.DrewGroups; gi++)
         {
             Particles.VkGroup g = Particles.VkGroupAt(gi);
-            if (g.Parts == 0) continue;
+            if (g.Parts == 0 || !Particles.VkFeedsUpscaler(g.Cls, PostChain.Jittered)) continue;
             if (cull != g.Cull)
             {
                 cull = g.Cull;
                 side.SetRasterState(new RasterState(g.Cull ? CullMode.Back : CullMode.None));
             }
+            VkPartPushCut(side, g.Cls);
             int loose = VkPartMotionBlock(s, p, g.Cls == Particles.VkAdd, prevVp, w, h);
             if (loose < 0) return;
             VkPartBind(side, s, p, c, loose, -1, g.Tex, false);

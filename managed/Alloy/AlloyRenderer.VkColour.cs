@@ -185,7 +185,7 @@ public sealed unsafe partial class AlloyRenderer
     private const int ColourTargets = 8;
 
     /// <summary>Which attachment set a pipeline draws into.</summary>
-    private enum VkTargets : byte { Prepass, Colour, Forward, Decal, Mask, Velocity, ColourRefl, Probe, Oit, ForwardDepth, Cover, Glow }
+    private enum VkTargets : byte { Prepass, Colour, Forward, Decal, Mask, Velocity, ColourRefl, Probe, Oit, ForwardDepth, Cover, Glow, OitDepth }
 
     /// <summary>The eight per-batch values, in <c>VkGlsl.Push</c>'s order; <see cref="Pull"/> is a wash batch's
     /// <see cref="WorldDepth.Pull"/> and zero for every other.</summary>
@@ -239,7 +239,7 @@ public sealed unsafe partial class AlloyRenderer
             s.G3 = VkTarget(vk, Format.R8, w, h, "vk g-buffer standing water");
             // cleared once a frame outside any pass, which is a transfer
             s.React = VkTarget(vk, Format.R8, w, h, "vk reactive mask", ImageUse.CopyDst);
-            s.Glow = VkTarget(vk, Format.Rgba8, w, h, "vk glow layer");
+            s.Glow = VkTarget(vk, Format.Rgba8, w, h, "vk glow layer", ImageUse.CopyDst);
             s.GlowSeq = -1;
             s.DepthRead = vk.CreateImage(new ImageDesc(ImageKind.Tex2D, Format.D32F, w, h, 1, 1, 1, 1,
                                                        ImageUse.Sampled | ImageUse.CopyDst, "vk scene depth copy"));
@@ -342,11 +342,26 @@ public sealed unsafe partial class AlloyRenderer
         return img;
     }
 
-    /// <summary>Named program <paramref name="id"/>, built by <see cref="VkBuild(VkBackend, VkProgramText, string, bool, ExtenderLog)"/>.</summary>
+    /// <summary>Named program <paramref name="id"/>, built by <see cref="VkBuild(VkBackend, VkProgramText, string, bool, ExtenderLog)"/>.
+    /// One that does not compile with a content copy in an override region is built again with every such region's
+    /// stub, and the stub stays for the rest of the module (<see cref="Programs.ProgramsState.OverrideStub"/>).</summary>
     private static VkProg? VkBuild(VkBackend vk, VkPrograms.Id id, ExtenderLog log)
     {
-        bool lit = id is VkPrograms.Id.Lit or VkPrograms.Id.LitDeferred or VkPrograms.Id.LitGlow or VkPrograms.Id.Decal;
-        VkProg? p = VkBuild(vk, VkPrograms.Text(id, log), $"{id}", lit, log);
+        bool lit = id is VkPrograms.Id.Lit or VkPrograms.Id.LitDeferred or VkPrograms.Id.LitBlended or VkPrograms.Id.LitGlow or VkPrograms.Id.Decal;
+        VkProgramText t = VkPrograms.Text(id, log);
+        VkProg? p = VkBuild(vk, t, $"{id}", lit, log);
+        if (p == null && !Programs.State.OverrideStub)
+        {
+            Programs.State.OverrideStub = true;
+            VkProgramText stub = VkPrograms.Text(id, log);
+            if (stub.Vs == t.Vs && stub.Fs == t.Fs) Programs.State.OverrideStub = false;
+            else
+            {
+                log.Always($"AlloyRenderer: the server's inc_target.shd does not compile in Alloy's {id} program -- Alloy's "
+                         + "target shape draws until the module changes");
+                p = VkBuild(vk, stub, $"{id}", lit, log);
+            }
+        }
         if (p != null) { p.Id = id; p.Deferred = id == VkPrograms.Id.LitDeferred; }
         return p;
     }
@@ -716,9 +731,14 @@ public sealed unsafe partial class AlloyRenderer
                                    ?? new ImageBinding(o.Binding, VkDecalImage(o.Name == "uDecalSurf", s), default, 0);
                     break;
                 default:
-                    sampled[nt++] = Own(sampledOwn, o.Binding) ?? StageResources.VkImageFor(p.StageBinds, o.Binding, false)
-                                    ?? VkSampled(o, s, tex, extra);
+                {
+                    ImageBinding img = Own(sampledOwn, o.Binding) ?? StageResources.VkImageFor(p.StageBinds, o.Binding, false)
+                                       ?? VkSampled(o, s, tex, extra);
+                    bool dup = false;
+                    for (int k = 0; k < nt; k++) if (sampled[k].Slot == img.Slot) { dup = true; break; }
+                    if (!dup) sampled[nt++] = img;
                     break;
+                }
             }
         }
         cl.BindSet(0, new BindSet(ubo[..nu], ssbo[..ns], sampled[..nt], images[..ni]));
@@ -767,6 +787,12 @@ public sealed unsafe partial class AlloyRenderer
         if (o.Name == "uVFogVol" && !VkFogVolume.IsNull) return new ImageBinding(o.Binding, VkFogVolume, s.Linear);
         if (o.Name == "uSkyMap" && !VkSkyMap.IsNull) return new ImageBinding(o.Binding, VkSkyMap, s.Linear);
         if (LightmapBake.VkPage(o.Name, out SamplerId lms) is { IsNull: false } lm) return new ImageBinding(o.Binding, lm, lms);
+        // uOitDepth and uCoverEsm share unit TextureSlots.OitDepth: OIT accumulate reads front blended depth, else cover ESM
+        if (o.Name == "uOitDepth" || o.Name == "uCoverEsm")
+        {
+            if (s.Oit && !_vkOit.FrontDepth.IsNull) return new ImageBinding(o.Binding, _vkOit.FrontDepth, s.Raw);
+            if (VkWxSampled("uCoverEsm", out ImageId esm, out SamplerId esms)) return new ImageBinding(o.Binding, esm, esms);
+        }
         if (VkWxSampled(o.Name, out ImageId wx, out SamplerId wxs)) return new ImageBinding(o.Binding, wx, wxs);
         if (VkIsWaterTex(o.Name) && VkWaterTex(o.Name) is { IsNull: false } wat)
             return new ImageBinding(o.Binding, wat, VkWaterSampler(o.Name));
@@ -820,11 +846,12 @@ public sealed unsafe partial class AlloyRenderer
             d.Targets.Colors[0] = Format.Rgba16F;
             d.Blend[0] = new AttachmentBlend(Masked: ColorMask.All);
         }
+        else if (targets == VkTargets.OitDepth) d.Targets.ColorCount = 0;
         // OitPass's pair, as its Begin sets the per-buffer blend: accumulation adds, revealage multiplies by 1 - a
         else if (targets == VkTargets.Oit)
         {
             d.Targets.ColorCount = 2;
-            d.Targets.Colors[0] = Format.Rgba32F;
+            d.Targets.Colors[0] = Format.Rgba16F;
             d.Targets.Colors[1] = Format.R16F;
             d.Blend[0] = new AttachmentBlend(true, BlendFactor.One, BlendFactor.One, BlendFactor.One, BlendFactor.One);
             d.Blend[1] = new AttachmentBlend(true, BlendFactor.Zero, BlendFactor.OneMinusSrcColor, BlendFactor.Zero, BlendFactor.OneMinusSrcColor);
