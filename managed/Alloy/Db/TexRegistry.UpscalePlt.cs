@@ -18,11 +18,26 @@ internal static unsafe partial class TexRegistry
     /// <summary>A head's texture: faces keep their own look, whatever the armour around them takes.</summary>
     internal static bool HeadTexture(string? resref) => resref != null && resref.Contains("_head", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>The stock prefixes of textures drawn on the screen, not the world: portraits, panels, buttons, icons,
+    /// loading screens and minimap tiles.</summary>
+    private static readonly string[] ScreenPrefixes =
+        ["po_", "gui_", "ctl_", "ct_", "pnl_", "pb_", "qb_", "load_", "is_", "ir_", "ie_", "iit_", "dm_", "mi_"];
+
+    /// <summary>A portrait or a screen texture: drawn flat at its own size, so it takes neither an upscale nor a derived map.</summary>
+    internal static bool ScreenTexture(string? resref)
+    {
+        if (resref == null) return false;
+        if (resref.Contains("loadsc", StringComparison.OrdinalIgnoreCase)) return true;
+        foreach (string p in ScreenPrefixes)
+            if (resref.StartsWith(p, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
     /// <summary>Does alloy.upscale cover PLT job <paramref name="j"/>: any PLT but a head's, within the size cap.</summary>
     private static bool UpscalePltWanted(Job j)
     {
         int cap = Renderer.Upscale.V;
-        return cap > 0 && j.Kind == TexKind.Plt && !j.Upgrade && !j.Tail && !HeadTexture(j.Resref)
+        return cap > 0 && j.Kind == TexKind.Plt && !j.Upgrade && !j.Tail && !HeadTexture(j.Resref) && !ScreenTexture(j.Resref)
                && Math.Max(j.W, j.H) <= cap && Math.Min(j.W, j.H) >= UpscaleMinSide;
     }
 
@@ -196,5 +211,9 @@ internal static unsafe partial class TexRegistry
         check.Expect(inside, "a PLT intensity ramp upscales inside its own range, on its own layer");
         check.Expect(HeadTexture("pfh0_head001") && HeadTexture("PMH0_HEAD012") && !HeadTexture("pmh0_chest004") && !HeadTexture(null),
                      "a head's PLT is told from an armour part's");
+        check.Expect(ScreenTexture("po_hz_dwm09_S") && ScreenTexture("PO_CLSMONK_T") && ScreenTexture("gui_compass3")
+                     && ScreenTexture("mi_trm02_d12_02") && ScreenTexture("hz_loadsc_51") && !ScreenTexture("pmh0_robe219")
+                     && !ScreenTexture("trm02_grass01") && !ScreenTexture("plc_wrm_woods") && !ScreenTexture(null),
+                     "portraits and screen textures are told from world textures");
     }
 }

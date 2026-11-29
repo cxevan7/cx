@@ -52,7 +52,7 @@ internal static unsafe partial class TexRegistry
     private static bool UpscaleWanted(Job j, DdsReader.Fmt f)
     {
         int cap = Renderer.Upscale.V;
-        return cap > 0 && j.Cuts && !j.DataTexture && !j.Tail && !j.Upgrade && j.GridX * j.GridY <= 1 && !j.Cycle
+        return cap > 0 && j.Cuts && !j.DataTexture && !j.Tail && !j.Upgrade && j.GridX * j.GridY <= 1 && !j.Cycle && !ScreenTexture(j.Resref)
                && f is DdsReader.Fmt.Bc1 or DdsReader.Fmt.Bc2 or DdsReader.Fmt.Bc3 or DdsReader.Fmt.Bc7
                && Math.Max(j.W, j.H) <= cap && Math.Min(j.W, j.H) >= UpscaleMinSide;
     }
@@ -118,7 +118,7 @@ internal static unsafe partial class TexRegistry
     private static bool UpscaleTgaWanted(Job j, int px)
     {
         int cap = Renderer.Upscale.V;
-        return cap > 0 && px is 3 or 4 && j.Cuts && !j.DataTexture && !j.Tail && !j.Upgrade && j.GridX * j.GridY <= 1 && !j.Cycle && !j.Arturo.On
+        return cap > 0 && px is 3 or 4 && j.Cuts && !j.DataTexture && !j.Tail && !j.Upgrade && j.GridX * j.GridY <= 1 && !j.Cycle && !j.Arturo.On && !ScreenTexture(j.Resref)
                && Math.Max(j.W, j.H) <= cap && Math.Min(j.W, j.H) >= UpscaleMinSide;
     }
 
