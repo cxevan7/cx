@@ -5,11 +5,14 @@
 #include <nvsdk_ngx_vk.h>
 #include <nvsdk_ngx_helpers_vk.h>
 #include <stdlib.h>
+#include <wchar.h>
 
 // One NGX instance per host device; a second device would need these per context.
 static VkDevice s_device;
 static NVSDK_NGX_Parameter* s_caps;
 static int s_contexts;
+// NGX keeps the data path it is given for its logs; the caller's string is a managed one the GC moves.
+static wchar_t s_dataPath[1024];
 
 // A project id NVIDIA's guide allows for a build without an application id; any stable GUID string.
 static const char kProjectId[] = "6f1c2b9e-5d0a-4c7e-9a43-2b8e7f0d4c11";
@@ -82,7 +85,8 @@ int cxdlss_required(unsigned* instN, const char*** inst, unsigned* devN, const c
 int cxdlss_init(const CxDlssDevice* d, const wchar_t* dataPath)
 {
     if (s_device == d->device && s_caps) return 0;
-    NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_Init_with_ProjectID(kProjectId, NVSDK_NGX_ENGINE_TYPE_CUSTOM, "1.0", dataPath,
+    wcsncpy(s_dataPath, dataPath, sizeof s_dataPath / sizeof s_dataPath[0] - 1);
+    NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_Init_with_ProjectID(kProjectId, NVSDK_NGX_ENGINE_TYPE_CUSTOM, "1.0", s_dataPath,
                                                               d->instance, d->physical, d->device, d->gipa, d->gdpa,
                                                               nullptr, NVSDK_NGX_Version_API);
     if (NVSDK_NGX_FAILED(r)) return (int)r;

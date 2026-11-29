@@ -109,7 +109,8 @@ internal static class MemorySettle
             long now = GC.GetTotalMemory(false);
             if (!LoadDue(floor, now)) { floor = Math.Min(floor, now); continue; }
             long t0 = Stopwatch.GetTimestamp();
-            Compact();
+            // never compacting: this runs mid-frame, beside native work that may still hold a managed address
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: false);
             floor = GC.GetTotalMemory(false);
             log?.Info($"MemorySettle: mid-load collection, managed {now / MiB} -> {floor / MiB} MiB in {(Stopwatch.GetTimestamp() - t0) * 1000 / Stopwatch.Frequency} ms");
         }
