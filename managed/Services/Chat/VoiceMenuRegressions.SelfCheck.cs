@@ -32,6 +32,10 @@ internal static class VoiceMenuRegressions
             VoiceMenuKit.Run(check, "overchat", PressOverChatWindow);
             VoiceMenuKit.Run(check, "wheelchat", WheelOverChatWindow);
             VoiceMenuKit.Run(check, "dragchat", DragOntoChatWindow);
+            VoiceMenuKit.Run(check, "unhide-idle", UnHideWhileInactiveNeverLocksKeyboard);
+            VoiceMenuKit.Run(check, "unhide-after-close", UnHideAfterCloseNeverLocksKeyboard);
+            VoiceMenuKit.Run(check, "unhide-while-open", UnHideWhileOpenRestoresAndStaysClean);
+            VoiceMenuKit.Run(check, "close-mid-drag", CloseMidDragCancelsGrab);
         }
         finally { ChatService.UseLayout(was); }
         log.Info(check.Ok ? "VoiceMenuRegressions.SelfCheck: passed" : "VoiceMenuRegressions.SelfCheck: FAILED");
@@ -313,6 +317,90 @@ internal static class VoiceMenuRegressions
                          $"a drag let go over the chat window ends there (dragging {p.Dragging}, placed at {ChatKnobs.VoiceX.V})");
         }
         finally { GameGate.InGame = inGame; }
+    }
+
+    // Given the voice menu was never opened
+    // When the player opens and closes the game Options menu twice (UnToggleOff -> CQuickChat::UnHide twice)
+    // Then the stock panel is never hidden, its hidden bit stays clear, and CQuickChat::UnHide never turns keyboard mode on
+    private static void UnHideWhileInactiveNeverLocksKeyboard(Checker check, VoiceMenuKit kit, GlyphAtlas atlas)
+    {
+        kit.EngineHide();
+        kit.EngineUnHide();
+        kit.EngineHide();
+        kit.EngineUnHide();
+        check.Expect(kit.HiddenPanels.Count == 0 && !kit.Qc.Panel.Hidden && kit.UnHideKeyboardOns == 0,
+                     $"UnHide on an inactive menu never poisons the hidden bit or locks keyboard mode (hides {kit.HiddenPanels.Count}, hidden {kit.Qc.Panel.Hidden}, kbOns {kit.UnHideKeyboardOns})");
+    }
+
+    // Given the player opened and closed the voice menu once
+    // When they then open and close the game Options menu (UnToggleOff -> CQuickChat::UnHide)
+    // Then the deactivated panel has no leftover hidden bit and CQuickChat::UnHide never turns keyboard mode on
+    private static void UnHideAfterCloseNeverLocksKeyboard(Checker check, VoiceMenuKit kit, GlyphAtlas atlas)
+    {
+        kit.PressV();
+        kit.Frames(atlas, 0, 400);
+        kit.Close();
+        bool hiddenAfterClose = kit.Qc.Panel.Hidden;
+        kit.EngineHide();
+        kit.EngineUnHide();
+        check.Expect(kit.HiddenPanels.Count == 1 && !hiddenAfterClose && !kit.Qc.Panel.Hidden && kit.UnHideKeyboardOns == 0,
+                     $"closing the voice menu leaves no hidden bit for a later Options close (hides {kit.HiddenPanels.Count}, afterClose {hiddenAfterClose}, kbOns {kit.UnHideKeyboardOns})");
+    }
+
+    // Given the voice menu is open when a cutscene or HUD toggle hides and restores the interface
+    // When ToggleOff and UnToggleOff run and the player then closes the menu and later cycles Options
+    // Then UnToggleOff restores keyboard mode once while open, re-hides the stock panel, and leaves no stuck bit after close
+    private static void UnHideWhileOpenRestoresAndStaysClean(Checker check, VoiceMenuKit kit, GlyphAtlas atlas)
+    {
+        kit.PressV();
+        kit.EngineHide();
+        kit.EngineUnHide();
+        int kbAfterRestore = kit.UnHideKeyboardOns, hidesAfterRestore = kit.HiddenPanels.Count;
+        bool hiddenWhileOpen = kit.Qc.Panel.Hidden;
+        kit.Close();
+        kit.EngineHide();
+        kit.EngineUnHide();
+        check.Expect(kbAfterRestore == 1 && hidesAfterRestore == 2 && !hiddenWhileOpen && kit.UnHideKeyboardOns == 1 && !kit.Qc.Panel.Hidden,
+                     $"an open menu hidden by ToggleOff restores cleanly and never locks after close (restore kb {kbAfterRestore}, hides {hidesAfterRestore}, hidden {hiddenWhileOpen}, final kb {kit.UnHideKeyboardOns})");
+    }
+
+    // Given the floating voice menu is being dragged by its title or resized by its edge
+    // When the engine closes the menu before the mouse button is released
+    // Then Dragging and Resizing clear immediately, Covers drops to false, and mouse-up saves nothing
+    private static void CloseMidDragCancelsGrab(Checker check, VoiceMenuKit kit, GlyphAtlas atlas)
+    {
+        ChatKnobs.Voice.Parse("1");
+        ChatKnobs.VoicePlaced.Parse("1");
+        ChatKnobs.VoiceX.Parse("900");
+        ChatKnobs.VoiceY.Parse("40");
+        ChatKnobs.VoiceW.Parse("400");
+        kit.PressV();
+        kit.Frames(atlas, 0, 400);
+        VoicePanel p = VoiceMenu.Panel;
+        int dx = (int)(p.X + 20f), dy = (int)(p.Y + 2f);
+        UiHost.DispatchMouseButton(true, UiInputService.SdlButtonLeft, dx, dy);
+        UiHost.DispatchMouseMotion(dx + 120, dy + 80);
+        bool wasDragging = p.Dragging;
+        kit.Close();
+        kit.Frame(416, atlas);
+        bool dragCleared = !p.Dragging && !VoiceMenu.Covers(dx + 120, dy + 80);
+        UiHost.DispatchMouseButton(false, UiInputService.SdlButtonLeft, dx + 120, dy + 80);
+        bool spotKept = ChatKnobs.VoiceX.V == 900f && ChatKnobs.VoiceY.V == 40f;
+
+        kit.PressV();
+        kit.Frames(atlas, 432, 832);
+        int rx = (int)(p.X + p.W) - 2, ry = (int)(p.Y + p.H / 2f);
+        UiHost.DispatchMouseButton(true, UiInputService.SdlButtonLeft, rx, ry);
+        UiHost.DispatchMouseMotion(rx + 150, ry);
+        bool wasResizing = p.Resizing;
+        kit.Close();
+        kit.Frame(848, atlas);
+        bool resizeCleared = !p.Resizing && !VoiceMenu.Covers(rx + 150, ry);
+        UiHost.DispatchMouseButton(false, UiInputService.SdlButtonLeft, rx + 150, ry);
+        bool widthKept = ChatKnobs.VoiceW.V == 400f;
+
+        check.Expect(wasDragging && dragCleared && spotKept && wasResizing && resizeCleared && widthKept,
+                     $"closing mid-drag/resize drops the grab and saves nothing (drag {wasDragging}/{dragCleared}/{spotKept}, resize {wasResizing}/{resizeCleared}/{widthKept})");
     }
 
     private static string Spans(GlyphAtlas atlas)

@@ -26,7 +26,7 @@ public sealed unsafe partial class ChatService
         _layout = new ChatLayout(new ChatWindow(60, 40, 520, 300,
         [
             new Tab("All",  0xffffffff),
-        ]));
+        ])) { Persists = true };
         LoadConfig();   // the bag bound pre-main: rects, toggles, tabs are there at Initialize
         _store.AddObserver(OnIngest);  // new line -> slide-in/hold + rebuild (cold network thread)
         // The chatbox is the extender's one text surface, so it is where any service's on-screen notice
@@ -63,10 +63,11 @@ public sealed unsafe partial class ChatService
         OnMouseButton = OnMouseButton,
         OnMouseMotion = OnMouseMotion,
         OnMouseWheel = OnMouseWheel,
-        OnKey = OnChatKey,
+        OnKey = (key, mods) => OnChatKey(above, key, mods),
         OnText = InsertUtf8,
         HitTestOverride = (px, py) => MouseOverUi((int)px, (int)py, above),
         PopupOpen = () => PopupOpen(above),
+        EscArea = () => _settings.Open && SettingsAbove() == above ? (_settings.X, _settings.Y, _settings.W, _settings.H) : null,
     };
 
     /// <summary>The above-NUI chat surface's content draw: the frames and settings panel of the windows set above NUI.
