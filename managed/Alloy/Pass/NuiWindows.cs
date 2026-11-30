@@ -15,7 +15,7 @@ namespace CX.Alloy;
 internal static unsafe class NuiWindows
 {
     /// <summary>nuklear's <c>NK_WINDOW_HIDDEN</c>; <c>nk__begin</c> skips a window carrying it.</summary>
-    private const uint WinHidden = 0x4000;   // not-an-offset: nk_window_flags NK_WINDOW_HIDDEN
+    internal const uint WinHidden = 0x4000;   // not-an-offset: nk_window_flags NK_WINDOW_HIDDEN
     private const int NameBytes = 64;
     private const string JsonPrefix = "JsonWindow::";
     /// <summary>A command walk longer than this is a corrupt chain, not a window.</summary>
