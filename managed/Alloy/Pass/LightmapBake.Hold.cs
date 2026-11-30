@@ -151,6 +151,16 @@ internal static unsafe partial class LightmapBake
     }
     private static bool _saidNoRects;
 
+    /// <summary>Seconds past the last chart with no rect minted before <see cref="ChartsMintedNothing"/> gives up:
+    /// a rect follows its chart within a sweep, so this is many windows of silence.</summary>
+    private const float NoRectQuietSeconds = 5f;
+
+    /// <summary>Every chart is in and quiet, and none minted a rect: the world the set closed on had no receiver in
+    /// it yet, and waiting out <see cref="CapSeconds"/> on a black screen bakes nothing more.</summary>
+    private static bool ChartsMintedNothing
+        => _closed && SetHash != 0 && _rectN == 0 && MeshChart.Offered > 0 && MeshChart.InFlight == 0
+        && QuietSince >= NoRectQuietSeconds;
+
     /// <summary>Send the held message and log the hold: its length, the exit, the walk the set closed on and
     /// the census after settle.</summary>
     private static void Release(string why)
@@ -233,6 +243,7 @@ internal static unsafe partial class LightmapBake
         if (BaselineIn) { Release(_loadRefused ? "the engine refused the area load" : SetHash == 0 ? "no static light -- nothing to bake" : _silentHold ? $"baseline in, silent -- {_areaClaimed} of {_areaBase} baseline rects claimed" : "baseline in"); return; }
         if (IdleUnderHold && IdleOut(_holdPresents, s)) { Release($"Alloy idle under the hold -- no scene yet after {_holdPresents} presents"); return; }
         if (NoRectSource) { NoRectSourceNotice(); Release("no receiver geometry -- the bake has nothing to bake ONTO"); return; }
+        if (ChartsMintedNothing) { Release($"charts in, no rect minted in {NoRectQuietSeconds:F0} s"); return; }
         if (s >= CapSeconds) { Release("cap"); return; }
         if (!Enabled) { Release("bake stood down"); return; }
         if (_silentHold) { if (s >= SilentCapSeconds) Release($"silent hold ceiling -- {_areaClaimed} of {_areaBase} baseline rects claimed"); return; }
@@ -323,6 +334,7 @@ internal static unsafe partial class LightmapBake
         check.Expect(Drained(95, 90, w, 0.6f, ws), "the clock arm does not release when the frames stretched past the window's seconds");
         check.Expect(Drained(106, 90, w, 0.6f, ws) && !Drained(99, 90, w, 0.0f, ws), "the verdict is monotone in both frames and seconds");
         check.Expect(QuietSeconds > 0f && QuietSeconds < CapSeconds, "the quiet ceiling must sit inside the hold's own cap");
+        check.Expect(NoRectQuietSeconds > QuietSeconds && NoRectQuietSeconds < CapSeconds, "the no-rect stand-down must outwait the drain window and beat the cap");
         // CX-54: only a MINTED rect is an arrival. A shared one is what a landing texture's re-enrol always
         // produces, and counting it is what kept the hold running while textures streamed.
         IntPtr msg = _heldMsg; int qf = _quietFrom; long qt = _quietT;

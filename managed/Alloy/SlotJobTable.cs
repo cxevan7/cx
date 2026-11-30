@@ -30,6 +30,10 @@ internal sealed class SlotJobTable<TJob, TEntry>
 
     internal bool Running => _started;
 
+    /// <summary>Bumped by <see cref="Revoke"/>. A job the worker held across a revoke still comes back through
+    /// <see cref="TryTake"/>: a caller that stamps this on its jobs can tell it is the last world's.</summary>
+    internal int World { get; private set; }
+
     /// <summary>Start the worker(s) once, from the offering thread. <paramref name="body"/> sees one job at a
     /// time, no GL, no engine memory -- all it reads was copied for it at the offer -- and must catch, since a
     /// throw escaping a background thread kills the process. Several workers run it concurrently and file results
@@ -117,6 +121,7 @@ internal sealed class SlotJobTable<TJob, TEntry>
     internal void Revoke()
     {
         Entries.Clear();
+        World++;
         lock (_gate)
         {
             while (_in.Count > 0) _free.Push(_in.Dequeue());

@@ -137,6 +137,8 @@ internal static unsafe partial class MeshChart
         internal long Key;
         internal ulong Sig;
         internal ulong Content;
+        /// <summary>The job table's world at the offer: a job a worker held across a revoke is the last world's.</summary>
+        internal int World;
         internal int IdxCount, VertCount;
         internal bool HasNrm, HasUv;
         /// <summary>The source range carried the arena's two packed words (<see cref="Tan"/>,
@@ -240,7 +242,7 @@ internal static unsafe partial class MeshChart
         ulong sig = CX.Alloy.Db.MeshArena.Sig(content, gen);
         if (!Wanted(DbSlot, range, ni, sig, out _)) return false;
         Job j = _jobs.Rent();
-        j.Key = KeyOf(DbSlot, range); j.Sig = sig;
+        j.Key = KeyOf(DbSlot, range); j.Sig = sig; j.World = _jobs.World;
         j.IdxCount = ni; j.HasNrm = true; j.HasUv = true; j.HasPacked = true; j.Format = fmt;
         j.Refused = Refusal.None; j.Hit = false; j.Stale = false;
         j.Out0N = j.Out1N = j.Out2N = 0; j.OutVerts = 0; j.Charts = 0; j.Loose = 0;
@@ -444,6 +446,7 @@ internal static unsafe partial class MeshChart
         if (!_jobs.Running) return;
         while (_jobs.TryTake(out Job j))
         {
+            if (j.World != _jobs.World) { _jobs.Recycle(j); continue; }
             var e = new Entry { Done = true, Refused = j.Refused, Content = j.Content, Bmin = j.Bmin, Bmax = j.Bmax, Sig = j.Sig, Range = -1 };
             if (j.Hit) _hit++; else _missed++;
             if (j.Stale) _stale++;
