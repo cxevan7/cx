@@ -21,7 +21,18 @@ internal static unsafe class NuiColorHooks
         public NkClearFn Clear;
         public IntPtr* CtxSlot;
         public bool Live;
+        /// <summary>Text commands drawn since the last <c>nk_clear</c>, the count <see cref="Looping"/> reads.</summary>
+        public long Calls;
+        public bool SaidLoop;
+        public ExtenderLog? Log;
     }
+
+    /// <summary>The smallest text command nuklear queues: its header and an empty string. More text draws in one frame
+    /// than the queue holds at this size means the conversion is walking a cycle.</summary>
+    private const int MinTextCommandBytes = 48;
+    /// <summary>The queue size past which the cycle walk is not run: its visited set lives on the stack.</summary>
+    private const ulong MaxWalkBytes = 1UL << 22;
+    private const string LoopMessage = "NuiColorText: nuklear's command chain looped (the command at 0xXXXX linked back to 0xYYYY) -- the link was cut so the frame ends; once per session";
 
     private static readonly HookState H = new();
 
@@ -34,6 +45,7 @@ internal static unsafe class NuiColorHooks
             Fail(log, "a nuklear text function or field did not resolve");
             return;
         }
+        H.Log = log;
         H.CtxSlot = (IntPtr*)Native.Sym(SymbolMap.Nuklear);
         H.WidthTarget = SymbolMap.Resolve(SymbolMap.NkFontTextWidth, log);
         H.Width = hooks.InstallNkFontTextWidth(&OnWidth);
@@ -62,6 +74,45 @@ internal static unsafe class NuiColorHooks
         return new TextMeasure(f.UserData, f.Height, f.Width == H.WidthTarget ? H.Width : (NkFontTextWidthFn)f.Width);
     }
 
+    /// <summary>The queue's commands chain back on themselves, so <c>nk_convert</c> would draw forever: walk the chain from
+    /// its first window as <c>nk__begin</c> does and end it at the link that closes the cycle. Seen live on Windows: a
+    /// window's last command linked back into its own commands.</summary>
+    private static string StringReplace2(string m, ulong a, ulong b) => m.Replace("XXXX", a.ToString("x")).Replace("YYYY", b.ToString("x"));
+
+    private static void BreakCycle(NkContext c)
+    {
+        ulong allocated = c.MemAllocated;
+        H.Calls = 0;
+        if (allocated == 0 || allocated > MaxWalkBytes) return;
+        IntPtr w = c.WindowBegin;
+        uint seq = c.Seq;
+        while (w != IntPtr.Zero)
+        {
+            var win = new NkWindow(w);
+            if (win.BufBegin != win.BufEnd && (win.Flags & CX.Alloy.NuiWindows.WinHidden) == 0 && win.Seq == seq) break;
+            w = win.Next;
+        }
+        if (w == IntPtr.Zero) return;
+        Span<ulong> seen = stackalloc ulong[(int)(allocated / 8 / 64) + 1];
+        ulong at = new NkWindow(w).BufBegin;
+        while (at < allocated)
+        {
+            ulong bit = at / 8;
+            seen[(int)(bit / 64)] |= 1UL << (int)(bit % 64);
+            NkCommand cmd = c.CommandAt(at);
+            ulong next = cmd.Next;
+            if (next >= allocated) return;
+            ulong nb = next / 8;
+            if ((seen[(int)(nb / 64)] & (1UL << (int)(nb % 64))) != 0)
+            {
+                cmd.Next = allocated;
+                if (!H.SaidLoop) { H.SaidLoop = true; H.Log?.Always(StringReplace2(LoopMessage, at, next)); }
+                return;
+            }
+            at = next;
+        }
+    }
+
     [UnmanagedCallersOnly]
     private static float OnWidth(IntPtr userData, float height, byte* text, int len)
     {
@@ -72,6 +123,7 @@ internal static unsafe class NuiColorHooks
     [UnmanagedCallersOnly]
     private static void OnAddText(IntPtr list, IntPtr font, NkRect r, byte* text, int len, float height, uint fg)
     {
+        if (H.Live && ++H.Calls > (long)(Ctx.MemAllocated / MinTextCommandBytes) + 64) BreakCycle(Ctx);
         var bytes = Native.Bytes((IntPtr)text, len);
         Span<ColorPiece> pieces = stackalloc ColorPiece[NuiColorText.MaxPieces];
         int n = !H.Live || bytes.IsEmpty ? -1 : NuiColorText.PlanAt(Ctx.OffsetOf(text), bytes, fg, Measure(font), pieces);
@@ -112,6 +164,42 @@ internal static unsafe class NuiColorHooks
     private static void OnClear(IntPtr ctx)
     {
         H.Clear(ctx);
+        H.Calls = 0;
         NuiColorText.EndFrame();
+    }
+
+    /// <summary>Off-device: a three-command queue whose last command links back to its second is cut at that link, and
+    /// a straight queue is left alone. Oracle: the offsets typed here.</summary>
+    internal static void LoopSelfCheck(ExtenderLog log)
+    {
+        var check = new Checker(log, "NuiColorHooks.LoopSelfCheck");
+        const int CtxBytes = 1 << 15, WinBytes = 1 << 10, QueueBytes = 256;
+        byte* ctx = (byte*)NativeMemory.AllocZeroed(CtxBytes);
+        byte* win = (byte*)NativeMemory.AllocZeroed(WinBytes);
+        byte* queue = (byte*)NativeMemory.AllocZeroed(QueueBytes);
+        bool said = H.SaidLoop;
+        ExtenderLog? was = H.Log;
+        try
+        {
+            check.Expect(EngineLayout.NkCtxSeq < CtxBytes - 8 && EngineLayout.NkWinNext < WinBytes - 8, "the fake context and window hold every field the walk reads");
+            var c = new NkContext((IntPtr)ctx);
+            var w = new NkWindow((IntPtr)win);
+            c.MemPtr = (IntPtr)queue; c.MemAllocated = 72; c.WindowBegin = (IntPtr)win; c.Seq = 1;
+            w.Seq = 1; w.BufBegin = 0; w.BufEnd = 72;
+            c.CommandAt(0).Next = 24; c.CommandAt(24).Next = 48; c.CommandAt(48).Next = 72;
+            H.Log = null;
+            BreakCycle(c);
+            check.Expect(c.CommandAt(48).Next == 72 && c.CommandAt(24).Next == 48, "a queue that ends is left as it was");
+            c.CommandAt(48).Next = 24;
+            BreakCycle(c);
+            check.Expect(c.CommandAt(48).Next == 72, "the link back to an already walked command is cut to the queue end");
+            check.Expect(c.CommandAt(0).Next == 24 && c.CommandAt(24).Next == 48, "only the closing link changes");
+        }
+        finally
+        {
+            H.SaidLoop = said; H.Log = was;
+            NativeMemory.Free(ctx); NativeMemory.Free(win); NativeMemory.Free(queue);
+        }
+        if (check.Ok) log.Info("NuiColorHooks.LoopSelfCheck: passed");
     }
 }

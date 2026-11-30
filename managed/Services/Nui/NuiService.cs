@@ -59,6 +59,7 @@ public sealed unsafe class NuiService : IExtenderService
         NuiLayoutErrors.SelfCheck(log);
         NuiColorTokensApprovedExamples.Run(log);
         NuiColorTokensRegressions.Run(log);
+        NuiColorHooks.LoopSelfCheck(log);
         NuiHitTest.SelfCheck(log);
         NuiJsonRead.SelfCheck(log);
         CxTranslate.SelfCheck(log);
