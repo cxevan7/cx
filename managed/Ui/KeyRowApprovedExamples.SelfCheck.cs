@@ -71,8 +71,8 @@ public sealed partial class KnobPanel
                     if (p.Waiting(Wait(p, k))) waits++;
                     p.Key(KeyEscape);
                 }
-                check.Expect(master != null && keys == 6 && waits == 6,
-                    $"E19 the submenu shows its own master toggle and six key rows, each waiting for a key when pressed: master {master != null}, {keys} key rows, {waits} waited");
+                check.Expect(master != null && keys == 7 && waits == 7,
+                    $"E19 the submenu shows its own master toggle and seven key rows, each waiting for a key when pressed: master {master != null}, {keys} key rows, {waits} waited");
             }
 
             // Given the Interact key row in the settings panel
@@ -277,16 +277,22 @@ public sealed partial class KnobPanel
                 uint bag = w.Bag(3f);
                 InteractKnobs.Key.Set("F");
                 string cfg = KnobFile.Compose();
-                bool written = cfg.Contains("interact.key=F"), had = Settings.Raw(InteractKnobs.Key.Key) != null;
+                string? line = Array.Find(cfg.Split('\n'), l => l.StartsWith(InteractKnobs.Key.Key + "=", StringComparison.OrdinalIgnoreCase));
+                string? wasRaw = Settings.Raw(InteractKnobs.Key.Key);
                 try
                 {
                     InteractKnobs.Key.Reset();
-                    Settings.Read(cfg);
+                    if (line != null) Settings.Read(line + "\n");
                     InteractKnobs.Key.Parse(Settings.Raw(InteractKnobs.Key.Key) ?? "");
-                    check.Expect(written && InteractKnobs.Key.V == "F" && Value(p, InteractKnobs.Key) == "F", $"E74 the binding is written to cx.cfg and reads F after a reload (written {written}, {InteractKnobs.Key.V})");
+                    check.Expect(line == "interact.key=F" && InteractKnobs.Key.V == "F" && Value(p, InteractKnobs.Key) == "F",
+                        $"E74 the binding is written to cx.cfg and reads F after a reload (line {line}, {InteractKnobs.Key.V})");
                     check.Expect(w.Press('F') && w.Did(bag), $"E74 F runs Interact after the reload: {w.Seen}");
                 }
-                finally { if (!had) Settings.Forget(InteractKnobs.Key.Key); }
+                finally
+                {
+                    if (wasRaw != null) Settings.Read($"{InteractKnobs.Key.Key}={wasRaw}\n");
+                    else Settings.Forget(InteractKnobs.Key.Key);
+                }
             }
 
             // Given the settings panel

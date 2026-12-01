@@ -87,14 +87,27 @@ internal static unsafe class GobGlow
     internal static float Pulse(float phase, float amplitude, float size)
         => ((MathF.Sin(phase) * 0.5f + 0.5f) * (0.25f * amplitude) + 1f) * size;
 
+    /// <summary>Clamp <paramref name="colour"/> and apply <paramref name="root"/>'s low-alpha dim.</summary>
+    internal static Vector3 RootColour(DbId root, Vector3 colour)
+    {
+        Vector3 rgb = Vector3.Clamp(colour, Vector3.Zero, Vector3.One);
+        if (!SceneDb.Objects.Valid(root)) return rgb;
+        float ga = SceneDb.ObjTint[root.Index].W;
+        return ga < FadeKnee ? rgb * (ga / FadeKnee) : rgb;
+    }
+
+    /// <summary>Stage one object's own mesh parts in <paramref name="rgb"/>.</summary>
+    internal static void StageTree(DbId obj, Vector3 rgb)
+    {
+        if (!_s.Off) Tree(obj, rgb);
+    }
+
     /// <summary>Stage one highlighted root, its alpha fade folded into the colour: its own tree, then every attached
     /// object that propagates the highlight (<paramref name="kids"/>), all in the root's colour.</summary>
     internal static void Stage(DbId root, Vector3 colour, IntPtr* kids, int nKids)
     {
         if (_s.Off || !SceneDb.Objects.Valid(root)) return;
-        Vector3 rgb = Vector3.Clamp(colour, Vector3.Zero, Vector3.One);
-        float ga = SceneDb.ObjTint[root.Index].W;
-        if (ga < FadeKnee) rgb *= ga / FadeKnee;
+        Vector3 rgb = RootColour(root, colour);
         Tree(root, rgb);
         for (int i = 0; i < nKids; i++) Tree(new DbId((uint)kids[i]), rgb);
     }
@@ -239,6 +252,8 @@ internal static unsafe class GobGlow
 
         string f = ShaderSource.Get("cx_gobglow_f.glsl");
         check.Expect(f.Contains("if (-vViewZ > CxSceneViewZ("), "the quads are depth-tested against the scene, as the engine drew them");
+        check.Expect(f.Contains("uGlowMask") && f.Contains("uMaskOn"),
+                     "the quads are masked against the glowing objects' own opaque/cutout silhouette");
         check.Expect(ShaderSource.Get("cx_gobglow_v.glsl").Contains($"binding = {SsboSlots.Glow})"),
                      "the vertex stage reads the quads on the point the pass binds them");
         log.Info(check.Ok ? "GobGlow.SelfCheck: passed" : "GobGlow.SelfCheck: FAILED");

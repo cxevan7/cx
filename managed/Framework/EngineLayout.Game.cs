@@ -62,6 +62,8 @@ public static unsafe partial class EngineLayout
     /// @0x58d130, Windows rva 0x1e4720) tests, feeds and stores it at +0x40 on both; <c>CreateCountLabel</c> @0x58ce80
     /// makes it with <c>NewCAurString(1)</c>, so it is the same StringGob sub-object the bubble label is.</summary>
     public static readonly int GuiIconCountLabel = Field<CX.Engine.CAurString>("CGuiIcon", "countLabel");
+    /// <summary>CGuiIcon: whether small/quickbar icons rotate 90 deg CW (<c>GUI_ICON_%dX%dR</c>), read at +0x1c on both builds.</summary>
+    public static readonly int GuiIconCanRotate = Field<int>("CGuiIcon", "canRotate");
     /// <summary>CGuiIcon: its size in 32 px inventory cells, <c>Initialize</c>'s +0x20/+0x24 stores on both.</summary>
     public static readonly int GuiIconCols = Field<int>("CGuiIcon", "cols");
     public static readonly int GuiIconRows = Field<int>("CGuiIcon", "rows");
@@ -394,6 +396,14 @@ public static unsafe partial class EngineLayout
     /// (Linux nm @0x7cdbd0 <c>item+0x2a4</c>, Windows rva 0x83f190 <c>item+0x284</c>), which then suppresses the
     /// count label when <see cref="BaseItemStacking"/> is 1 or the count is below 2.</summary>
     public static readonly int ItemStackSize = Field<int>("CNWCItem", "stackSize");
+    /// <summary>CNWCItem: non-zero when the player creature can use or equip this item, sent by the server's
+    /// <c>CanUseItem</c> check in <c>ActiveItemProperties</c>. <c>CGuiQuickButton::SetButtonItem</c> tests it on both
+    /// builds (Linux nm @0x6b1270 <c>item+0x2a8</c>, Windows rva 0x867760 <c>item+0x288</c>).</summary>
+    public static readonly int ItemUsable = Field<int>("CNWCItem", "usable");
+    /// <summary>CNWCItem: non-zero when the item is identified; zero draws the blue unidentified tint ahead of
+    /// <see cref="ItemUsable"/>. <c>CGuiQuickButton::SetButtonItem</c> tests it on both builds (Linux nm @0x6b1270
+    /// <c>item+0x1e0</c>, Windows rva 0x867760 <c>item+0x1c0</c>).</summary>
+    public static readonly int ItemIdentified = Field<int>("CNWCItem", "identified");
     /// <summary>CNWCItem: its active item properties, a count and an array of records. <c>CNWCItem::GetActiveProperty</c>
     /// bounds the index by the count and returns array + i * stride (Linux nm @0x7cbb40 <c>+0x214</c> / <c>+0x218</c>, Windows
     /// rva 0x83d580 <c>+0x1f4</c> / <c>+0x1f8</c>).</summary>

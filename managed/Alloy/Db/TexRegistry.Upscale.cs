@@ -40,12 +40,15 @@ internal static unsafe partial class TexRegistry
         if (!_upReload.Wanted) return;
         _upReload.Wanted = false;
         lock (_lock)
-            for (int i = 1; i < _high; i++)
+        {
+            int high = cxrs_tex_high(_tbl);
+            for (int i = 1; i < high; i++)
             {
-                if (_resref[i] == null || _detached[i] || (!_cuts[i] && _kind[i] != TexKind.Plt) || _state[i] == TexState.Free) continue;
-                if (_refs[i] == 0) { Retire(i); continue; }
-                Reload(i);
+                if (_resref[i] == null || cxrs_tex_slot_detached(_tbl, i) != 0 || (!_cuts[i] && _kind[i] != TexKind.Plt)
+                    || _state[i] == TexState.Free) continue;
+                ReloadLocked(i);
             }
+        }
     }
 
     /// <summary>Does alloy.upscale cover job <paramref name="j"/>, a <paramref name="f"/> DDS?</summary>

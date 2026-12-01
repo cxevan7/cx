@@ -45,9 +45,9 @@ public sealed unsafe partial class AlloyRenderer
         public int RInvProj = -1, RView = -1, RInvView = -1, RCap = -1, RProbeMips = -1, RShift = -1, RPlane = -1, RColShift = -1, RFrame = -1;
         /// <summary>alloy.raytrace's terms on the resolve (<see cref="VkRtTerms"/>).</summary>
         public RtLocs? Rt;
-        /// <summary>alloy.tileblend's terms on the history pass.</summary>
-        public int PSeam = -1, PSeamVp = -1;
-        public int PInvProj = -1, PInvView = -1, PPrevVp = -1, PHistOn = -1;
+        /// <summary>alloy.tileblend's terms on the history pass: its strength and band, the view-projection, and the inverse view.</summary>
+        public int PSeam = -1, PSeamVp = -1, PInvView = -1;
+        public int PInvProj = -1, PPrevVpView = -1, PHistOn = -1;
     }
 
     private static VkSsrState _vkSsr = new();
@@ -132,8 +132,8 @@ public sealed unsafe partial class AlloyRenderer
         Array.Clear(hs.Block);
         LooseBlock.Capture(hs.Members, hs.Block);
         LooseBlock.Set(s.PInvProj, invProj);
+        LooseBlock.Set(s.PPrevVpView, invView * s.PrevVp);
         LooseBlock.Set(s.PInvView, invView);
-        LooseBlock.Set(s.PPrevVp, s.PrevVp);
         LooseBlock.Set(s.PHistOn, s.HistValid ? 1 : 0);
         LooseBlock.Set(s.PSeam, _capturing ? 0f : Renderer.TileBlend.V, TileBlendBand, TileMetres, 0f);
         LooseBlock.Set(s.PSeamVp, vp);
@@ -252,8 +252,8 @@ public sealed unsafe partial class AlloyRenderer
         }, log);
         s.Hist = PostChainVk.Program(vk, PostChain.FullscreenVs, ShaderSource.Get("cx_ssrhist_f.glsl"), "ssr history", p =>
         {
-            s.PInvProj = p.Loc("uInvProj"); s.PInvView = p.Loc("uInvView"); s.PPrevVp = p.Loc("uPrevVp"); s.PHistOn = p.Loc("uHistOn");
-            s.PSeam = p.Loc("uSeam"); s.PSeamVp = p.Loc("uSeamVp");
+            s.PInvProj = p.Loc("uInvProj"); s.PPrevVpView = p.Loc("uPrevVpView"); s.PHistOn = p.Loc("uHistOn");
+            s.PInvView = p.Loc("uInvView"); s.PSeam = p.Loc("uSeam"); s.PSeamVp = p.Loc("uSeamVp");
         }, log);
         s.Point = vk.CreateSampler(new SamplerDesc(Filter.Nearest, Filter.Nearest, MipMode.Nearest, Wrap.Clamp));
         s.Trilinear = vk.CreateSampler(new SamplerDesc(Filter.Linear, Filter.Linear, MipMode.Linear, Wrap.Clamp));

@@ -21,6 +21,14 @@ public static class TextFontLoad
     /// <c>fontinfo.numchars = 0x100</c> before it builds the codepoint array.</summary>
     public const int TtfGlyphs = 256;
 
+    /// <summary>Packed glyph copied into TTF slot 0 for the caret (<c>CAurTextureBasic::LoadFromTTF</c> Linux
+    /// @0x4875b0, Windows rva 0xec200): <c>'|'</c> (0x7c), whose width then drives <c>caretindent</c>.</summary>
+    public const int TtfCaretSource = '|';
+
+    /// <summary>The packed glyph index that fills TTF font slot <paramref name="slot"/>: slot 0 takes
+    /// <see cref="TtfCaretSource"/> (<c>'|'</c>), every other slot takes itself.</summary>
+    public static int TtfSlotSource(int slot) => slot == 0 ? TtfCaretSource : slot;
+
     /// <summary>The ctor defaults of <c>CAurFontInfo</c> @0x485640, which a <c>.txi</c> may override. Verified
     /// against the rodata symbols <c>initContrast</c>/<c>initOutlineBrightness</c>/<c>initOutlineOpacity</c>.</summary>
     public const float DefaultContrast = 1.0f, DefaultOutlineBrightness = 0.1f, DefaultOutlineOpacity = 0.35f;
@@ -41,6 +49,9 @@ public static class TextFontLoad
         return new FontName(false, name, 0);
     }
 
+    /// <summary>Safe 2D atlas width cap so high UI scales fold into multiple rows instead of overflowing GPU limits.</summary>
+    public const int MaxAtlasWidth = 8192;
+
     /// <summary>The atlas for <paramref name="glyphs"/> glyphs at <paramref name="pixelSize"/>, as
     /// <c>CAuroraTTFTexture::Load</c> @0x11329d0 sizes it: height pow2((int)px + 6), width
     /// pow2(glyphs*3 + 3 + (int)(glyphs * px)) -- no square root on the taken path. Cropped by <see cref="CropWidth"/>.</summary>
@@ -48,6 +59,18 @@ public static class TextFontLoad
     {
         height = NextPow2((int)(long)pixelSize + 6);
         width = NextPow2(glyphs * 3 + 3 + (int)(long)((float)glyphs * pixelSize));
+    }
+
+    /// <summary>Fold <see cref="AtlasSize"/> into multiple rows when <paramref name="maxWidth"/> is exceeded,
+    /// preserving power-of-two sides and pixel area.</summary>
+    public static void FitAtlasSize(float pixelSize, int glyphs, int maxWidth, out int width, out int height)
+    {
+        AtlasSize(pixelSize, glyphs, out width, out height);
+        while (width > maxWidth && height < maxWidth)
+        {
+            width >>= 1;
+            height <<= 1;
+        }
     }
 
     /// <summary>The engine's doubling loop: 1 for anything below 2, else the first power of two at or above

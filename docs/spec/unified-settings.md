@@ -127,6 +127,9 @@ ladder.
 - Constructing a knob binds it: look up its key, `Parse` per T, clamp to `[Min,Max]`, set `V` and
   `Boot`. Unparseable → `Default`. A static field is therefore correct on first touch.
 - Keys no declaration claims this session (a Windows-only knob on Linux) are preserved on write.
+- `.Session()` makes a knob session-only: it binds to its `Default` whatever the file says, is never
+  written (nor held by a server policy), and a line an older build saved for it is dropped at the next write.
+  For a switch whose effect must not outlive the launch that asked, such as `anim.record`.
 
 ### Constraints the registry enforces
 
@@ -145,7 +148,7 @@ The suite walks every LIVE declaration, not a throwaway group only, so a real kn
 rule fails `run-demo.sh` (ADR 0030 §5):
 
 - the three constraints above, over every declared knob;
-- **`MaxUserRows = 14`**: User rows one submenu may hold, every group in it counted (link rows
+- **`MaxUserRows = 17`**: User rows one submenu may hold, every group in it counted (link rows
   and `ShowIf` rows excepted: a row shown only while its switch asks for it is that switch's detail).
   Past that it is a wall of dials -- merge, or move tuning to Advanced.
 - **`DevWords = { "A/B", "debug", "diagnostic", "bisect" }`**: no User or Advanced row's label or
@@ -397,7 +400,7 @@ scrollbar, which the text width reserves and the thumb hit-test shares.
 |---|---|---|---|---|---|---|---|
 | chat.enabled | Enable the CX chatbox | T | on | U | **R** | — | CX's own chat: multiple windows, tabs, portraits, tells routing. Off, the stock chat window runs. Takes effect at the next launch. |
 | chat.tellopen | When a tell arrives | D | nothing / open a tab / open a window · nothing | U | L | — | Where a tell from someone new lands: nowhere special, a new tab in the main window, or its own window. |
-| chat.notify | Desktop notification when a player speaks | T | **off** | U | L | — | While the game window is in the background, a line another player's character says to you (talk, whisper, shout, party, tell, or a DM speaking) shows as a desktop notification. Server messages, combat and feedback never do. |
+| chat.notify | Desktop notification when a player speaks | T | **off** | U | L | — | While the game window is in the background, a line another player's character says to you (talk, whisper, shout, party, tell, or a DM speaking) shows as a desktop notification. Server messages, combat and feedback never do. At most three a second; lines past that raise none. |
 | chat.voicemenu | Voice command menu | D | over the chat window / in its own window · over the chat window | U | L | — | Where the menu V opens shows. Over the chat window, it fades in on top of the main chat window. In its own window, drag it by its title to anywhere on the screen and it opens there from then on. |
 | chat.voicegrow | Voice command menu grows | D | down / up · down | U | L | — | In its own window, which way the menu grows when a longer list opens. Up keeps its bottom edge where you put it. |
 | chat.voicex / voicey / voicebottom / voicew / voiceplaced | — | S, T | 0 / 0 / 0 / 0 / off | H | L | — | where the player dragged the voice command menu's own window, its bottom edge and the width they gave it, and whether they ever did |
@@ -628,6 +631,7 @@ flow in slot order; no rows is vanilla order, *Reset layout* drops the root kind
 | inventory.size | Size | S | 0.75–3 × step 0.05 · 1 | U | L | — | Scale over the UI font scale. The window shrinks itself to fit the screen. |
 | inventory.mode | Pages | D | Tabs / Scroll · Scroll | U | L | — | Tabs is the vanilla layout (a tab per page); Scroll replaces the tabs with a scrollbar that glides through every page, dividers marking where each begins. |
 | inventory.search | Search box | T | on | U | L | — | A box in the title bar that dims every item whose name doesn't match. |
+| inventory.dragscroll | Scroll while dragging | T | off | U | L | — | In Scroll mode, holding a dragged item at the top or bottom edge of the backpack or a container scrolls it. Off, the view stays put while you drag; the mouse wheel still scrolls it. |
 | inventory.takeall | Take all button | T | on | U | L | — | A Take all button in an open container's title bar: it takes every item into the backpack one at a time, each after the server confirms the last, no faster than a player clicking. |
 | inventory.kilograms | Kilograms tooltip | T | off | U | L | — | Hovering the weight shows it in kilograms (1 lb = 0.4536 kg). The window itself keeps the game's pounds. |
 | inventory.dropground | Drag out to drop | T | on | U | L | — | Releasing a dragged item over the world acts as the stock panel does: on the ground it drops there, on another creature it offers a trade, on you or your associate a potion is drunk. Off: only quickbar drops leave the window. |
@@ -872,7 +876,7 @@ ChatOnly master alone, so it has no submenu.
 |---|---|---|---|---|---|---|---|
 | anim.enabled | Procedural animations | T | on | U | L | — | Corrections on top of the game's own animation: feet that stand on the floor that is drawn, strides that match the pace, leaning, body weight and hit reactions. Off, every correction below reads off and characters animate exactly as the stock game plays them. |
 | anim.distance / footik / footik_max / footik_tilt / footik_lift / stride / footsteps / syncattach / lookbody / diagonal / pivot / blend / crossfade / curves / lean / mass / follow / aim / hitreact | — | T, S | each defaults on / at its tuned value | C | L | Feet, Body | the individual corrections; one reads on only while both it and the master are |
-| anim.record | Record leg frames | T | off | C | L | Developer | Writes each frame's leg-solve inputs to a `cx-legs-<time>.cxlegs` file in the logs folder, for `tools/anim/replay.sh` to grade offline. Only characters the procedural animations are correcting are recorded: it needs Procedural animations on, and a character in range. Switching it off, or Procedural animations off, closes the file. |
+| anim.record | Record leg frames | T | off | C | L | Developer | Writes each frame's leg-solve inputs to a `cx-legs-<time>.cxlegs` file in the logs folder, for `tools/anim/replay.sh` to grade offline. Only characters the procedural animations are correcting are recorded: it needs Procedural animations on, and a character in range. Off at every launch and never saved to `cx.cfg`. Switching it off, or Procedural animations off, closes the file. A session stops recording at 512 MiB. |
 | dangly.enabled | Swaying cloaks and hair | T | on | **C** | L | — | cfg-only: cloaks, hair, banners and other swaying parts move with wind and their own weight. Off, they go rigid -- nothing else sways them. |
 | dangly.motion | Motion | D | automatic / stock · automatic | U | L | — | Automatic moves each part the way its own model asks to be moved -- leaves and cloth sway and ring, cloaks swing, hair jiggles. Stock moves every part the way the unmodified game does. |
 | dangly.windgain | Wind response | S | 0–3 step 0.05 · 1 | U | L | Forces | How hard moving air pushes a part -- the wind, and the air a moving character runs through. 0 = none. |
@@ -980,21 +984,27 @@ The same submenu holds group `actioncam` (513, *Action camera*), no master: the 
 
 **Targeting** — group `tabtarget` (520). Master = the whole mode; off = stock Tab and stock
 clicks, the lock and any pending preview cast dropped on the off edge. With it on, its cast
-mode supersedes the mode's `autotarget`. Header: "Clicking a creature only picks it as your
-target; the walk, attack or talk a click used to start is not sent. …"
+mode supersedes the mode's `autotarget`. Header: "Clicking a matching target picks it without
+sending its default action; under the Hostile filter friendly and neutral NPCs still open
+dialogue on a left-click…"
 
 | key | label | kind | range · default | tier | eff | section | help |
 |---|---|---|---|---|---|---|---|
 | tabtarget.enabled | Enable tab-target mode | T | **off** | U | L | — | MMO-style targeting: pick one target with Tab or a left-click, then quickbar spells, feats, items and the attack button fire at it with no second click. Off, Tab and clicks are the stock ones. |
-| tabtarget.cast | Cast mode | D | Normal / Quick / Quick with preview · Quick | U | L | — | Normal: press the button, then click a target, as the game always did. Quick: the button fires at once -- at your target, or with none at what the cursor points at; a ground spell lands at the cursor. Quick with preview: hold the button to see the game's own targeting preview, release to fire; right-click or Escape before release cancels. |
+| tabtarget.cast | Cast mode | D | Normal / Quick / Quick with preview · Quick | U | L | — | Normal: press the button, then click a target, as the game always did. Quick: the button fires at once at your locked target; with no target, or for a ground-targeted spell, the normal targeting cursor stays up. Quick with preview: hold the button to see the game's own targeting preview, release to fire; right-click or Escape before release cancels. |
 | tabtarget.cyclekey | Cycle key | K | Tab | U | L | — | Locks the candidate nearest the centre of the screen, then steps through the others. Shift with it steps back. Keys only, no thumb button. |
 | tabtarget.clearkey | Clear key | K | Backspace | U | L | — | Drops the lock. Keys only. |
 | tabtarget.camera | After picking a target | D | Nothing / Turn the camera to it / Lock the camera on it · Turn | U | L | — | Turn: the camera swings once to look at the new target. Lock on: it keeps looking at the target as you both move, until you press the lock key; the turn and strafe keys then run you sideways around the target. |
 | tabtarget.lockkey | Lock-on key | K | F | U | L | — | Locks the camera on the creature nearest the middle of the screen (it becomes your target); pressed while locked on, lets go. Keys only. |
-| tabtarget.filter | Tab cycles | D | Hostile creatures / All creatures · Hostile creatures | U | L | — | Hostile only keeps allies and townsfolk out of a fight; all creatures lets you lock an ally for a heal. |
-| tabtarget.objects | Include placeables and doors | T | off | U | L | — | Tab can also lock a lever, chest or door. |
+| tabtarget.filter | Target filter | D | Hostile creatures / All creatures · Hostile creatures | U | L | — | Hostile only keeps allies and townsfolk out of a fight so left-clicking them still opens dialogue; all creatures lets you lock an ally for a heal. |
+| tabtarget.objects | Include placeables and doors | T | off | U | L | — | Tab and clicks can also lock a lever, chest or door. |
 | tabtarget.range | Maximum range | S | 5–80 m step 1 · 30 | U | L | — | Tab ignores anything farther from you than this. |
 | tabtarget.tilt | Target within | S | 0–25 ° of the centre step 1 · 12 | A | L | — | The camera keeps your own tilt while the target sits within this many degrees of the middle of the view; past it it tilts just enough to bring it back. 0 always puts the target dead centre. |
+| tabtarget.clearafter | Drop lock out of combat | S | 0–60 s step 1 · 5 | U | L | — | Seconds out of combat with no casts before the lock clears on its own, so the next encounter starts fresh. 0 keeps the lock until you clear it or the target leaves. |
+| tabtarget.frame | Show target frame | T | on | U | L | — | Shows a movable frame with the locked target's portrait, name and condition while a target is locked. Drag it to move; click the close button to drop the lock. |
+| tabtarget.framex | — | S | 0–16384 · 0 | H | L | — | Saved target frame X position (screen px). |
+| tabtarget.framey | — | S | 0–16384 · 0 | H | L | — | Saved target frame Y position (screen px). |
+| tabtarget.frameplaced | — | T | off | H | L | — | Whether the player has dragged the target frame from its default top-centre position. |
 
 **Movement** — group `walk` (530). Master = the client step guard. Header: "The stock client
 tests only where a walk starts, not each step along the server's path, which is how a character
@@ -1026,18 +1036,21 @@ key row: a press waits for a key or a thumb button, Backspace unbinds, a key in 
 
 | key | label | kind | range · default | tier | eff | section | help |
 |---|---|---|---|---|---|---|---|
-| interact.enabled | Enable the Interact keys | T | on | U | L | — | One key acts on the nearest thing worth acting on: an exit, loot, an item, a door or someone to talk to, as clicking it would. Off, every Interact key reaches the game. |
+| interact.enabled | Enable the Interact keys | T | on | U | L | — | One key acts on the nearest thing worth acting on: an exit, loot, an item, a door, someone to talk to or an activatable, as clicking it would. Off, every Interact key reaches the game. |
 | interact.key | Interact | K | Unbound | U | L | Keys | Runs every rule below in order and acts on the first thing that qualifies. |
 | interact.transitionkey | Transition | K | Unbound | U | L | Keys | Takes an area transition within 2m. |
-| interact.lootkey | Loot | K | Unbound | U | L | Keys | Opens the nearest corpse or body bag within 10m. |
-| interact.pickupkey | Pick up | K | Unbound | U | L | Keys | Picks up the nearest item on the ground within 10m. |
-| interact.doorkey | Door | K | Unbound | U | L | Keys | Opens the nearest closed door within 10m. |
-| interact.talkkey | Talk | K | Unbound | U | L | Keys | Talks to the nearest friendly or neutral creature within 10m. |
+| interact.lootkey | Loot | K | Unbound | U | L | Keys | Opens the nearest corpse or body bag within range. |
+| interact.pickupkey | Pick up | K | Unbound | U | L | Keys | Picks up the nearest item on the ground within range. |
+| interact.doorkey | Door | K | Unbound | U | L | Keys | Opens the nearest closed door within range. |
+| interact.talkkey | Talk | K | Unbound | U | L | Keys | Talks to the nearest friendly or neutral creature within range. |
+| interact.activatablekey | Activatable | K | Unbound | U | L | Keys | Activates the nearest usable placeable within range. |
 | interact.transition | Area transitions | T | on | U | L | The Interact key runs | An exit within 2m comes before everything else. |
-| interact.loot | Loot | T | on | U | L | The Interact key runs | A corpse or body bag you can loot, within 10m. |
-| interact.pickup | Pick up | T | on | U | L | The Interact key runs | An item on the ground, within 10m. |
-| interact.door | Doors | T | on | U | L | The Interact key runs | A closed door, within 10m. |
-| interact.talk | Talk | T | on | U | L | The Interact key runs | A friendly or neutral creature outside your party, within 10m. |
+| interact.loot | Loot | T | on | U | L | The Interact key runs | A corpse or body bag you can loot, within range. |
+| interact.pickup | Pick up | T | on | U | L | The Interact key runs | An item on the ground, within range. |
+| interact.door | Doors | T | on | U | L | The Interact key runs | A closed door, within range. |
+| interact.talk | Talk | T | on | U | L | The Interact key runs | A friendly or neutral creature outside your party, within range. |
+| interact.activatable | Activatables | T | on | U | L | The Interact key runs | A usable, unlocked, untrapped placeable, within range. |
+| interact.range | Range | S | 0–10 m step 0.5 · 10 | U | L | The Interact key runs | How far Interact and its single-rule keys reach, except Transition (always 2m). |
 | interact.feedbacktext | Show a line | T | on | U | L | When nothing qualifies | A short line at the top of the screen says why nothing happened. |
 | interact.feedbacksound | Play a sound | T | on | U | L | When nothing qualifies | A quiet sound plays. |
 | interact.sound | Sound | X | gui_nowalk | U | L | When nothing qualifies | The sound's resref. The default is the one the game plays when it refuses a move. The row shows only while `interact.feedbacksound` is on (`Knob.ShowIf`); chat reaches it either way. |

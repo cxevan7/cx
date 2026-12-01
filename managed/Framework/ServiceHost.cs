@@ -17,6 +17,7 @@ public static class ServiceHost
     {
         EngineLink.Wire(Native.UserDirectory, Native.AliasPath, static () => Native.Sym(SymbolMap.AppManager) != IntPtr.Zero);
         var log = new ExtenderLog();
+        RustHost.Attach(log);
         // Which build produced the lines below. build.sh already stamps this from `git describe`, and a log
         // that does not say it is a log you cannot act on: half a debugging round trip is spent establishing
         // whether the run even contains the fix being discussed.
@@ -59,7 +60,9 @@ public static class ServiceHost
         // with the stand-down lift; its Windows refusal, if any, is EngineLayout.Require inside AlloyGate.
         log.Info($"host: {all.Count} service(s) discovered");
         log.Info($"host: init order: {string.Join(", ", all.Select(s => s.GetType().Name))}");
-        CheckInitOrder(all, log);
+        if (!SelfCheckGuard.Enabled)
+            log.Info("host: self-checks skipped in client (set CX_SELFCHECK=1 to run)");
+        SelfCheckGuard.Run("ServiceHost.CheckInitOrder", log, () => CheckInitOrder(all, log));
         // Shared engine accessors, before any service can reach for one. AurTex is the only real init-time
         // dependency in this host so far -- four services call it and none of them owns it.
         AurTex.Attach(log);
@@ -70,15 +73,11 @@ public static class ServiceHost
         KnobSurface.Register();
         EngineLayout.Register();
         SymbolMap.Register();
-        List<IExtenderService> admitted = all.Where(s => SelfCheckUnits.Admits(s.GetType().Name)).ToList();
-        log.Info($"host: initializing {admitted.Count} service(s)");
-        foreach (IExtenderService service in admitted)
+        log.Info($"host: initializing {all.Count} service(s)");
+        foreach (IExtenderService service in all)
         {
-            SelfCheckUnits.Run(service.GetType().Name, () =>
-            {
-                try { service.Initialize(log, hooks); }
-                catch (Exception e) { log.Info($"host: {service.GetType().Name} init threw: {e}"); }
-            });
+            try { service.Initialize(log, hooks); }
+            catch (Exception e) { log.Info($"host: {service.GetType().Name} init threw: {e}"); }
         }
         CX.Ui.TextRig.WarmStyles();   // after every Initialize: the styles are declared in the services' knob groups
 
@@ -86,8 +85,11 @@ public static class ServiceHost
         // row without help, a layout knob that is not a dropdown, a Restart knob whose Boot moved, all fail here.
         SelfCheckUnits.RunAll(SelfCheckUnits.Discover(SuitePhase.AfterServices), log);
         CX.Alloy.Db.DbFeed.SessionBegins();
-        CX.Alloy.Db.DbSceneSelfCheck.NoFixtureOutlived(log);   // the game has made no scene yet, so one still live is a suite's
-        CX.Services.Chat.ChatSaveRegressions.NoFixtureOutlived(log);   // nor a chat line, so one in the chat is a suite's
+        if (SelfCheckGuard.Enabled)
+        {
+            CX.Alloy.Db.DbSceneSelfCheck.NoFixtureOutlived(log);   // the game has made no scene yet, so one still live is a suite's
+            CX.Services.Chat.ChatSaveRegressions.NoFixtureOutlived(log);   // nor a chat line, so one in the chat is a suite's
+        }
 
         // the frame walk must be immutable before the present hook can fire. Sealing here is the
         // happens-before -- a registration after this point is refused, not silently dropped.

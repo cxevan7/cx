@@ -1,8 +1,9 @@
 # Pull-request validation. `ci` builds the extender and proves it loads C# into a foreign process
-# (run-demo.sh, no game needed); there is no unit-test project yet, so the build + load smoke is the gate.
-# `windows` builds the Windows leg with build-win-native.sh, the script release.yml ships, beside `ci`.
-# tools/ci-changes.sh maps the changed paths to the jobs they reach; a draft runs none of them.
-# `gates` runs the rule gates on every pull request. Releases are built by release.yml on a v* tag.
+# (run-demo.sh + tools/selfcheck/run.sh, no game needed). `windows` builds the Windows leg with
+# build-win-native.sh, the script release.yml ships, beside `ci`. `rust-verify` runs Miri and Verus over
+# rust/. `examples` runs tools/approved-examples.sh, and `gates` runs tools/gates/run.sh on every PR.
+# tools/ci-changes.sh maps changed paths to jobs; a draft PR runs none of them. Releases are built by
+# release.yml on a v* tag.
 name: ci
 
 # ready_for_review starts the run a draft never had; the other three are the default set.
@@ -28,6 +29,7 @@ jobs:
     outputs:
       build: ${{ steps.match.outputs.build }}
       windows: ${{ steps.match.outputs.windows }}
+      rust: ${{ steps.match.outputs.rust }}
     steps:
       # A draft fails here and every job needs this one, so a draft runs nothing. Failing, not skipping:
       # a skipped job reports as passed. Marking it ready starts the run that counts.
@@ -48,9 +50,14 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate \
-            --jq '.[] | .filename, (.previous_filename // empty)' \
-            | bash tools/ci-changes.sh | tee -a "$GITHUB_OUTPUT"
+          files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate \
+            --jq '.[] | .filename, (.previous_filename // empty)')
+          printf '%s\n' "$files" | bash tools/ci-changes.sh | tee -a "$GITHUB_OUTPUT"
+          if printf '%s\n' "$files" | grep -qE '^(rust/|tools/verify-verus\.sh$|\.cargo/config\.toml$|\.github/workflows/ci\.yml$)'; then
+            echo "rust=true" | tee -a "$GITHUB_OUTPUT"
+          else
+            echo "rust=false" | tee -a "$GITHUB_OUTPUT"
+          fi
 
   ci:
     needs: changes
@@ -64,7 +71,7 @@ jobs:
           submodules: recursive # funchook pulls diStorm3 as a nested submodule
           persist-credentials: false
 
-      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
 
       # Read-only: CI never pushes to the binary cache. docs/binary-cache.md says when a maintainer refills it.
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
@@ -83,8 +90,7 @@ jobs:
             set -euo pipefail
             ./build.sh --no-gates
             CX_NO_BUILD=1 ./run-demo.sh | tee demo.out
-            # The fast self-check path must run what the AOT image runs: the same verdict and the same suites. Not
-            # tools/selfcheck/fast_approved_examples.sh: that one needs a systemd user manager and a timing bound.
+            # The fast self-check path must run what the AOT image runs: the same verdict and the same suites.
             tools/selfcheck/run.sh | tee fast.out
             want=$(grep -E "^>> [0-9]+ SelfCheck lines" demo.out)
             got=$(grep -E "^>> [0-9]+ SelfCheck lines" fast.out)
@@ -108,15 +114,41 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.401 # the SDK flake.lock pins; bump the two together
 
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
 
+      - name: Pin Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.95.0 --profile minimal --no-self-update
+          rustup default 1.95.0
+
       - name: Build
         shell: bash
         run: ./build-win-native.sh
+
+  rust-verify:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Miri (FFI and core UB checks)
+        run: |
+          set -euo pipefail
+          rustup toolchain install nightly-2026-04-14 --component miri,rust-src --profile minimal --no-self-update
+          cargo +nightly-2026-04-14 miri test --manifest-path rust/Cargo.toml --target-dir build/rust-target
+
+      - name: Verus (state-machine proofs)
+        run: bash tools/verify-verus.sh
 
   # The rules' and build checks' own approved examples need the SDK but not the build, so they run beside it.
   examples:
@@ -130,7 +162,7 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
 
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
@@ -149,7 +181,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
 
       # The rule gates (tools/gates/); the build job skips them (build.sh --no-gates) so they run here, in parallel.
       - name: Rule gates

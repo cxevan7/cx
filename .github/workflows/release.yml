@@ -42,7 +42,7 @@ jobs:
           git merge-base --is-ancestor HEAD origin/main \
             || { printf "%s is not on main; tag a commit from main\n" "$TAG" >&2; exit 1; }
 
-      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.401 # the SDK flake.lock pins; bump the two together
 
@@ -51,6 +51,8 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q clang lld zlib1g-dev cmake pkg-config glslang-tools \
             libpipewire-0.3-dev libpulse-dev libasound2-dev   # OpenAL Soft's backends
+          rustup toolchain install 1.95.0 --profile minimal --no-self-update
+          rustup default 1.95.0
 
       - name: Build + package
         run: |
@@ -89,11 +91,18 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.401 # the SDK flake.lock pins; bump the two together
 
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+
+      - name: Pin Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.95.0 --profile minimal --no-self-update
+          rustup default 1.95.0
 
       # The symbol gate (tools/abi/check-win-symbols.py) needs llvm-undname and a real nwmain.exe; the
       # runner has neither, so the script skips it. It runs on the dev box via build-win.sh.

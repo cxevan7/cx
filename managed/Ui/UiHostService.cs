@@ -17,25 +17,29 @@ public sealed unsafe class UiHostService : IExtenderService
     public void Initialize(ExtenderLog log, HookService hooks)
     {
         _log = log;
-        UiCategory.SelfCheck(log);   // declares the UI groups in panel order, then checks their rows
+        UiCategory.Declare();
+        SelfCheckGuard.Run("UiCategory.SelfCheck", log, () => UiCategory.SelfCheck(log));
         FrameRegistry.Global.Register(FramePhase.PostPresent, 70, PaletteShare.Tick, "Palettes.scan", log);
         FrameRegistry.Global.Register(FramePhase.PostPresent, 71, FontContent.Tick, "Fonts.content", log);
         FrameRegistry.Global.Register(FramePhase.PostPresent, 72, TypefaceTick, "Fonts.typeface", log);
         Capabilities.Register("palette", 1, static () => true);
-        UiHost.SelfCheck(log);   // arbiter + draw roll-call proof (off-device)
-        WorldLayerApprovedExamples.SelfCheck(log);   // plates and damage numbers under the game's panels (off-device)
-        GuiFrameSelfCheck.SelfCheck(log);   // the frame's 2D order, CX windows against the game's panels (off-device)
-        FrameZones.SelfCheck(log);   // frame-split instrument (off-device)
-        ScrollColumn.SelfCheck(log);    // scroll column: offset, thumb, wheel, zero-alloc draw (off-device)
-        EngineModifiers.SelfCheck(log);   // held Shift/Ctrl follow the keys the engine missed (off-device)
-        Dropdown.SelfCheck(log);        // dropdown list: 27 entries, scroll, pick, outside press (off-device)
-        UiText.SelfCheck(log);          // one-line text: colour tokens drawn, measured, kept in typed text (off-device)
-        ColorTokens.SelfCheck(log);     // the colour-token grammar and its nesting (off-device)
-        Tooltip.SelfCheck(log);         // tooltip: dwell, tick, wrap, zero-alloc draw (off-device)
-        CascadeMenu.SelfCheck(log);
-        CascadeMenu.ScaleSelfCheck(log);     // cascade menu: nesting, flip/clamp, keys, dwell, icons, zero-alloc draw (off-device)
-        MenuGear.SelfCheck(log);        // main-menu gear: anchor, hover animation, zero-alloc emit (off-device)
-        UiDrawList.SelfCheck(log);      // the recorded draw list: merging, ranges, rows, growth (off-device)
+        SelfCheckGuard.Run("UiHostService", log, () =>
+        {
+            UiHost.SelfCheck(log);
+            WorldLayerApprovedExamples.SelfCheck(log);
+            GuiFrameSelfCheck.SelfCheck(log);
+            FrameZones.SelfCheck(log);
+            ScrollColumn.SelfCheck(log);
+            EngineModifiers.SelfCheck(log);
+            Dropdown.SelfCheck(log);
+            UiText.SelfCheck(log);
+            ColorTokens.SelfCheck(log);
+            Tooltip.SelfCheck(log);
+            CascadeMenu.SelfCheck(log);
+            CascadeMenu.ScaleSelfCheck(log);
+            MenuGear.SelfCheck(log);
+            UiDrawList.SelfCheck(log);
+        });
         TextRig.Init(log);   // the one glyph atlas every window draws from (null under run-demo: stbtt absent)
         ApplyFont();         // ...baked at ui.font x GUI scale; declares the ui group
         ApplyTypeface();     // the persisted ui.typeface, a no-op at default
@@ -478,19 +482,23 @@ public sealed unsafe class UiHostService : IExtenderService
 
     /// <summary>Effective glyph px the atlas is baked at: <c>ui.font × GUI scale</c>, or 0 before the first apply.</summary>
     private static float _appliedPx;
+    private sealed class FontSyncState { public float AttemptedPx; }
+    private static readonly FontSyncState _fontSync = new();
 
     /// <summary>Bake the shared atlas at <c>ui.font × GUI scale</c> and publish <see cref="Metrics.Scale"/> from it.
-    /// Runs on a <c>ui.font</c> set (the setter's thread, so a window rebuilding right after sees the new atlas)
-    /// and once per in-game frame for the GUI-scale edge; a no-op when nothing moved, so the frame path is two
-    /// float reads. Windows react to the <see cref="Metrics.Scale"/> change on their own draw.</summary>
+    /// Runs on a <c>ui.font</c> set and once per in-game frame for the GUI-scale edge; reverts <see cref="Metrics.Scale"/>
+    /// if the bake is refused so chrome and text stay aligned.</summary>
     internal static void ApplyFont()
     {
         float px = UiKnobs.Font.V * Metrics.GameUiScale;
         px = px < TextRig.MinFontPx ? TextRig.MinFontPx : px > TextRig.AtlasMaxPx ? TextRig.AtlasMaxPx : px;
-        if (px == _appliedPx) return;
-        _appliedPx = px;
+        if (px == _appliedPx || px == _fontSync.AttemptedPx) return;
+        _fontSync.AttemptedPx = px;
+        float prevScale = Metrics.Scale;
         Metrics.Scale = px / Metrics.DesignFontPx;
-        TextRig.SetFont(px);
+        if (TextRig.SetFont(px)) { _appliedPx = px; return; }
+        Metrics.Scale = prevScale;
+        _log?.Always($"UiHostService: atlas bake refused at {px:0.#}px -- keeping {prevScale * Metrics.DesignFontPx:0.#}px");
     }
 
     /// <summary><c>ui.typeface</c>'s set: rebind <c>default</c> and re-bake (cold).</summary>

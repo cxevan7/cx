@@ -2558,6 +2558,10 @@ internal static unsafe class SymbolMap
     /// <summary><c>..._MergeItem(uint dst, uint src)</c> @0x804850 (rva 0x7bfd90), major 6 minor 22.</summary>
     [Fn("void(IntPtr msg, uint dst, uint src)")]
     public const string SendInputMergeItem = "_ZN11CNWCMessage33SendPlayerToServerInput_MergeItemEjj";
+    /// <summary><c>..._CancelAction(ushort actionType, ushort groupId)</c> @0x8042f0 (rva 0x7bf390), major 6 minor 20.
+    /// What <c>CPanelActionQueue::HandleActionClick</c> sends when a player cancels an action-queue icon.</summary>
+    [Fn("void(IntPtr msg, ushort actionType, ushort groupId)")]
+    public const string SendInputCancelAction = "_ZN11CNWCMessage36SendPlayerToServerInput_CancelActionEtt";
 
     // ---- the engine's debug string layer ----
     /// <summary><c>AurPrintString(const char* text, int col, int row, float r, float g, float b, float a, const char*
@@ -2761,7 +2765,7 @@ internal static unsafe class SymbolMap
     /// <c>rva</c> line in <c>Framework/Builds/*.tsv</c>), build-locked by the PE stamp.</summary>
     private static Win At() => new(null, true, null, false);
     /// <summary>A decision: this symbol is not wanted on Windows, and <paramref name="why"/> says why. Does
-    /// not count -- CLAUDE.md's rule is that the absence be DECLARED, not that it be filled.</summary>
+    /// not count -- AGENTS.md's rule is that the absence be DECLARED, not that it be filled.</summary>
     private static Win LinuxOnly(string why) => new(null, false, why, false);
     /// <summary>Not yet anchored. Counts, and is printed by <c>/knobs</c> beside EngineLayout's unresolved
     /// offsets: parity is the constraint, so a named instrument is a waypoint, never an exit.</summary>
@@ -3481,6 +3485,7 @@ internal static unsafe class SymbolMap
         [SendInputUseObject]     = At(),   // 6 / 11
         [SendInputSplitItem]     = At(),   // 6 / 23
         [SendInputMergeItem]     = At(),   // 6 / 22
+        [SendInputCancelAction]  = At(),   // 6 / 20
 
         // ---- the camera seam ---- both name-exported (Camera and CNWTileSet are in nwmain.exe's export table,
         // confirmed against it: ?RenderScene@Camera@@UEAAXXZ and ?GetEnvMapResRef@CNWTileSet@@QEAA?AVCResRef@@XZ).
@@ -3556,32 +3561,10 @@ internal static unsafe class SymbolMap
     /// Linux: the Itanium name directly. Windows: name export, build-locked RVA, or skip.
     /// Zero = unresolved (already logged).
     /// </summary>
-    [DllImport("libdl.so.2", EntryPoint = "dlsym")]
-    private static extern IntPtr Dlsym(IntPtr handle, [MarshalAs(UnmanagedType.LPStr)] string symbol);
-    [DllImport("libdl.so.2", EntryPoint = "dlopen")]
-    private static extern IntPtr Dlopen(IntPtr path, int flags);
-
     public static IntPtr Resolve(string linux, ExtenderLog? log)
     {
         if (!OperatingSystem.IsWindows())
-        {
-            if (LinuxAnchored.Contains(linux))
-            {
-                int lva = ClientBuilds.Lva(linux);   // build-locked: Current is the build whose build-id is running
-                IntPtr at = EngineLayout.ImageBase + lva;
-                return lva != 0 && EngineLayout.ImageBase != IntPtr.Zero && EngineLayout.InImage(at) ? at : IntPtr.Zero;
-            }
-            if (NativeLibrary.TryGetExport(Base, linux, out IntPtr p)) return p;
-            // ponytail: TryGetExport misses symbols under NativeAOT + LD_PRELOAD; dlsym(NULL) searches
-            // the global scope. macOS needs "libdl.dylib" — cross that bridge when hardened-runtime unblocks.
-            IntPtr alt = Dlsym(Dlopen(IntPtr.Zero, 1), linux);
-            if (alt != IntPtr.Zero)
-            {
-                log?.Info($"resolve: TryGetExport missed {linux}, dlsym hit");
-                return alt;
-            }
-            return IntPtr.Zero;
-        }
+            return RustHost.ResolveSymbol(linux);
 
         if (!_win.TryGetValue(linux, out Win w) || (w.Name is null && !w.At))
         {
@@ -3590,12 +3573,12 @@ internal static unsafe class SymbolMap
         }
         if (w.Name is not null)
         {
-            if (NativeLibrary.TryGetExport(Base, w.Name, out IntPtr p)) return p;
+            IntPtr p = RustHost.ResolveSymbol(linux);
+            if (p != IntPtr.Zero) return p;
             log?.Info($"symbol: Windows export not found: {w.Name}");
             return IntPtr.Zero;
         }
-        int rva = ClientBuilds.Rva(linux);
-        return BuildMatches(log) && rva != 0 ? Base + rva : IntPtr.Zero;   // RVA path is build-locked
+        return BuildMatches(log) ? RustHost.ResolveSymbol(linux) : IntPtr.Zero;   // RVA path is build-locked
     }
 
     /// <summary>
@@ -3628,9 +3611,8 @@ internal static unsafe class SymbolMap
     private static bool BuildMatches(ExtenderLog? log)
     {
         if (_buildOk is bool cached) return cached;
-        byte* b = (byte*)Base;
-        int lfanew = *(int*)(b + 0x3c);                 // DOS header e_lfanew
-        _stamp = *(uint*)(b + lfanew + 4 + 4);          // PE sig(4) + COFF: TimeDateStamp at +4
+        _ = EngineLayout.BuildKey;
+        _stamp = RustHost.PeStamp;
         uint want = ClientBuilds.Current?.Stamp ?? 0;
         bool ok = _stamp == want;
         if (!ok)

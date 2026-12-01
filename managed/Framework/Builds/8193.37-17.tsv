@@ -397,7 +397,11 @@ offset	CGameObject	vtbl.AsNWCObject	0x20	0x18	# GameObjAsNWCObjectSlot
 offset	CGameObject	vtbl.AsNWCPlaceable	0xa8	0xa0	# GameObjAsNWCPlaceableSlot
 offset	CGuiInGame	actionQueuePanel	0xa8	0xa8	# GuiInGameActionQueue
 offset	CPanelActionQueue	current	0x158	0x150	# ActionQueueCurrent
+offset	CPanelActionQueue	queuedItems	0xf8	0xf0	# ActionQueueQueued
 offset	CPanelActionQueue	queuedCount	0x100	0xf8	# ActionQueueCount
+offset	CPanelActionQueueButton	targetId	0x104	0xe4	# ActionQueueBtnTarget
+offset	CPanelActionQueueButton	actionType	0x10c	0xec	# ActionQueueBtnType
+offset	CPanelActionQueueButton	groupId	0x10e	0xee	# ActionQueueBtnGroup
 offset	CNWCCreature	aiState	0x39e	0x37e	# CreatureAiState
 offset	CNWCCreature	aiTarget	0x3a4	0x384	# CreatureAiTarget
 offset	CNWCObject	animation	0x5c	0x5c	# ObjAnimation
@@ -484,6 +488,7 @@ offset	CRadialMenu	autoDelete	0x871	0x7f1	# RadialAutoDelete
 offset	CRadialMenu	refCount	0x874	0x7f4	# RadialRefCount
 offset	CGuiIcon	resref	0x8	0x8	# GuiIconResRef
 offset	CGuiIcon	countLabel	0x40	0x40	# GuiIconCountLabel
+offset	CGuiIcon	canRotate	0x1c	0x1c	# GuiIconCanRotate
 offset	CGuiIcon	cols	0x20	0x20	# GuiIconCols
 offset	CGuiIcon	rows	0x24	0x24	# GuiIconRows
 offset	CRadialMenu	targetId	0x878	0x7f8	# RadialTargetId
@@ -608,6 +613,8 @@ offset	CGuiMultiInvbox	rows	0x1a4	0x194	# MultiInvboxRows
 offset	CNWCItem	possessor	0x284	0x264	# ItemPossessor
 offset	CNWCItem	inContainer	0x288	0x268	# ItemInContainer
 offset	CNWCItem	stackSize	0x2a4	0x284	# ItemStackSize
+offset	CNWCItem	usable	0x2a8	0x288	# ItemUsable
+offset	CNWCItem	identified	0x1e0	0x1c0	# ItemIdentified
 offset	CNWCItem	activePropertyCount	0x214	0x1f4	# ItemActivePropertyCount
 offset	CNWCItem	activeProperties	0x218	0x1f8	# ItemActiveProperties
 offset	CNWItemProperty	stride	0x30	0x30	# ItemPropertyStride
@@ -951,6 +958,7 @@ rva	_ZN11CNWCMessage42SendPlayerToServerGuiInventory_SelectPanelEhi	0x7be060	# S
 rva	_ZN11CNWCMessage33SendPlayerToServerInput_UseObjectEjii	0x7c07c0	# SendInputUseObject (6/11)
 rva	_ZN11CNWCMessage33SendPlayerToServerInput_SplitItemEji	0x7c0050	# SendInputSplitItem (6/23)
 rva	_ZN11CNWCMessage33SendPlayerToServerInput_MergeItemEjj	0x7bfd90	# SendInputMergeItem (6/22)
+rva	_ZN11CNWCMessage36SendPlayerToServerInput_CancelActionEtt	0x7bf390	# SendInputCancelAction (6/20)
 rva	_ZN3Nui6Layout6Widget6RenderEP10nk_context	0x9528e0	# NuiWidgetRender
 rva	_ZN3Nui4JSON10JsonWindow6RenderEv	0x74b810	# NuiJsonWindowRender
 rva	_ZN3Nui6Window17GetImageWithCacheERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt8functionIFSt10shared_ptrI7NkImageEvEE	0x6c24b0	# NuiGetImageWithCache

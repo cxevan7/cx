@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Text;
 
 namespace CX.Framework;
 
@@ -102,8 +104,10 @@ public abstract class Knob
     public abstract string FormatStored();
     /// <summary>The player's value equals the default: its key is absent from the file.</summary>
     public abstract bool StoredIsDefault { get; }
-    /// <summary>Persisted to <c>cx.cfg</c>: everything but a Button or a Link.</summary>
-    public bool Persisted => Kind != KnobKind.Button && Kind != KnobKind.Link;
+    /// <summary>Persisted to <c>cx.cfg</c>: everything but a Button, a Link or a <see cref="SessionOnly"/> knob.</summary>
+    public bool Persisted => Kind != KnobKind.Button && Kind != KnobKind.Link && !SessionOnly;
+    /// <summary>Lives for one launch only (<see cref="Knob{T}.Session"/>): it starts at its default and is never saved.</summary>
+    public bool SessionOnly { get; private protected set; }
     /// <summary>Human-readable range / choices for a usage line, "" when none.</summary>
     public abstract string RangeText();
     /// <summary>Index of the live value in a Dropdown's <c>Values</c>, -1 when it is none of them (or the knob has no
@@ -129,6 +133,10 @@ public abstract class Knob
     /// <summary>The SelfCheck's witness that <c>Boot</c> never moved: it is a public field by the spec's
     /// shape, so "immutable after a set" is checked rather than enforced.</summary>
     internal abstract bool BootIntact { get; }
+    /// <summary>Captures this knob's live and persisted state for <see cref="SelfCheckGuard"/>.</summary>
+    internal abstract object? CaptureState();
+    /// <summary>Compares against <paramref name="saved"/>; restores silently and names any drift.</summary>
+    internal abstract string? RestoreIfChanged(object? saved);
 
     /// <summary>The <c>/knobs</c> line: <c>key=value (default d) [tier] [restart]</c>, <c>(boot b)</c> when
     /// the boot value differs from the live one.</summary>
@@ -286,6 +294,10 @@ public sealed class Knob<T> : Knob
     private T Clamp(T v)
     {
         if (Kind != KnobKind.Slider) return v;
+        if (typeof(T) == typeof(int))
+            return (T)(object)KnobNative.ClampInt((int)(object)v!, (int)(object)Min!, (int)(object)Max!);
+        if (typeof(T) == typeof(float))
+            return (T)(object)KnobNative.ClampFloat((float)(object)v!, (float)(object)Min!, (float)(object)Max!);
         var c = Comparer<T>.Default;
         if (c.Compare(v, Min) < 0) return Min;
         if (c.Compare(v, Max) > 0) return Max;
@@ -298,6 +310,47 @@ public sealed class Knob<T> : Knob
     public override bool IsDefault => EqualityComparer<T>.Default.Equals(V, Default);
     public override bool BootMoved => !EqualityComparer<T>.Default.Equals(V, Boot);
     internal override bool BootIntact => EqualityComparer<T>.Default.Equals(Boot, _bound);
+
+    private sealed record SavedState(T V, T User, bool Enforced, T Boot, T Default, bool Disabled, string[] Choices, T[] Values);
+
+    internal override object CaptureState() => new SavedState(V, _user, Enforced, Boot, Default, Disabled, Choices, Values);
+
+    internal override string? RestoreIfChanged(object? saved)
+    {
+        if (saved is not SavedState s) return null;
+        var eq = EqualityComparer<T>.Default;
+        bool vChanged = !eq.Equals(V, s.V);
+        bool enfChanged = Enforced != s.Enforced;
+        bool userChanged = (Enforced || s.Enforced) && !eq.Equals(_user, s.User);
+        bool bootChanged = !eq.Equals(Boot, s.Boot);
+        bool defChanged = !eq.Equals(Default, s.Default);
+        bool disChanged = Disabled != s.Disabled;
+        bool choicesChanged = !ReferenceEquals(Choices, s.Choices) && !Choices.AsSpan().SequenceEqual(s.Choices);
+        bool valuesChanged = !ReferenceEquals(Values, s.Values) && !Values.AsSpan().SequenceEqual(s.Values);
+        if (!vChanged && !enfChanged && !userChanged && !bootChanged && !defChanged && !disChanged && !choicesChanged && !valuesChanged)
+            return null;
+
+        var parts = new List<string>(4);
+        if (vChanged) parts.Add($"V={FormatSafe(V)} (was {FormatSafe(s.V)})");
+        if (enfChanged) parts.Add($"Enforced={Enforced} (was {s.Enforced})");
+        if (userChanged) parts.Add($"User={FormatSafe(_user)} (was {FormatSafe(s.User)})");
+        if (bootChanged) parts.Add($"Boot={FormatSafe(Boot)} (was {FormatSafe(s.Boot)})");
+        if (defChanged) parts.Add($"Default={FormatSafe(Default)} (was {FormatSafe(s.Default)})");
+        if (disChanged) parts.Add($"Disabled={Disabled} (was {s.Disabled})");
+        if (choicesChanged || valuesChanged) parts.Add($"Choices={Choices.Length} (was {s.Choices.Length})");
+
+        V = s.V;
+        _user = s.User;
+        Enforced = s.Enforced;
+        Boot = s.Boot;
+        Default = s.Default;
+        Disabled = s.Disabled;
+        Choices = s.Choices;
+        Values = s.Values;
+        return $"{Key}: {string.Join(", ", parts)}";
+    }
+
+    private string FormatSafe(T v) => v == null ? "<null>" : _fmt(v);
     public override void Reset() => Set(Default);
     public override int ChoiceIndex => Array.IndexOf(Values, V);
 
@@ -326,6 +379,15 @@ public sealed class Knob<T> : Knob
             Default = rungs[ix];
             if (Settings.Raw(Key) is not string raw || !TryParse(raw, out _)) V = Boot = _bound = Default;
         }
+        return this;
+    }
+
+    /// <summary>Keep this knob out of <c>cx.cfg</c>: every launch starts at the default, and a line an older build saved
+    /// is ignored and dropped at the next write. For a switch whose effect must not outlive the session that asked.</summary>
+    public Knob<T> Session()
+    {
+        SessionOnly = true;
+        V = Boot = _bound = Default;
         return this;
     }
 
@@ -380,6 +442,14 @@ public abstract class ValuelessKnob : Knob
     public override string RangeText() => "";
     public override int ChoiceIndex => -1;
     internal override bool BootIntact => true;
+    internal override object CaptureState() => Disabled;
+    internal override string? RestoreIfChanged(object? saved)
+    {
+        if (saved is not bool was || Disabled == was) return null;
+        bool now = Disabled;
+        Disabled = was;
+        return $"{Key}: Disabled={now} (was {was})";
+    }
     public override bool Enforce(string raw) => false;
     public override void Release() { }
     public override string FormatStored() => Format();
@@ -422,6 +492,48 @@ public sealed class KnobLink : ValuelessKnob
     public override string Format() => Url;
 }
 
+internal static unsafe class KnobNative
+{
+    [DllImport("cxrs", CallingConvention = CallingConvention.Cdecl)]
+    private static extern byte cxrs_knob_parse_bool(byte* ptr, nuint len, byte* outVal);
+
+    [DllImport("cxrs", CallingConvention = CallingConvention.Cdecl)]
+    private static extern byte cxrs_knob_parse_swatch_hex8(byte* ptr, nuint len, uint* outRgba);
+
+    [DllImport("cxrs", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int cxrs_knob_clamp_i32(int v, int lo, int hi);
+
+    [DllImport("cxrs", CallingConvention = CallingConvention.Cdecl)]
+    private static extern float cxrs_knob_clamp_f32(float v, float lo, float hi);
+
+    public static bool TryParseBool(string s, out bool val)
+    {
+        byte[] kb = Encoding.UTF8.GetBytes(s);
+        byte b = 0;
+        fixed (byte* p = kb)
+        {
+            if (cxrs_knob_parse_bool(p, (nuint)kb.Length, &b) == 0) { val = false; return false; }
+        }
+        val = b != 0;
+        return true;
+    }
+
+    public static bool TryParseSwatchHex8(string s, out uint rgba)
+    {
+        byte[] kb = Encoding.UTF8.GetBytes(s);
+        uint u = 0;
+        fixed (byte* p = kb)
+        {
+            if (cxrs_knob_parse_swatch_hex8(p, (nuint)kb.Length, &u) == 0) { rgba = 0; return false; }
+        }
+        rgba = u;
+        return true;
+    }
+
+    public static int ClampInt(int v, int lo, int hi) => cxrs_knob_clamp_i32(v, lo, hi);
+    public static float ClampFloat(float v, float lo, float hi) => cxrs_knob_clamp_f32(v, lo, hi);
+}
+
 /// <summary>The built-in Format/Parse per <typeparamref name="T"/> (spec §1 cx.cfg): Toggle <c>0/1</c>,
 /// invariant float / int, Swatch <c>rrggbbaa</c>, Text raw, List <see cref="TextList.Format"/>. Null pair = the
 /// T needs its own.</summary>
@@ -435,12 +547,7 @@ internal static class KnobCodec<T>
         if (typeof(T) == typeof(bool))
         {
             Format = v => (bool)(object)v! ? "1" : "0";
-            Parse = s => s.ToLowerInvariant() switch
-            {
-                "1" or "true" or "yes" or "on" => (true, (T)(object)true),
-                "0" or "false" or "no" or "off" => (true, (T)(object)false),
-                _ => (false, default!),
-            };
+            Parse = s => KnobNative.TryParseBool(s, out bool b) ? (true, (T)(object)b) : (false, default!);
         }
         else if (typeof(T) == typeof(int))
         {
@@ -462,8 +569,7 @@ internal static class KnobCodec<T>
         else if (typeof(T) == typeof(uint))
         {
             Format = v => ((uint)(object)v!).ToString("x8", CultureInfo.InvariantCulture);
-            Parse = s => s.Length == 8 && uint.TryParse(s, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint u)
-                ? (true, (T)(object)u) : (false, default!);
+            Parse = s => KnobNative.TryParseSwatchHex8(s, out uint u) ? (true, (T)(object)u) : (false, default!);
         }
         else if (typeof(T) == typeof(TextList))
         {

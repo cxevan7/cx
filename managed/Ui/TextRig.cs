@@ -95,6 +95,43 @@ public static unsafe partial class TextRig
         }
     }
 
+    /// <summary>Queue <paramref name="typeface"/> at <paramref name="px"/> for the next sheet bake (<see cref="WarmStyles"/>
+    /// or <see cref="Init"/>) without baking now. Safe before or after <see cref="Init"/>.</summary>
+    public static void DeferFace(string typeface, float px) => DeferFace(typeface, px, SessionOwner);
+
+    /// <summary>As <see cref="DeferFace(string, float)"/>, held by <paramref name="owner"/> until released.</summary>
+    public static void DeferFace(string typeface, float px, string owner)
+    {
+        lock (_bakeLock) _early.Add((typeface, px, owner));
+    }
+
+    /// <summary>Ensure <paramref name="typeface"/> at both <paramref name="px1"/> and <paramref name="px2"/> are baked,
+    /// using at most one sheet re-bake for the pair. Cold: run on the thread pool, never on the present thread.</summary>
+    public static void Faces(string typeface, float px1, float px2) => Faces(typeface, px1, px2, SessionOwner);
+
+    /// <summary>As <see cref="Faces(string, float, float)"/>, held by <paramref name="owner"/> until released.</summary>
+    public static void Faces(string typeface, float px1, float px2, string owner)
+    {
+        lock (_bakeLock)
+        {
+            if (_log == null) { _early.Add((typeface, px1, owner)); _early.Add((typeface, px2, owner)); return; }
+            if (_sheet == null) return;
+            string eff = FontRegistry.Effective(typeface);
+            byte[]? bytes = FontRegistry.Bytes(eff);
+            if (bytes == null) return;
+            int added = 0;
+            foreach (float px in new[] { px1, px2 })
+            {
+                if (_sheet.TryFace(eff, px, out _) || Requested(eff, px)) continue;
+                _requests.Add(new FaceRequest(eff, bytes, px, Index: FontRegistry.Index(eff)));
+                added++;
+            }
+            if (added > 0 && !Rebake()) { _requests.RemoveRange(_requests.Count - added, added); return; }
+            if (_sheet.TryFace(eff, px1, out _)) AddHolder(eff, px1, owner);
+            if (_sheet.TryFace(eff, px2, out _)) AddHolder(eff, px2, owner);
+        }
+    }
+
     /// <summary>Holds <paramref name="typeface"/> at <paramref name="px"/> for <paramref name="owner"/>, as
     /// <see cref="Face(string, float, string)"/> does: true when the face is baked, or asked ahead of the sheet and so in its
     /// first bake; false when headless or refused. Cold, a miss bakes.</summary>
@@ -125,6 +162,13 @@ public static unsafe partial class TextRig
 
     /// <summary>The holder of a face asked for with no owner: it is held for the session.</summary>
     private const string SessionOwner = "";
+    private const string StyleOwner = "styles";
+
+    private sealed class StyleHolderState
+    {
+        public readonly HashSet<(string Typeface, float Px)> Held = new();
+    }
+    private static readonly StyleHolderState _styleState = new();
 
     /// <summary>The owners holding each extra face. A face whose last owner lets go leaves the sheet at the next bake.</summary>
     private static readonly Dictionary<(string Typeface, float Px), HashSet<string>> _holders = new();
@@ -177,15 +221,20 @@ public static unsafe partial class TextRig
         lock (_bakeLock)
         {
             _early.RemoveAll(e => e.Owner == owner && e.Px == px && FontRegistry.Effective(e.Typeface) == typeface);
-            if (_holders.TryGetValue((typeface, px), out HashSet<string>? who))
-            {
-                who.Remove(owner);
-                if (who.Count > 0) return;
-                _holders.Remove((typeface, px));
-            }
-            for (int i = _requests.Count - 1; i >= 1; i--)
-                if (_requests[i].Typeface == typeface && _requests[i].Px == px) _requests.RemoveAt(i);
+            ReleaseHolderLocked(typeface, px, owner);
         }
+    }
+
+    private static void ReleaseHolderLocked(string typeface, float px, string owner)
+    {
+        if (_holders.TryGetValue((typeface, px), out HashSet<string>? who))
+        {
+            who.Remove(owner);
+            if (who.Count > 0) return;
+            _holders.Remove((typeface, px));
+        }
+        for (int i = _requests.Count - 1; i >= 1; i--)
+            if (_requests[i].Typeface == typeface && _requests[i].Px == px) _requests.RemoveAt(i);
     }
 
     /// <summary>As <see cref="ReleaseFace(string, float, string)"/> for the default typeface.</summary>
@@ -212,12 +261,17 @@ public static unsafe partial class TextRig
     /// Every face's UVs move, so one epoch bump invalidates all cached glyph geometry.</summary>
     private static bool Rebake()
     {
-        int asked = _requests.Count;
-        AddStyleFaces();
+        int addedStart = AddStyleFaces();
         AtlasSheet? baked = AtlasSheet.Bake(_requests, Ranges, Icons, AtlasSize, _log!);
-        if (baked == null && _requests.Count > asked)
+        if (baked == null && _requests.Count > addedStart)
         {
-            _requests.RemoveRange(asked, _requests.Count - asked);   // a style's face must not sink the bake that was asked for
+            for (int i = addedStart; i < _requests.Count; i++)
+            {
+                var key = (_requests[i].Typeface, _requests[i].Px);
+                _styleState.Held.Remove(key);
+                if (_holders.TryGetValue(key, out HashSet<string>? who)) { who.Remove(StyleOwner); if (who.Count == 0) _holders.Remove(key); }
+            }
+            _requests.RemoveRange(addedStart, _requests.Count - addedStart);   // a style's face must not sink the bake that was asked for
             baked = AtlasSheet.Bake(_requests, Ranges, Icons, AtlasSize, _log!);
         }
         if (baked == null) return false;
@@ -241,16 +295,34 @@ public static unsafe partial class TextRig
         _early.Clear();
     }
 
-    /// <summary>Request every declared style's face that no request carries yet, under <see cref="_bakeLock"/>.</summary>
-    private static void AddStyleFaces()
+    /// <summary>Reconcile declared styles' faces under <see cref="_bakeLock"/>, dropping stale scale faces.</summary>
+    private static int AddStyleFaces()
     {
         var want = new List<(string Typeface, float Px)>();
         TextStyle.Wanted(want);
+        var next = new HashSet<(string Typeface, float Px)>();
         foreach (var (typeface, px) in want)
         {
-            if (Requested(typeface, px)) continue;
-            if (FontRegistry.Bytes(typeface) is byte[] bytes) _requests.Add(new FaceRequest(typeface, bytes, px, Index: FontRegistry.Index(typeface)));
+            string eff = FontRegistry.Effective(typeface);
+            if (FontRegistry.Bytes(eff) != null) next.Add((eff, px));
         }
+        var stale = new List<(string Typeface, float Px)>();
+        foreach (var key in _styleState.Held)
+            if (!next.Contains(key)) stale.Add(key);
+        foreach (var key in stale)
+        {
+            ReleaseHolderLocked(key.Typeface, key.Px, StyleOwner);
+            _styleState.Held.Remove(key);
+        }
+        int addedStart = _requests.Count;
+        foreach (var (typeface, px) in next)
+        {
+            if (!Requested(typeface, px) && FontRegistry.Bytes(typeface) is byte[] bytes)
+                _requests.Add(new FaceRequest(typeface, bytes, px, Index: FontRegistry.Index(typeface)));
+            AddHolder(typeface, px, StyleOwner);
+            _styleState.Held.Add((typeface, px));
+        }
+        return addedStart;
     }
 
     /// <summary>Cold, once every service has declared its styles: one bake for every style face the sheet lacks, so
@@ -260,6 +332,9 @@ public static unsafe partial class TextRig
         lock (_bakeLock)
         {
             if (_sheet == null || _log == null) return;
+            int before = _requests.Count;
+            AddEarlyFaces();
+            if (_requests.Count > before) { Rebake(); return; }
             var want = new List<(string Typeface, float Px)>();
             TextStyle.Wanted(want);
             foreach (var (typeface, px) in want)
@@ -396,18 +471,19 @@ public static unsafe partial class TextRig
     }
 
     /// <summary>Re-bake the atlas at a new glyph height (cold, on a settings change) and flag the sheet for
-    /// re-upload next frame. No-op when unchanged (debounced for sub-pixel slider drags) or headless. Swaps the
-    /// atlas reference atomically; the caller re-publishes the frame so its UVs and metrics match.</summary>
-    public static void SetFont(float px)
+    /// re-upload next frame. Returns false when the bake is refused (old sheet and height kept).</summary>
+    public static bool SetFont(float px)
     {
-        if (_sheet == null || _log == null) return;
+        if (_sheet == null || _log == null) return true;
         px = px < MinFontPx ? MinFontPx : px > AtlasMaxPx ? AtlasMaxPx : px;   // effective px (font * UI scale)
-        if (System.Math.Abs(px - _bakedPx) < 0.5f) return;   // integer-ish sizes: ignore sub-pixel churn
+        if (System.Math.Abs(px - _bakedPx) < 0.5f) return true;   // integer-ish sizes: ignore sub-pixel churn
         lock (_bakeLock)   // reentrant: FontChanged's peak-face re-request takes it again
         {
             FaceRequest old = _requests[0];
             _requests[0] = old with { Px = px };
-            if (Rebake()) { _bakedPx = px; FontChanged?.Invoke(); } else _requests[0] = old;
+            if (Rebake()) { _bakedPx = px; FontChanged?.Invoke(); return true; }
+            _requests[0] = old;
+            return false;
         }
     }
 
@@ -649,13 +725,21 @@ public static unsafe partial class TextRig
     /// <see cref="DrawIconTid"/>; only the resolve differs.</summary>
     public static void DrawIconPlt(int tid, uint pal, ReadOnlySpan<int> rows, float x, float y, float w, float h,
                                    float alpha = 1f, float u1 = 1f, float v0 = 0f,
-                                   bool clip = false, int cx = 0, int cy = 0, int cw = 0, int ch = 0)
+                                   bool clip = false, int cx = 0, int cy = 0, int cw = 0, int ch = 0, bool rotate = false)
     {
         if (tid == 0 || pal == 0 || rows.Length < PltRows || _log == null || alpha <= 0f || ViewportW <= 0) return;
         float a = alpha < 1f ? alpha : 1f, x1 = x + w, y1 = y + h;
         QuadVerts v = default;
-        v[0] = Vtx(x, y, 0, 1, a); v[1] = Vtx(x1, y, u1, 1, a); v[2] = Vtx(x1, y1, u1, v0, a);
-        v[3] = Vtx(x, y, 0, 1, a); v[4] = Vtx(x1, y1, u1, v0, a); v[5] = Vtx(x, y1, 0, v0, a);
+        if (rotate)
+        {
+            v[0] = Vtx(x, y, 0, v0, a); v[1] = Vtx(x1, y, 0, 1, a); v[2] = Vtx(x1, y1, u1, 1, a);
+            v[3] = Vtx(x, y, 0, v0, a); v[4] = Vtx(x1, y1, u1, 1, a); v[5] = Vtx(x, y1, u1, v0, a);
+        }
+        else
+        {
+            v[0] = Vtx(x, y, 0, 1, a); v[1] = Vtx(x1, y, u1, 1, a); v[2] = Vtx(x1, y1, u1, v0, a);
+            v[3] = Vtx(x, y, 0, 1, a); v[4] = Vtx(x1, y1, u1, v0, a); v[5] = Vtx(x, y1, 0, v0, a);
+        }
         Add(new UiCmd { Kind = UiDrawKind.IconPlt, Tex = (uint)tid, Pal = pal, Alpha = 1f, U1 = u1, V0 = v0,
                         Clip = clip, Cx = cx, Cy = cy, Cw = cw, Ch = ch }, Floats6(in v), 6, rows[..PltRows]);
     }
@@ -686,14 +770,22 @@ public static unsafe partial class TextRig
     /// to (<paramref name="cx"/>, <paramref name="cy"/>, <paramref name="cw"/>, <paramref name="ch"/>), y-down px.
     /// <paramref name="flipV"/>: the texture's first row is its top (a model view's).</summary>
     public static void DrawIconTid(int tid, float x, float y, float w, float h, float alpha = 1f, float u1 = 1f, float v0 = 0f,
-                                   bool clip = false, int cx = 0, int cy = 0, int cw = 0, int ch = 0, bool flipV = false)
+                                   bool clip = false, int cx = 0, int cy = 0, int cw = 0, int ch = 0, bool flipV = false, bool rotate = false)
     {
         if (tid == 0 || _sheet == null || _log == null || alpha <= 0f || ViewportW <= 0) return;
         float a = alpha < 1f ? alpha : 1f, x1 = x + w, y1 = y + h;
         float vt = flipV ? 0f : 1f, vb = flipV ? 1f : v0;
         QuadVerts v = default;
-        v[0] = Vtx(x, y, 0, vt, a); v[1] = Vtx(x1, y, u1, vt, a); v[2] = Vtx(x1, y1, u1, vb, a);
-        v[3] = Vtx(x, y, 0, vt, a); v[4] = Vtx(x1, y1, u1, vb, a); v[5] = Vtx(x, y1, 0, vb, a);
+        if (rotate)
+        {
+            v[0] = Vtx(x, y, 0, vb, a); v[1] = Vtx(x1, y, 0, vt, a); v[2] = Vtx(x1, y1, u1, vt, a);
+            v[3] = Vtx(x, y, 0, vb, a); v[4] = Vtx(x1, y1, u1, vt, a); v[5] = Vtx(x, y1, u1, vb, a);
+        }
+        else
+        {
+            v[0] = Vtx(x, y, 0, vt, a); v[1] = Vtx(x1, y, u1, vt, a); v[2] = Vtx(x1, y1, u1, vb, a);
+            v[3] = Vtx(x, y, 0, vt, a); v[4] = Vtx(x1, y1, u1, vb, a); v[5] = Vtx(x, y1, 0, vb, a);
+        }
         Add(new UiCmd { Kind = UiDrawKind.Icon, Tex = (uint)tid, Sampler = true, Alpha = 1f,
                         Clip = clip, Cx = cx, Cy = cy, Cw = cw, Ch = ch }, Floats6(in v), 6);
     }

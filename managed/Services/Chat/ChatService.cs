@@ -40,37 +40,40 @@ public sealed unsafe partial class ChatService : IExtenderService
     {
         _log = log;
         UiCategory.Declare();
-        ChatWindow.SelfCheck(log);     // drag/resize/tab/scroll proof (off-device)
-        ChatLayout.SelfCheck(log);     // Main-undeletable / always->=1-tab / add-close window proof (off-device)
-        SettingsWindow.SelfCheck(log); // settings window open/toggle/close/ownership proof (off-device)
-        TellTarget.SelfCheck(log);     // tell tab send-decision proof (off-device)
-        TellRouter.SelfCheck(log);     // tell auto-open routing proof (off-device)
-        WindowRenderer.SelfCheck(log); // portrait-gutter emission proof (off-device)
-        InputMarkup.SelfCheck(log);      // emote/speech/OOC classification of the line being typed (off-device)
-        InputStripLayout.SelfCheck(log); // the input strip's one geometry: hit-test, sideways scroll, counter reserve (off-device)
-        RowAlign.SelfCheck(log);       // shared row alignment/justify primitive proof (off-device)
-        TextWrapper.SelfCheck(log);    // pixel-width word wrap, hard break, one advance per rune (off-device)
-        ChatAnim.SelfCheck(log);       // fade/slide/scroll math proof (off-device)
-        ChatConfig.SelfCheck(log);     // per-window pair round-trip proof (off-device)
-        TextRig.SelfCheck(log);   // session-clear drops cached engine texture pointers (off-device)
-        FontRegistry.SelfCheck(log);
-        FontRegistryApprovedExamples.SelfCheck(log);
-        EditBuffer.SelfCheck(log);     // the input line's editing contract (off-device)
-        ChatCommands.SelfCheck(log);   // slash-command grammar
-        InboundChannel.SelfCheck(log); // the flag a DM-channel line is filed under
-        TypingSignal.SelfCheck(log);   // chat-bar focus/unfocus latch (off-device)
-        Snippets.SelfCheck(log);       // chat shortcut rows
-        NameCompleter.SelfCheck(log);  // Tab name completion
-        HistoryFile.SelfCheck(log);    // saved sent-line history escaping
-        SpeechNotify.SelfCheck(log);   // which lines raise a desktop notification
-        TypingBarRegressions.SelfCheck(log);
-        ChatWindowRegressions.SelfCheck(log);
-        TypingBarApprovedExamples.SelfCheck(log);
-        InputWindowApprovedExamples.SelfCheck(log);
-        ClickThroughApprovedExamples.SelfCheck(log);
-        WindowPickerApprovedExamples.SelfCheck(log);
-        VoiceMenuRegressions.SelfCheck(log);
-        ChatSaveRegressions.SelfCheck(log);
+        SelfCheckGuard.Run("ChatService", log, () =>
+        {
+            ChatWindow.SelfCheck(log);
+            ChatLayout.SelfCheck(log);
+            SettingsWindow.SelfCheck(log);
+            TellTarget.SelfCheck(log);
+            TellRouter.SelfCheck(log);
+            WindowRenderer.SelfCheck(log);
+            InputMarkup.SelfCheck(log);
+            InputStripLayout.SelfCheck(log);
+            RowAlign.SelfCheck(log);
+            TextWrapper.SelfCheck(log);
+            ChatAnim.SelfCheck(log);
+            ChatConfig.SelfCheck(log);
+            TextRig.SelfCheck(log);
+            FontRegistry.SelfCheck(log);
+            FontRegistryApprovedExamples.SelfCheck(log);
+            EditBuffer.SelfCheck(log);
+            ChatCommands.SelfCheck(log);
+            InboundChannel.SelfCheck(log);
+            TypingSignal.SelfCheck(log);
+            Snippets.SelfCheck(log);
+            NameCompleter.SelfCheck(log);
+            HistoryFile.SelfCheck(log);
+            SpeechNotify.SelfCheck(log);
+            TypingBarRegressions.SelfCheck(log);
+            ChatWindowRegressions.SelfCheck(log);
+            TypingBarApprovedExamples.SelfCheck(log);
+            InputWindowApprovedExamples.SelfCheck(log);
+            ClickThroughApprovedExamples.SelfCheck(log);
+            WindowPickerApprovedExamples.SelfCheck(log);
+            VoiceMenuRegressions.SelfCheck(log);
+            ChatSaveRegressions.SelfCheck(log);
+        });
         if (!Enabled)   // chat.enabled=0 at boot: install nothing -> the stock chat window runs
         {
             log.Info("ChatService: chat.enabled=0 -- standing down, vanilla chat left intact (/chat enabled 1 + relaunch)");
@@ -131,8 +134,11 @@ public sealed unsafe partial class ChatService : IExtenderService
     /// <summary>Cold inbound tap on AppendToMsgBuffer -&gt; parse -&gt; ChatStore.Append.</summary>
     private static void InitMessageCore(ExtenderLog log, HookService hooks)
     {
-        ColorRunParser.SelfCheck(log);
-        ChatStore.SelfCheck(log);
+        SelfCheckGuard.Run("ChatService.MessageCore", log, () =>
+        {
+            ColorRunParser.SelfCheck(log);
+            ChatStore.SelfCheck(log);
+        });
 
 #if WINDOWS
         _tapOrig = (delegate* unmanaged<IntPtr, IntPtr, uint, uint, int, IntPtr, void>)hooks.Install(
@@ -172,7 +178,7 @@ public sealed unsafe partial class ChatService : IExtenderService
             uint engineChannel = channel;
             channel = InboundChannel.Filed(channel, _serverChat.Minor);
             if (channel != engineChannel)
-                _log?.Info($"[chat] dm-channel ingest: minor=0x{_serverChat.Minor:x} ch=0x{engineChannel:x}->0x{channel:x} text={raw}");
+                _log?.Info($"[chat] dm-channel ingest: minor=0x{_serverChat.Minor:x} ch=0x{engineChannel:x}->0x{channel:x} chars={raw.Length}");
             string portraitRef = hasPortrait != 0 ? ResRef(portrait) : "";
             // Outbound Tell echoes: the server sends back a plain tell with speaker = self and no recipient
             // anywhere in it (nwserver SendServerToPlayerChatMessage case 4), so the name comes from what we sent.
@@ -181,9 +187,10 @@ public sealed unsafe partial class ChatService : IExtenderService
             string speaker = hasPortrait != 0 || (channel & InboundChannel.Tell) != 0 ? _playerResolver?.NameOf(playerId) ?? "" : "";
             var line = new ChatLine(channel, speaker, playerId, portraitRef,
                 ColorRunParser.Parse(raw), DateTime.UtcNow, raw, GameNow(), tellRecip);
-            // Tells are rare + this path is cold: log every one unconditionally (throttle covers the rest).
+            // Tells are rare + this path is cold: log every one unconditionally (throttle covers the rest). Never the text:
+            // cx.log is what a bug report attaches, and a player's private messages are not ours to post.
             if ((channel & 0x002) != 0)
-                _log?.Info($"[chat] tell ingest: pid={playerId} local={_playerResolver?.LocalIngestId()} recip=\"{tellRecip}\" raw={raw}");
+                _log?.Info($"[chat] tell ingest: pid={playerId} local={_playerResolver?.LocalIngestId()} recip=\"{tellRecip}\" chars={raw.Length}");
             _store.Append(line);
             if (ChatKnobs.Notify.V
                 && SpeechNotify.ShouldNotify(channel, playerId, _playerResolver?.LocalIngestId(), DesktopNotify.Background))
@@ -200,7 +207,7 @@ public sealed unsafe partial class ChatService : IExtenderService
             }
             if (n == 1 || n % LogEveryNth == 0)
                 _log?.Info($"[chat] ingest #{n} ch=0x{channel:x} pid={playerId} portrait={portraitRef} " +
-                           $"runs={line.ColorRuns.Length} text={raw}");
+                           $"runs={line.ColorRuns.Length} chars={raw.Length}");
         }
         // An escaped exception aborts the NativeAOT process (the live client), so swallow ingest
         // faults -- but log the first, or a parse/append bug is permanently silent (no ingest ever).
