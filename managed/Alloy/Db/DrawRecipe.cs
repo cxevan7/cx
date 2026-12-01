@@ -66,11 +66,11 @@ internal static partial class DrawRecipe
     private const int NormalRecipeSlot = 1, RoughRecipeSlot = 3, HeightRecipeSlot = 4;
 
     /// <summary>Does recipe <paramref name="r"/> take a derived normal map: a lit mesh with a plain or PLT diffuse, no content
-    /// pair, not additive, no dangly or morphing motion, not a head (a face would crater) and not a portrait or screen texture.</summary>
+    /// pair, not additive, no dangly or morphing motion, not a head by model or texture name (a face would crater; a recompiled head's root name can lose its <c>_head</c>) and not a portrait or screen texture.</summary>
     private static bool DerivesNormal(int r, NodeDef nd, int feat, bool additive)
         => Lighting.AiNormals.Boot && !additive && feat == 0 && !string.IsNullOrEmpty(TexName(r, 0))
            && nd.Kind is not (NodeKind.Dangly or NodeKind.AnimMesh) && !_declWater[r] && !IsHead(_model[r]?.Name)
-           && !TexRegistry.ScreenTexture(TexName(r, 0));
+           && !TexRegistry.HeadTexture(TexName(r, 0)) && !TexRegistry.ScreenTexture(TexName(r, 0));
 
     /// <summary>A character's head model (<c>p??#_head###</c>): faces keep their own look, whatever armour around them takes.</summary>
     internal static bool IsHead(string? model) => model != null && model.Contains("_head", StringComparison.OrdinalIgnoreCase);
