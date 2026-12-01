@@ -6,7 +6,7 @@
 // one period away never shows through here. Needs uWxRun (cx_wx_lib): z = the clock now, w = the refill rate
 // per second, 0 = no prints.
 layout(binding = 27) uniform sampler2D uWxTrack;
-const int CX_TRACK_SIZE = 512;
+const int CX_TRACK_SIZE = 1024;
 const float CX_TRACK_PERIOD_M = 12.8;
 /// Share of the cover a full-depth print packs away: the ground starts to show through a trampled path.
 const float CX_WX_TRACK_BARE = 0.3;
@@ -23,18 +23,29 @@ float CxTrackTexel(ivec2 g)
     return t.x * clamp(1.0 - (uWxRun.z - t.y) * uWxRun.w, 0.0, 1.0);
 }
 
-/// x = the print's depth at this point (0..1), yz = its gradient per metre, pointing into the print. Bilinear by
-/// hand -- the tile tags must be compared per texel, never filtered -- and the gradient is the same four taps'.
+/// x = the print's depth at this point (0..1), yz = its gradient per metre, pointing into the print. A cubic B-spline
+/// over the 4x4 texels around the point, by hand -- the tile tags must be compared per texel, never filtered -- so
+/// the depth and its gradient are smooth across texel edges and a print's walls show no texel steps.
 vec3 CxTrack(vec2 p)
 {
     if (uWxRun.w <= 0.0) return vec3(0.0);
     const float tpm = float(CX_TRACK_SIZE) / CX_TRACK_PERIOD_M;
     vec2 g = p * tpm - 0.5;
     ivec2 i = ivec2(floor(g));
-    vec2 f = g - vec2(i);
-    float a = CxTrackTexel(i), b = CxTrackTexel(i + ivec2(1, 0));
-    float c = CxTrackTexel(i + ivec2(0, 1)), d = CxTrackTexel(i + ivec2(1, 1));
-    return vec3(mix(mix(a, b, f.x), mix(c, d, f.x), f.y),
-                mix(b - a, d - c, f.y) * tpm, mix(c - a, d - b, f.x) * tpm);
+    vec2 f = g - vec2(i), f2 = f * f, f3 = f2 * f;
+    vec4 wx = vec4(1.0 - 3.0 * f.x + 3.0 * f2.x - f3.x, 4.0 - 6.0 * f2.x + 3.0 * f3.x,
+                   1.0 + 3.0 * f.x + 3.0 * f2.x - 3.0 * f3.x, f3.x) / 6.0;
+    vec4 wy = vec4(1.0 - 3.0 * f.y + 3.0 * f2.y - f3.y, 4.0 - 6.0 * f2.y + 3.0 * f3.y,
+                   1.0 + 3.0 * f.y + 3.0 * f2.y - 3.0 * f3.y, f3.y) / 6.0;
+    vec4 dx = vec4(-1.0 + 2.0 * f.x - f2.x, -4.0 * f.x + 3.0 * f2.x, 1.0 + 2.0 * f.x - 3.0 * f2.x, f2.x) * 0.5;
+    vec4 dy = vec4(-1.0 + 2.0 * f.y - f2.y, -4.0 * f.y + 3.0 * f2.y, 1.0 + 2.0 * f.y - 3.0 * f2.y, f2.y) * 0.5;
+    vec3 r = vec3(0.0);
+    for (int y = 0; y < 4; y++)
+    for (int x = 0; x < 4; x++)
+    {
+        float v = CxTrackTexel(i + ivec2(x - 1, y - 1));
+        r += v * vec3(wx[x] * wy[y], dx[x] * wy[y] * tpm, wx[x] * dy[y] * tpm);
+    }
+    return r;
 }
 #endif

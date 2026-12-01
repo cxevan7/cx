@@ -13,9 +13,10 @@ namespace CX.Alloy;
 /// ponytail: hook and draw share these arrays with no fence -- double-buffer if a render thread ever starts.</summary>
 internal static unsafe partial class Weather
 {
-    /// <summary>Texels across the track texture, and the metres it repeats over: 2.5 cm a texel. Pinned to
+    /// <summary>Texels across the track texture, and the metres it repeats over: 1.25 cm a texel, fine enough for a
+    /// sole's toe and heel to read as shapes rather than blocks. Pinned to
     /// <c>cx_wx_track</c>'s CX_TRACK_SIZE / CX_TRACK_PERIOD_M (<see cref="TrackSelfCheck"/>).</summary>
-    internal const int TrackSize = 512;
+    internal const int TrackSize = 1024;
     internal const float TrackPeriodM = 12.8f;
     /// <summary>Past the 0..15 budget, beside the other weather tiles (Weather.Shelter's units 23..25).</summary>
     internal const uint TrackUnit = 27;
@@ -285,7 +286,7 @@ internal static unsafe partial class Weather
           "a print reads back where it was pressed and not one tile period away");
         check.Expect(TrackAt(t, at + h * ToeAt, 60f, 0.01f) is > 0.3f and < 0.6f && TrackAt(t, at + h * ToeAt, 111f, 0.01f) == 0f,
           "a print fills back in over the refill time");
-        check.Expect(lo <= (int)MathF.Floor(at.Y * TrackSize / TrackPeriodM) && hi >= lo && hi - lo < 16,
+        check.Expect(lo <= (int)MathF.Floor(at.Y * TrackSize / TrackPeriodM) && hi >= lo && hi - lo < 32,
           $"only the print's own rows are marked for upload ({lo}..{hi})");
         Print(t, new Vector2(0.02f, 0.02f), h, 10f, 0.01f, new Vector2(0.02f, 0.02f), ref lo, ref hi, in HumanSole);
         check.Expect(TrackAt(t, new Vector2(-0.04f, 0.02f), 10f, 0.01f) > 0.5f,
