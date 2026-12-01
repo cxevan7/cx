@@ -124,4 +124,12 @@ internal static unsafe class SshSig
         why = "";
         return key.Value.Name;
     }
+
+    /// <summary>The SHA-512 of <paramref name="message"/>: what a plugin index vouches a file by.</summary>
+    public static byte[] Sha512(ReadOnlySpan<byte> message)
+    {
+        byte[] digest = new byte[64];
+        fixed (byte* d = digest, m = message) crypto_sha512(d, m, (nuint)message.Length);
+        return digest;
+    }
 }
