@@ -42,6 +42,8 @@ internal static unsafe class SnowLayer
     private const double SettleSeconds = 0.5;
     /// <summary>Metres per centimetre, for the depth knob.</summary>
     private const float MPerCm = 0.01f;
+    /// <summary>10 m cells across the largest area (32 tiles of 10 m).</summary>
+    private const int MaxCells = 32;
     /// <summary>surfacemat.2da rows snow lies on: the ground a dry step sounds on (<see cref="Weather.DrySurfaces"/>),
     /// plus Mud 13 and Snow 19 -- a winter tileset's ground is the Snow row, which the step's set leaves out because it
     /// already sounds of snow. ponytail: stock row ids; read the <c>Label</c> column if a server renumbers.</summary>
@@ -54,7 +56,16 @@ internal static unsafe class SnowLayer
     {
         public Knob<bool> StandIn = null!;
         public Knob<float> StandDepthCm = null!;
+        public Knob<float> BuildSec = null!;
     }
+
+    /// <summary>How far the layer has built toward its settled depth, 0..1: slower than the cover whitens.</summary>
+    private sealed class SnowFillState
+    {
+        public float Fill;
+    }
+
+    private static readonly SnowFillState _fill = new();
 
     internal static readonly SnowLayerKnobs K = new();
 
@@ -94,12 +105,28 @@ internal static unsafe class SnowLayer
         K.StandDepthCm = g.Slider("snowlayerdepth", "Snow depth you stand in", 0f, 40f, 1f, 15f, "cm", Tier.Advanced,
                              help: "How deep the snow lies once it has settled; it builds up to this as it falls. Small props and the "
                                  + "foot of a wall go under it at the same depth.");
+        K.BuildSec = g.Slider("snowlayertime", "Snow depth build-up time", 60f, 7200f, 60f, 1200f, "s", Tier.Advanced,
+                         help: "Seconds of full snowfall for the snow to reach its settled depth. Snow already falling when you "
+                             + "enter an area is there at full depth.");
     }
+
+    /// <summary>Builds the layer under falling snow at <paramref name="density"/> and melts it at
+    /// <paramref name="meltPerSec"/>; <paramref name="arrive"/> sets it settled, as the cover is on arrival.</summary>
+    internal static void Accumulate(float dt, bool snowing, float density, float meltPerSec, bool arrive)
+    {
+        SnowFillState f = _fill;
+        if (arrive) f.Fill = 1f;
+        float rate = snowing ? density / MathF.Max(K.BuildSec?.V ?? 1200f, 1f) : -meltPerSec;
+        f.Fill = Math.Clamp(f.Fill + rate * dt, 0f, 1f);
+    }
+
+    /// <summary>Clears the layer at an area edge or when weather is off.</summary>
+    internal static void ClearFill() => _fill.Fill = 0f;
 
     internal static void Init(ExtenderLog log) => _s.Log = log;
 
     /// <summary>The depth the layer draws at now, metres: the settled depth under how much snow lies on the ground.</summary>
-    internal static float Depth => K.StandIn == null || !K.StandIn.V ? 0f : K.StandDepthCm.V * MPerCm * Weather.SnowShown;
+    internal static float Depth => K.StandIn == null || !K.StandIn.V ? 0f : K.StandDepthCm.V * MPerCm * MathF.Min(Weather.SnowShown, _fill.Fill * Weather.SnowStrength.V);
 
     /// <summary>The layer depth that buries the grass outright: a field thins from the thinnest drawn layer to this.</summary>
     private const float GrassBuryM = 0.1f;
@@ -142,6 +169,8 @@ internal static unsafe class SnowLayer
         if (s.Owners.Count == 0) { s.W = s.H = 0; s.Gen++; return; }
         int cx0 = int.MaxValue, cy0 = int.MaxValue, cx1 = int.MinValue, cy1 = int.MinValue;
         foreach (var o in s.Owners) { cx0 = Math.Min(cx0, o.Cx); cy0 = Math.Min(cy0, o.Cy); cx1 = Math.Max(cx1, o.Cx); cy1 = Math.Max(cy1, o.Cy); }
+        // An area is at most 32x32 tiles; a wider span is a torn-down owner list, not ground to map.
+        if (cx1 - cx0 >= MaxCells || cy1 - cy0 >= MaxCells || cx0 < 0 || cy0 < 0) { s.W = s.H = 0; s.Gen++; return; }
         int w = (int)((cx1 - cx0 + 1) * CellM * GroundTexelsPerM), h = (int)((cy1 - cy0 + 1) * CellM * GroundTexelsPerM);
         float ox = cx0 * CellM, oy = cy0 * CellM;
         var height = new float[w * h];
@@ -401,6 +430,15 @@ internal static unsafe class SnowLayer
         check.Expect((SnowSurfaces & (1UL << 19)) != 0 && (SnowSurfaces & (1UL << 3)) != 0 && (SnowSurfaces & (1UL << 1)) != 0
                      && (SnowSurfaces & (1UL << 6)) == 0 && (SnowSurfaces & (1UL << 17)) == 0 && (SnowSurfaces & (1UL << 7)) == 0,
             "snow lies on snow, grass and dirt, never on water, deep water or nonwalkable ground");
+        float kept = _fill.Fill;
+        _fill.Fill = 0f;
+        Accumulate(60f, true, 1f, 1f / 900f, false);
+        check.Expect(_fill.Fill > 0f && _fill.Fill < 0.25f, $"a minute of snowfall builds a fraction of the depth, not all of it ({_fill.Fill:F3})");
+        Accumulate(0.1f, true, 1f, 1f / 900f, true);
+        check.Expect(_fill.Fill == 1f, "snow already falling at the area edge arrives at full depth");
+        Accumulate(1000f, false, 0f, 1f / 900f, false);
+        check.Expect(_fill.Fill == 0f, "the layer melts away once the snow stops");
+        _fill.Fill = kept;
         log.Info(check.Ok ? "SnowLayer.SelfCheck: passed" : "SnowLayer.SelfCheck: FAILED");
     }
 }

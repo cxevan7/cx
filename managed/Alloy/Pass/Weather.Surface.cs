@@ -132,15 +132,17 @@ internal static unsafe partial class Weather
         long now = Stopwatch.GetTimestamp();
         float dt = _surfTicks == 0 ? 0f : MathF.Min((float)(now - _surfTicks) / Stopwatch.Frequency, 0.25f);
         _surfTicks = now;
-        if (_off || !Enabled.V || FrameInputs.Interior) { _wet = _snow = _puddle = _ice.Amount = 0f; return; }
+        if (_off || !Enabled.V || FrameInputs.Interior) { _wet = _snow = _puddle = _ice.Amount = 0f; SnowLayer.ClearFill(); return; }
         bool rain = CurrentKind == Kind.Rain && Density > 0f, snow = CurrentKind == Kind.Snow && Density > 0f;
+        bool settled = false;
         if (_enterTicks != 0 && (rain || snow))
         {
             bool fresh = (float)(now - _enterTicks) / Stopwatch.Frequency < ArriveWindowSec;
             _enterTicks = 0;
             _mapArrive = fresh && Arrive.V && rain;
-            if (fresh && Arrive.V) { _wet = rain ? 1f : 0f; _snow = snow ? 1f : 0f; _ice.Amount = snow ? 1f : 0f; _puddle = rain && PuddleThreshold.V < 1f ? 1f : 0f; }
+            if (fresh && Arrive.V) { _wet = rain ? 1f : 0f; _snow = snow ? 1f : 0f; _ice.Amount = snow ? 1f : 0f; _puddle = rain && PuddleThreshold.V < 1f ? 1f : 0f; settled = snow; }
         }
+        SnowLayer.Accumulate(dt, snow, Density, (rain ? 3f : 1f) / MeltSec.V, settled);
         _wet = Math.Clamp(_wet + (rain ? Density / AccumSec.V : -1f / DrySec.V) * dt, 0f, 1f);
         _snow = Math.Clamp(_snow + (snow ? Density / AccumSec.V : -(rain ? 3f : 1f) / MeltSec.V) * dt, 0f, 1f);
         // water freezes under falling snow, holds while snow still lies, and thaws as the snow does -- faster in rain
@@ -218,7 +220,7 @@ internal static unsafe partial class Weather
                                           System.Globalization.CultureInfo.InvariantCulture, out float v) ? v : float.NaN;
     }
 
-    private static void ResetSurface() { _wet = _snow = _puddle = _ice.Amount = 0f; _enterTicks = Stopwatch.GetTimestamp(); _surfTick = new SurfaceTickState(); MapReset(); TrackReset(); }
+    private static void ResetSurface() { _wet = _snow = _puddle = _ice.Amount = 0f; SnowLayer.ClearFill(); _enterTicks = Stopwatch.GetTimestamp(); _surfTick = new SurfaceTickState(); MapReset(); TrackReset(); }
 
     private static string SurfaceStats() => $" wet {_wet:F2} snow {_snow:F2} puddle {_puddle:F2} ice {_ice.Amount:F2}{TrackStats()}";
 

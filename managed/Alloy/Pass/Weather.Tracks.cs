@@ -90,18 +90,12 @@ internal static unsafe partial class Weather
     {
         if (!float.IsFinite(p.X) || !float.IsFinite(p.Y) || !float.IsFinite(p.Z)) return;
         Vector2 h = Heading(facing);
-        int bit = (int)(id % SideBuckets);
-        FootSideState fs = _side;
-        bool had = fs.Id[bit] == id && fs.HasLast[bit];
-        Vector2 prev = fs.Last[bit];
-        float prevAt = fs.At[bit];
+        Stride st = LastStride(id);
         if (!Footfall(id, now, out bool right)) return;
         Vector2 body = new(p.X, p.Y);
         Vector2 at = body + h * FootAhead + new Vector2(h.Y, -h.X) * (right ? FootSide : -FootSide);
         if (open && PressInto(at, h, now, in shape)) _prints++;
-        if (open && had && now - prevAt < WadeGapSec && Vector2.Distance(prev, body) < WadeGapM) Wade(prev, body, now, in shape);
-        fs.Last[bit] = body;
-        fs.HasLast[bit] = true;
+        EndStride(in st, id, body, now, open, MathF.Max(shape.ToeWide, shape.HeelWide) * WadeWidth);
         if (open) ThrowSplash(new Vector3(at, p.Z), now);
     }
 
@@ -145,14 +139,35 @@ internal static unsafe partial class Weather
 
     /// <summary>A furrow from the creature's last footfall to this one, while the snow is deep enough to wade and the
     /// path is in range of the follow target.</summary>
-    private static void Wade(Vector2 from, Vector2 to, float now, in PrintShape shape)
+    private static void Wade(Vector2 from, Vector2 to, float now, float halfWidth)
     {
         float layer = SnowLayer.Depth;
         Vector2 focus = FrameInputs.HasFocus ? new Vector2(FrameInputs.Focus.X, FrameInputs.Focus.Y) : to;
         if (_track == null || !Tracks.V || layer < WadeMinM || Vector2.Distance(to, focus) >= TrackRangeM) return;
         float depth = WadeDepthMax * Math.Clamp((layer - WadeMinM) / (WadeFullM - WadeMinM), 0.3f, 1f);
-        Furrow(_track, from, to, MathF.Max(shape.ToeWide, shape.HeelWide) * WadeWidth, depth, now, 1f / TrackFill.V, focus,
+        Furrow(_track, from, to, halfWidth, depth, now, 1f / TrackFill.V, focus,
                ref _trackLo, ref _trackHi);
+    }
+
+    /// <summary>Where a creature last came down and when, read before <see cref="Footfall"/> moves the clock on.</summary>
+    private readonly record struct Stride(bool Had, Vector2 Prev, float PrevAt);
+
+    private static Stride LastStride(uint id)
+    {
+        int bit = (int)(id % SideBuckets);
+        FootSideState fs = _side;
+        return new Stride(fs.Id[bit] == id && fs.HasLast[bit], fs.Last[bit], fs.At[bit]);
+    }
+
+    /// <summary>Ploughs the furrow from <paramref name="st"/>'s footfall to this one when they make one stride, then
+    /// files <paramref name="body"/> as the creature's last: both print paths end every footfall here.</summary>
+    private static void EndStride(in Stride st, uint id, Vector2 body, float now, bool open, float halfWidth)
+    {
+        if (open && st.Had && now - st.PrevAt < WadeGapSec && Vector2.Distance(st.Prev, body) < WadeGapM)
+            Wade(st.Prev, body, now, halfWidth);
+        int bit = (int)(id % SideBuckets);
+        _side.Last[bit] = body;
+        _side.HasLast[bit] = true;
     }
 
     /// <summary>Throws a footfall's splash at <paramref name="at"/> while the ground shows wet.</summary>
