@@ -22,13 +22,17 @@ vec2 CxSnowGroundAt(vec2 p)
 /// How deep the print field is pressed at <c>p</c> (0..1), and the rim of snow pushed up beside it.
 vec2 CxSnowCarve(vec2 p)
 {
-    float c = CxTrack(p).x;
-    if (uSnowRim.x <= 0.0) return vec2(c, 0.0);
+    if (uWxRun.w <= 0.0) return vec2(0.0);
     const float tpm = float(CX_TRACK_SIZE) / CX_TRACK_PERIOD_M;
-    ivec2 g = ivec2(floor(p * tpm));
+    ivec2 g = ivec2(floor(p * tpm - 0.5));
     int r = max(int(uSnowRim.x * tpm + 0.5), 1);
-    float ring = 0.25 * (CxTrackTexel(g + ivec2(r, 0)) + CxTrackTexel(g - ivec2(r, 0))
-                       + CxTrackTexel(g + ivec2(0, r)) + CxTrackTexel(g - ivec2(0, r)));
+    float ring = uSnowRim.x > 0.0 ? 0.25 * (CxTrackTexel(g + ivec2(r, 0)) + CxTrackTexel(g - ivec2(r, 0))
+                                          + CxTrackTexel(g + ivec2(0, r)) + CxTrackTexel(g - ivec2(0, r))) : 0.0;
+    // untouched snow, the common case: the four texels under the point and the rim taps are all bare, so the smooth
+    // sample would read nothing either -- skip its sixteen fetches
+    float near = CxTrackTexel(g) + CxTrackTexel(g + ivec2(1, 0)) + CxTrackTexel(g + ivec2(0, 1)) + CxTrackTexel(g + ivec2(1, 1));
+    if (near <= 0.0 && ring <= 0.0) return vec2(0.0);
+    float c = CxTrack(p).x;
     return vec2(c, max(ring - c, 0.0));
 }
 

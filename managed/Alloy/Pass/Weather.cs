@@ -265,5 +265,5 @@ internal static unsafe partial class Weather
     }
 
     internal static string Describe() => _off ? "UNAVAILABLE"
-        : $"{(Enabled.V ? "on" : "off")} row {Type} {CurrentKind} density {Density * 100f:F0}% ({_sets} sets){DescribeDraw()}{SurfaceStats()}";
+        : $"{(Enabled.V ? "on" : "off")} row {Type} {CurrentKind} density {Density * 100f:F0}% ({_sets} sets){DescribeDraw()}{SurfaceStats()}; {SnowLayer.Stats()}";
 }
