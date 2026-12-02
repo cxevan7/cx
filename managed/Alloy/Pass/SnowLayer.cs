@@ -41,6 +41,10 @@ internal static unsafe class SnowLayer
     private const double SettleSeconds = 0.5;
     /// <summary>Metres per centimetre, for the depth knob.</summary>
     private const float MPerCm = 0.01f;
+    /// <summary>surfacemat.2da rows snow lies on: the ground a dry step sounds on (<see cref="Weather.DrySurfaces"/>),
+    /// plus Mud 13 and Snow 19 -- a winter tileset's ground is the Snow row, which the step's set leaves out because it
+    /// already sounds of snow. ponytail: stock row ids; read the <c>Label</c> column if a server renumbers.</summary>
+    internal const ulong SnowSurfaces = Weather.DrySurfaces | (1UL << 13) | (1UL << 19);
     /// <summary>The walkmesh's tile cell, metres.</summary>
     private const float CellM = TileBuild.TileSize;
 
@@ -150,7 +154,7 @@ internal static unsafe class SnowLayer
                 tri[0] = Vector3.Transform(mesh.Positions[f.V0], world);
                 tri[1] = Vector3.Transform(mesh.Positions[f.V1], world);
                 tri[2] = Vector3.Transform(mesh.Positions[f.V2], world);
-                bool holds = (uint)f.Surface < 64 && (Weather.DrySurfaces & (1UL << f.Surface)) != 0;
+                bool holds = (uint)f.Surface < 64 && (SnowSurfaces & (1UL << f.Surface)) != 0;
                 Raster(height, snow, w, h, ox, oy, GroundTexelsPerM, tri, holds, cell);
                 faces++;
             }
@@ -386,6 +390,9 @@ internal static unsafe class SnowLayer
             "the inner ring is the outer ring's hole, in whole outer cells");
         check.Expect(MathF.Abs(InnerCells * InnerCell / OuterCell - MathF.Round(InnerCells * InnerCell / OuterCell)) < 1e-4f,
             "the inner ring's side is a whole number of outer cells");
+        check.Expect((SnowSurfaces & (1UL << 19)) != 0 && (SnowSurfaces & (1UL << 3)) != 0 && (SnowSurfaces & (1UL << 1)) != 0
+                     && (SnowSurfaces & (1UL << 6)) == 0 && (SnowSurfaces & (1UL << 17)) == 0 && (SnowSurfaces & (1UL << 7)) == 0,
+            "snow lies on snow, grass and dirt, never on water, deep water or nonwalkable ground");
         log.Info(check.Ok ? "SnowLayer.SelfCheck: passed" : "SnowLayer.SelfCheck: FAILED");
     }
 }
