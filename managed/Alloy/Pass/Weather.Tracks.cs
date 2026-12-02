@@ -50,6 +50,9 @@ internal static unsafe partial class Weather
     {
         public readonly uint[] Id = new uint[SideBuckets];
         public readonly float[] At = new float[SideBuckets];
+        /// <summary>Where the creature's body stood at its last footfall, for the furrow to the next.</summary>
+        public readonly Vector2[] Last = new Vector2[SideBuckets];
+        public readonly bool[] HasLast = new bool[SideBuckets];
         public ulong Bits;
     }
     private static FootSideState _side = new();
@@ -87,9 +90,18 @@ internal static unsafe partial class Weather
     {
         if (!float.IsFinite(p.X) || !float.IsFinite(p.Y) || !float.IsFinite(p.Z)) return;
         Vector2 h = Heading(facing);
+        int bit = (int)(id % SideBuckets);
+        FootSideState fs = _side;
+        bool had = fs.Id[bit] == id && fs.HasLast[bit];
+        Vector2 prev = fs.Last[bit];
+        float prevAt = fs.At[bit];
         if (!Footfall(id, now, out bool right)) return;
-        Vector2 at = new Vector2(p.X, p.Y) + h * FootAhead + new Vector2(h.Y, -h.X) * (right ? FootSide : -FootSide);
+        Vector2 body = new(p.X, p.Y);
+        Vector2 at = body + h * FootAhead + new Vector2(h.Y, -h.X) * (right ? FootSide : -FootSide);
         if (open && PressInto(at, h, now, in shape)) _prints++;
+        if (open && had && now - prevAt < WadeGapSec && Vector2.Distance(prev, body) < WadeGapM) Wade(prev, body, now, in shape);
+        fs.Last[bit] = body;
+        fs.HasLast[bit] = true;
         if (open) ThrowSplash(new Vector3(at, p.Z), now);
     }
 
@@ -119,6 +131,28 @@ internal static unsafe partial class Weather
         if (_track == null || !Tracks.V || _snow <= TrackMinSnow || SnowStrength.V <= 0f || Vector2.Distance(at, focus) >= TrackRangeM) return false;
         Print(_track, at, h, now, 1f / TrackFill.V, focus, ref _trackLo, ref _trackHi, in shape);
         return true;
+    }
+
+    /// <summary>Snow deeper than this is waded, not walked: a body ploughs a furrow between its footfalls.</summary>
+    private const float WadeMinM = 0.08f;
+    /// <summary>Two footfalls further apart than this in space or time are not one stride: no furrow joins them.</summary>
+    private const float WadeGapM = 1.6f, WadeGapSec = 1.5f;
+    /// <summary>A furrow's half-width as a multiple of the stamp's widest lobe, and its depth at the deepest wading:
+    /// a share of the layer, under the print's own full carve so the prints still read inside it.</summary>
+    private const float WadeWidth = 2.4f, WadeDepthMax = 0.6f;
+    /// <summary>The layer depth at which the furrow reaches its full depth.</summary>
+    private const float WadeFullM = 0.3f;
+
+    /// <summary>A furrow from the creature's last footfall to this one, while the snow is deep enough to wade and the
+    /// path is in range of the follow target.</summary>
+    private static void Wade(Vector2 from, Vector2 to, float now, in PrintShape shape)
+    {
+        float layer = SnowLayer.Depth;
+        Vector2 focus = FrameInputs.HasFocus ? new Vector2(FrameInputs.Focus.X, FrameInputs.Focus.Y) : to;
+        if (_track == null || !Tracks.V || layer < WadeMinM || Vector2.Distance(to, focus) >= TrackRangeM) return;
+        float depth = WadeDepthMax * Math.Clamp((layer - WadeMinM) / (WadeFullM - WadeMinM), 0.25f, 1f);
+        Furrow(_track, from, to, MathF.Max(shape.ToeWide, shape.HeelWide) * WadeWidth, depth, now, 1f / TrackFill.V, focus,
+               ref _trackLo, ref _trackHi);
     }
 
     /// <summary>Throws a footfall's splash at <paramref name="at"/> while the ground shows wet.</summary>
@@ -188,22 +222,49 @@ internal static unsafe partial class Weather
         int r = (int)MathF.Ceiling(shape.Reach * tpm) + 1;
         for (int gy = cy - r; gy <= cy + r; gy++)
         for (int gx = cx - r; gx <= cx + r; gx++)
+            Press(t, gx, gy, PrintDepth(new Vector2((gx + 0.5f) / tpm, (gy + 0.5f) / tpm) - at, h, in shape), now, rate, focus, ref lo, ref hi);
+    }
+
+    /// <summary>A furrow from <paramref name="a"/> to <paramref name="b"/>: a channel <paramref name="halfWidth"/> either side
+    /// of the path, <paramref name="depth"/> deep at its middle and rounded to nothing at its banks -- what a body wading
+    /// through deep snow ploughs between its footfalls. Texels take it under the same rules a print's do.</summary>
+    internal static void Furrow(TrackTexel[] t, Vector2 a, Vector2 b, float halfWidth, float depth, float now, float rate, Vector2 focus,
+                                ref int lo, ref int hi)
+    {
+        const float tpm = TrackSize / TrackPeriodM;
+        Vector2 ab = b - a;
+        float len2 = MathF.Max(ab.LengthSquared(), 1e-8f);
+        int x0 = (int)MathF.Floor((MathF.Min(a.X, b.X) - halfWidth) * tpm), x1 = (int)MathF.Ceiling((MathF.Max(a.X, b.X) + halfWidth) * tpm);
+        int y0 = (int)MathF.Floor((MathF.Min(a.Y, b.Y) - halfWidth) * tpm), y1 = (int)MathF.Ceiling((MathF.Max(a.Y, b.Y) + halfWidth) * tpm);
+        for (int gy = y0; gy <= y1; gy++)
+        for (int gx = x0; gx <= x1; gx++)
         {
-            float d = PrintDepth(new Vector2((gx + 0.5f) / tpm, (gy + 0.5f) / tpm) - at, h, in shape);
-            if (d <= 0.01f) continue;
-            int tx = FloorDiv(gx), ty = FloorDiv(gy);
-            ref TrackTexel e = ref t[(gy - ty * TrackSize) * TrackSize + gx - tx * TrackSize];
-            if (d < TexelShows(in e, tx, ty, now, rate)) continue;
-            if ((e.TileX != tx || e.TileY != ty) && TexelShows(in e, (int)e.TileX, (int)e.TileY, now, rate) > 0f)
-            {
-                Vector2 held = new(((int)e.TileX * TrackSize + gx - tx * TrackSize + 0.5f) / tpm,
-                                   ((int)e.TileY * TrackSize + gy - ty * TrackSize + 0.5f) / tpm);
-                Vector2 mine = new((gx + 0.5f) / tpm, (gy + 0.5f) / tpm);
-                if (Vector2.DistanceSquared(held, focus) <= Vector2.DistanceSquared(mine, focus)) continue;
-            }
-            e = new TrackTexel { Depth = d, Stamp = now, TileX = tx, TileY = ty };
-            lo = Math.Min(lo, gy); hi = Math.Max(hi, gy);
+            Vector2 p = new((gx + 0.5f) / tpm, (gy + 0.5f) / tpm);
+            float s = Math.Clamp(Vector2.Dot(p - a, ab) / len2, 0f, 1f);
+            float across = Vector2.Distance(p, a + ab * s) / halfWidth;
+            Press(t, gx, gy, depth * MathF.Max(1f - across * across, 0f), now, rate, focus, ref lo, ref hi);
         }
+    }
+
+    /// <summary>One texel of a stamp: it takes depth <paramref name="d"/> where that is at least as deep as what it still
+    /// shows of the same tile repeat, or where another repeat's print it holds has faded or lies farther from
+    /// <paramref name="focus"/>. The rows touched widen <paramref name="lo"/>..<paramref name="hi"/>.</summary>
+    private static void Press(TrackTexel[] t, int gx, int gy, float d, float now, float rate, Vector2 focus, ref int lo, ref int hi)
+    {
+        const float tpm = TrackSize / TrackPeriodM;
+        if (d <= 0.01f) return;
+        int tx = FloorDiv(gx), ty = FloorDiv(gy);
+        ref TrackTexel e = ref t[(gy - ty * TrackSize) * TrackSize + gx - tx * TrackSize];
+        if (d < TexelShows(in e, tx, ty, now, rate)) return;
+        if ((e.TileX != tx || e.TileY != ty) && TexelShows(in e, (int)e.TileX, (int)e.TileY, now, rate) > 0f)
+        {
+            Vector2 held = new(((int)e.TileX * TrackSize + gx - tx * TrackSize + 0.5f) / tpm,
+                               ((int)e.TileY * TrackSize + gy - ty * TrackSize + 0.5f) / tpm);
+            Vector2 mine = new((gx + 0.5f) / tpm, (gy + 0.5f) / tpm);
+            if (Vector2.DistanceSquared(held, focus) <= Vector2.DistanceSquared(mine, focus)) return;
+        }
+        e = new TrackTexel { Depth = d, Stamp = now, TileX = tx, TileY = ty };
+        lo = Math.Min(lo, gy); hi = Math.Max(hi, gy);
     }
 
     /// <summary>What texel <paramref name="e"/> shows to a point in tile (<paramref name="tx"/>, <paramref name="ty"/>):
@@ -298,6 +359,13 @@ internal static unsafe partial class Weather
         Print(t, at + new Vector2(TrackPeriodM, 0f), h, 11f, 0.01f, at + new Vector2(TrackPeriodM, 0f), ref lo2, ref hi2, in HumanSole);
         check.Expect(TrackAt(t, at + new Vector2(TrackPeriodM, 0f) + h * ToeAt, 11f, 0.01f) > 0.8f,
           "...but does once the player stands nearer it");
+        var ft = new TrackTexel[TrackSize * TrackSize];
+        int flo = int.MaxValue, fhi = int.MinValue;
+        Vector2 fa = new(2f, 2f), fb = new(3f, 2f);
+        Furrow(ft, fa, fb, 0.12f, 0.6f, 10f, 0.01f, fa, ref flo, ref fhi);
+        check.Expect(MathF.Abs(TrackAt(ft, new Vector2(2.5f, 2f), 10f, 0.01f) - 0.6f) < 0.05f && TrackAt(ft, new Vector2(2.5f, 2.2f), 10f, 0.01f) == 0f
+                     && TrackAt(ft, new Vector2(3.3f, 2f), 10f, 0.01f) == 0f,
+            "a furrow is its depth along the path, rounded to nothing at its banks, and ends where the stride does");
         check.Expect(TrackLib.Contains($"const int CX_TRACK_SIZE = {TrackSize};") && GlslConst(TrackLib, "CX_TRACK_PERIOD_M") == TrackPeriodM
           && TrackLib.Contains($"layout(binding = {TrackUnit}) uniform sampler2D uWxTrack;"),
           "the stage reads the track texture at the size, period and unit it is stamped at");
