@@ -134,14 +134,14 @@ internal static unsafe partial class Weather
     }
 
     /// <summary>Snow deeper than this is waded, not walked: a body ploughs a furrow between its footfalls.</summary>
-    private const float WadeMinM = 0.08f;
+    private const float WadeMinM = 0.04f;
     /// <summary>Two footfalls further apart than this in space or time are not one stride: no furrow joins them.</summary>
     private const float WadeGapM = 1.6f, WadeGapSec = 1.5f;
     /// <summary>A furrow's half-width as a multiple of the stamp's widest lobe, and its depth at the deepest wading:
     /// a share of the layer, under the print's own full carve so the prints still read inside it.</summary>
-    private const float WadeWidth = 2.4f, WadeDepthMax = 0.6f;
+    private const float WadeWidth = 3.5f, WadeDepthMax = 0.8f;
     /// <summary>The layer depth at which the furrow reaches its full depth.</summary>
-    private const float WadeFullM = 0.3f;
+    private const float WadeFullM = 0.15f;
 
     /// <summary>A furrow from the creature's last footfall to this one, while the snow is deep enough to wade and the
     /// path is in range of the follow target.</summary>
@@ -150,7 +150,7 @@ internal static unsafe partial class Weather
         float layer = SnowLayer.Depth;
         Vector2 focus = FrameInputs.HasFocus ? new Vector2(FrameInputs.Focus.X, FrameInputs.Focus.Y) : to;
         if (_track == null || !Tracks.V || layer < WadeMinM || Vector2.Distance(to, focus) >= TrackRangeM) return;
-        float depth = WadeDepthMax * Math.Clamp((layer - WadeMinM) / (WadeFullM - WadeMinM), 0.25f, 1f);
+        float depth = WadeDepthMax * Math.Clamp((layer - WadeMinM) / (WadeFullM - WadeMinM), 0.3f, 1f);
         Furrow(_track, from, to, MathF.Max(shape.ToeWide, shape.HeelWide) * WadeWidth, depth, now, 1f / TrackFill.V, focus,
                ref _trackLo, ref _trackHi);
     }

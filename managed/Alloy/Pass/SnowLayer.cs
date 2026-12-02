@@ -29,9 +29,10 @@ internal static unsafe class SnowLayer
     internal const float OuterCell = 0.5f;
     internal const int OuterCells = 128;
     /// <summary>How far a full print carves toward the ground: what is left under it is the snow it packed.</summary>
-    private const float CarveShare = 0.9f;
-    /// <summary>The rim a print pushes up beside it, as a share of the depth, and how far out its taps read.</summary>
-    private const float RimShare = 0.35f, RimM = 0.06f;
+    private const float CarveShare = 0.85f;
+    /// <summary>The bank a print or a furrow pushes up beside it, as a share of the depth, and how far out its near and
+    /// far taps read: the near ring shapes a print's lip, the far one a wading body's banks.</summary>
+    private const float RimShare = 0.6f, RimM = 0.08f, BankM = 0.2f;
     /// <summary>The thinnest layer drawn: under it the ground's own snow cover shading carries the look, and a layer
     /// this close to the ground would fight its mesh.</summary>
     private const float MinLayerM = 0.02f;
@@ -99,6 +100,13 @@ internal static unsafe class SnowLayer
 
     /// <summary>The depth the layer draws at now, metres: the settled depth under how much snow lies on the ground.</summary>
     internal static float Depth => K.StandIn == null || !K.StandIn.V ? 0f : K.StandDepthCm.V * MPerCm * Weather.SnowShown;
+
+    /// <summary>The layer depth that buries the grass outright: a field thins from the thinnest drawn layer to this.</summary>
+    private const float GrassBuryM = 0.1f;
+
+    /// <summary>The share of the grass the layer has buried, by its depth: the grass culls that share of its blades by
+    /// rank, as the snow cover thins it.</summary>
+    internal static float GrassBuried => Math.Clamp((Depth - MinLayerM) / (GrassBuryM - MinLayerM), 0f, 1f);
 
     /// <summary>Is there a layer to draw this frame: snow deep enough, and a height map for this area.</summary>
     internal static bool Wanted => Depth >= MinLayerM && _s.W > 0 && _s.Scene == WalkCells.Scene && !FrameInputs.Interior;
@@ -321,7 +329,7 @@ internal static unsafe class SnowLayer
         SnowLayerState s = _s;
         LooseBlock.Set(l.GroundXf, s.OriginX, s.OriginY, GroundTexelsPerM, s.W > 0 ? 1f : 0f);
         LooseBlock.Set(l.DepthP, Depth, CarveShare, RimShare, MinLayerM);
-        LooseBlock.Set(l.Rim, RimM, 0f, 0f, 0f);
+        LooseBlock.Set(l.Rim, RimM, BankM, 0f, 0f);
         (Vector4 grid, Vector4 hole) = Ring(Focus, inner);
         LooseBlock.Set(l.Grid, grid);
         LooseBlock.Set(l.Hole, hole);
