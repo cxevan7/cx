@@ -9,8 +9,8 @@ using CX.Rhi;
 namespace CX.Alloy;
 
 /// <summary>
-/// The snow layer (<see cref="SnowLayer"/>) on Vulkan: the walkmesh height map sent when it changes, then the two
-/// rings of the grid -- the carved inner one and the plain outer one -- drawn lit into the scene after the deferred
+/// The snow layer (<see cref="SnowLayer"/>) on Vulkan: the walkmesh height map sent when it changes, then the three
+/// rings of the grid -- the carved inner and middle ones and the plain outer one -- drawn lit into the scene after the deferred
 /// lights, ahead of the grass, so a blade stands in the snow and its ground copy holds it.
 /// </summary>
 public sealed unsafe partial class AlloyRenderer
@@ -32,8 +32,8 @@ public sealed unsafe partial class AlloyRenderer
 
     private static VkSnowState _vkSnow = new();
 
-    /// <summary>Room for the layer's binds and draws: two rings.</summary>
-    private const int SnowArenaBytes = 1 << 13;
+    /// <summary>Room for the layer's binds and draws: three rings.</summary>
+    private const int SnowArenaBytes = 1 << 14;
 
     /// <summary>Metres past which the layer takes no shadow or per-fragment cluster tap: the grass's own shade line.</summary>
     private static float SnowShade => Grass.Shade.V;
@@ -67,21 +67,22 @@ public sealed unsafe partial class AlloyRenderer
         side.SetPipeline(g.Pipe);
         side.SetDepthState(new DepthState(true, true, WorldDepth.NearerOrEqual));
         VkProg p = g.Prog!;
-        foreach (bool inner in (ReadOnlySpan<bool>)[true, false])
+        for (int ring = 0; ring < SnowLayer.Rings; ring++)
         {
             Array.Clear(p.Block);
             LooseBlock.Capture(p.Members, p.Block);
-            try { SnowLayer.Terms(g.L, &m, viewport, near, far, lightingOn, inner, SnowShade); }
+            try { SnowLayer.Terms(g.L, &m, viewport, near, far, lightingOn, ring, SnowShade); }
             finally { LooseBlock.EndCapture(); }
             int at = VkArena(p.Block);
             int pass = VkArenaPass();
             if (at < 0 || pass < 0) return false;
             VkBindSet(side, p, c, at, pass, c.Slots, 0, default, storage[..ns], own);
-            side.Draw(SnowLayer.RingVertices(inner));
+            side.Draw(SnowLayer.RingVertices(ring));
         }
         ReadOnlySpan<ColorAttachment> colors = [new(c.Hdr, 0, 0, LoadOp.Load, StoreOp.Store, default)];
         VkFlushPass(cl, side, arena0, new RenderPassDesc(colors, new DepthAttachment(c.Depth, 0, 0, LoadOp.Load, StoreOp.Store, WorldDepth.Clear)));
-        SnowLayer.SayLive($"{SnowLayer.InnerCells}x{SnowLayer.InnerCells} cells at {SnowLayer.InnerCell * 100f:F0} cm carved by the prints, "
+        SnowLayer.SayLive($"{SnowLayer.InnerCells}x{SnowLayer.InnerCells} cells at {SnowLayer.InnerCell * 100f:F0} cm and "
+                        + $"{SnowLayer.MidCells}x{SnowLayer.MidCells} at {SnowLayer.MidCell * 100f:F0} cm carved by the prints, "
                         + $"{SnowLayer.OuterCells}x{SnowLayer.OuterCells} at {SnowLayer.OuterCell * 100f:F0} cm beyond, over a "
                         + $"{SnowLayer.GroundW}x{SnowLayer.GroundH} ground map");
         return true;

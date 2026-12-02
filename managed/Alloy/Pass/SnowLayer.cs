@@ -24,10 +24,25 @@ internal static unsafe class SnowLayer
     /// <summary>The inner ring, which prints carve: its cell and cells across (12 m at 5 cm).</summary>
     internal const float InnerCell = 0.05f;
     internal const int InnerCells = 240;
-    /// <summary>The outer ring, uncarved: its cell and cells across (64 m at half a metre). The inner ring's side is a
+    /// <summary>The middle ring, carved too but coarser, so prints and furrows read out to 12 m: its cell and cells
+    /// across (24 m at 10 cm). The inner ring's side is a whole number of these cells.</summary>
+    internal const float MidCell = 0.1f;
+    internal const int MidCells = 240;
+    /// <summary>The outer ring, uncarved: its cell and cells across (64 m at half a metre). The middle ring's side is a
     /// whole number of these cells, so the outer ring leaves out exactly whole quads.</summary>
     internal const float OuterCell = 0.5f;
     internal const int OuterCells = 128;
+    /// <summary>The rings, finest first: inner, middle, outer.</summary>
+    internal const int Rings = 3;
+
+    /// <summary>Ring <paramref name="k"/>'s cell, in metres.</summary>
+    internal static float CellOf(int k) => k switch { 0 => InnerCell, 1 => MidCell, _ => OuterCell };
+
+    /// <summary>Ring <paramref name="k"/>'s cells across.</summary>
+    internal static int CellsOf(int k) => k switch { 0 => InnerCells, 1 => MidCells, _ => OuterCells };
+
+    /// <summary>Whether prints carve ring <paramref name="k"/>: all but the outer one.</summary>
+    internal static bool Carves(int k) => k < Rings - 1;
     /// <summary>How far a full print carves toward the ground: what is left under it is the snow it packed.</summary>
     private const float CarveShare = 0.85f;
     /// <summary>The bank a print or a furrow pushes up beside it, as a share of the depth, and how far out its near and
@@ -298,20 +313,28 @@ internal static unsafe class SnowLayer
         return holding;
     }
 
-    /// <summary>One ring's grid: its world origin, its cell, its cells across, and the inner ring's rect when this is
-    /// the outer one. Both snap to the outer cell, so the window the outer ring leaves out is whole quads.</summary>
-    internal static (Vector4 Grid, Vector4 Hole) Ring(Vector2 focus, bool inner)
+    /// <summary>Ring <paramref name="k"/>'s grid: its world origin, its cell and its cells across, and the next finer
+    /// ring's rect, which it leaves out (none for the inner one). Each snaps to the next coarser ring's cell, so the
+    /// window a ring leaves out is whole quads of it.</summary>
+    internal static (Vector4 Grid, Vector4 Hole) Ring(Vector2 focus, int k)
     {
-        float halfIn = InnerCells * InnerCell * 0.5f, halfOut = OuterCells * OuterCell * 0.5f;
-        Vector2 inO = new(MathF.Floor((focus.X - halfIn) / OuterCell) * OuterCell, MathF.Floor((focus.Y - halfIn) / OuterCell) * OuterCell);
-        if (inner) return (new Vector4(inO.X, inO.Y, InnerCell, InnerCells), default);
-        Vector2 outO = new(MathF.Floor((focus.X - halfOut) / OuterCell) * OuterCell, MathF.Floor((focus.Y - halfOut) / OuterCell) * OuterCell);
-        float side = InnerCells * InnerCell;
-        return (new Vector4(outO.X, outO.Y, OuterCell, OuterCells), new Vector4(inO.X, inO.Y, inO.X + side, inO.Y + side));
+        Vector2 o = RingOrigin(focus, k);
+        var grid = new Vector4(o.X, o.Y, CellOf(k), CellsOf(k));
+        if (k == 0) return (grid, default);
+        Vector2 i = RingOrigin(focus, k - 1);
+        float side = CellsOf(k - 1) * CellOf(k - 1);
+        return (grid, new Vector4(i.X, i.Y, i.X + side, i.Y + side));
     }
 
-    /// <summary>Vertices one ring draws: six a quad.</summary>
-    internal static int RingVertices(bool inner) => (inner ? InnerCells * InnerCells : OuterCells * OuterCells) * 6;
+    /// <summary>Ring <paramref name="k"/>'s corner, snapped to the next coarser ring's cell.</summary>
+    private static Vector2 RingOrigin(Vector2 focus, int k)
+    {
+        float half = CellsOf(k) * CellOf(k) * 0.5f, snap = CellOf(Math.Min(k + 1, Rings - 1));
+        return new Vector2(MathF.Floor((focus.X - half) / snap) * snap, MathF.Floor((focus.Y - half) / snap) * snap);
+    }
+
+    /// <summary>Vertices ring <paramref name="k"/> draws: six a quad.</summary>
+    internal static int RingVertices(int k) => CellsOf(k) * CellsOf(k) * 6;
 
     /// <summary>Where the rings centre: the camera's follow target, else the player.</summary>
     internal static Vector2 Focus => FrameInputs.HasFocus ? new Vector2(FrameInputs.Focus.X, FrameInputs.Focus.Y)
@@ -343,7 +366,7 @@ internal static unsafe class SnowLayer
 
     /// <summary>One ring's terms into the open capture: the camera and the shared lit terms (the pass block is staged
     /// inside), the weather's, the map's and the ring's own.</summary>
-    internal static void Terms(Locs l, Matrix4x4* vp, int* viewport, float near, float far, bool lightingOn, bool inner, float shade)
+    internal static void Terms(Locs l, Matrix4x4* vp, int* viewport, float near, float far, bool lightingOn, int ring, float shade)
     {
         LooseBlock.Set(l.Vp, *vp);
         LooseBlock.Set(l.Viz, AlloyRenderer._lightViz);
@@ -359,10 +382,11 @@ internal static unsafe class SnowLayer
         LooseBlock.Set(l.GroundXf, s.OriginX, s.OriginY, GroundTexelsPerM, s.W > 0 ? 1f : 0f);
         LooseBlock.Set(l.DepthP, Depth, CarveShare, RimShare, MinLayerM);
         LooseBlock.Set(l.Rim, RimM, BankM, 0f, 0f);
-        (Vector4 grid, Vector4 hole) = Ring(Focus, inner);
+        (Vector4 grid, Vector4 hole) = Ring(Focus, ring);
         LooseBlock.Set(l.Grid, grid);
         LooseBlock.Set(l.Hole, hole);
-        LooseBlock.Set(l.Ring, inner ? 1f : 0f, OuterCell, 0f, 0f);
+        int next = Math.Min(ring + 1, Rings - 1);
+        LooseBlock.Set(l.Ring, Carves(ring) ? 1f : 0f, CellOf(next), Carves(next) ? 1f : 0f, 0f);
     }
 
     /// <summary>The live line, once a session.</summary>
@@ -420,13 +444,18 @@ internal static unsafe class SnowLayer
         float at0 = pairs[Texel(20, 20)].Share, at1 = pairs[Texel(21, 20)].Share, at2 = pairs[Texel(22, 20)].Share, far = pairs[Texel(30, 20)].Share;
         check.Expect(at0 == 0f && at1 > 0f && at1 < at2 && at2 < 1f && far == 1f,
             $"the depth thins toward ground snow does not lie on ({at0:F2} {at1:F2} {at2:F2} {far:F2})");
-        (Vector4 gi, _) = Ring(new Vector2(103.3f, 51.7f), true);
-        (Vector4 go, Vector4 h) = Ring(new Vector2(103.3f, 51.7f), false);
-        check.Expect(gi.X == h.X && gi.Y == h.Y && h.Z - h.X == InnerCells * InnerCell && MathF.Abs(h.X / OuterCell - MathF.Round(h.X / OuterCell)) < 1e-4f
-                     && MathF.Abs((h.X - go.X) / OuterCell - MathF.Round((h.X - go.X) / OuterCell)) < 1e-4f,
-            "the inner ring is the outer ring's hole, in whole outer cells");
-        check.Expect(MathF.Abs(InnerCells * InnerCell / OuterCell - MathF.Round(InnerCells * InnerCell / OuterCell)) < 1e-4f,
-            "the inner ring's side is a whole number of outer cells");
+        var at = new Vector2(103.3f, 51.7f);
+        for (int k = 1; k < Rings; k++)
+        {
+            (Vector4 fine, _) = Ring(at, k - 1);
+            (Vector4 g, Vector4 h) = Ring(at, k);
+            float c = CellOf(k);
+            check.Expect(fine.X == h.X && fine.Y == h.Y && MathF.Abs(h.Z - h.X - CellsOf(k - 1) * CellOf(k - 1)) < 1e-4f
+                         && MathF.Abs((h.X - g.X) / c - MathF.Round((h.X - g.X) / c)) < 1e-3f
+                         && MathF.Abs((h.Z - h.X) / c - MathF.Round((h.Z - h.X) / c)) < 1e-3f
+                         && h.X > g.X && h.Z < g.X + CellsOf(k) * c,
+                $"ring {k} leaves out ring {k - 1} as whole quads of its own, inside its own side");
+        }
         check.Expect((SnowSurfaces & (1UL << 19)) != 0 && (SnowSurfaces & (1UL << 3)) != 0 && (SnowSurfaces & (1UL << 1)) != 0
                      && (SnowSurfaces & (1UL << 6)) == 0 && (SnowSurfaces & (1UL << 17)) == 0 && (SnowSurfaces & (1UL << 7)) == 0,
             "snow lies on snow, grass and dirt, never on water, deep water or nonwalkable ground");

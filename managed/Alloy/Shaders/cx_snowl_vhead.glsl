@@ -4,7 +4,7 @@
 uniform mat4 uVP;
 uniform vec4 uSnowGrid;    // xy = this ring's world origin, z = its cell in metres, w = cells across
 uniform vec4 uSnowHole;    // the inner ring's world rect (min xy, max xy) the outer ring leaves out; zero = none
-uniform vec4 uSnowRing;    // x = 1 for the inner ring (carved by prints), y = the outer ring's cell, the inner border's morph step
+uniform vec4 uSnowRing;    // x = 1 when prints carve this ring, y = the next coarser ring's cell (the border's morph step), z = 1 when that ring carves
 // CX-43: uAreaAmbient / uAreaDiffuse / uAreaDir ride the pass block.
 #include "cx_pass.glsl"
 #include "cx_ssr.glsl"

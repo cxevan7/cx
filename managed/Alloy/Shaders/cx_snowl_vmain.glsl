@@ -1,15 +1,15 @@
 // The snow layer's vertex main, composed after the weather and snow libraries.
 const ivec2 cxSnowCorner[6] = ivec2[6](ivec2(0, 0), ivec2(1, 0), ivec2(1, 1), ivec2(0, 0), ivec2(1, 1), ivec2(0, 1));
 
-/// The surface at <c>p</c> as the outer ring draws it: a border vertex of the inner ring takes this, so the two rings
-/// meet edge to edge with no crack.
-float CxSnowCoarse(vec2 p, vec2 along, float open)
+/// The surface at <c>p</c> as the next coarser ring draws it (carved when <c>carve</c>): a border vertex takes this,
+/// so the two rings meet edge to edge with no crack.
+float CxSnowCoarse(vec2 p, vec2 along, float open, bool carve)
 {
     float step = uSnowRing.y;
     float t = dot(p, along) / step;
     float t0 = floor(t);
     vec2 base = p - along * (t - t0) * step;
-    float a = CxSnowSurface(base, open, false).x, b = CxSnowSurface(base + along * step, open, false).x;
+    float a = CxSnowSurface(base, open, carve).x, b = CxSnowSurface(base + along * step, open, carve).x;
     return mix(a, b, t - t0);
 }
 
@@ -22,7 +22,7 @@ void main()
     float cell = uSnowGrid.z;
     vec2 q0 = uSnowGrid.xy + vec2(q) * cell, q1 = q0 + cell;
     vec2 p = uSnowGrid.xy + vec2(c) * cell;
-    // the outer ring leaves the inner one's window to it
+    // a ring leaves the next finer one's window to it
     if (uSnowHole.z > uSnowHole.x && all(greaterThanEqual(q0, uSnowHole.xy - 1e-3)) && all(lessThanEqual(q1, uSnowHole.zw + 1e-3)))
     {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -37,8 +37,9 @@ void main()
     float z = s.x;
     if (inner && s.y >= uSnowDepthP.w)
     {
-        if (c.x == 0 || c.x == n) z = CxSnowCoarse(p, vec2(0.0, 1.0), open);
-        else if (c.y == 0 || c.y == n) z = CxSnowCoarse(p, vec2(1.0, 0.0), open);
+        bool nextCarves = uSnowRing.z > 0.5;
+        if (c.x == 0 || c.x == n) z = CxSnowCoarse(p, vec2(0.0, 1.0), open, nextCarves);
+        else if (c.y == 0 || c.y == n) z = CxSnowCoarse(p, vec2(1.0, 0.0), open, nextCarves);
     }
     // the slope of the surface, from its own height a cell either side
     float e = max(cell, 0.05);

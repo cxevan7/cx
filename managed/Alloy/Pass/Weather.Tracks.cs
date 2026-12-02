@@ -130,7 +130,7 @@ internal static unsafe partial class Weather
     /// <summary>Snow deeper than this is waded, not walked: a body ploughs a furrow between its footfalls.</summary>
     private const float WadeMinM = 0.04f;
     /// <summary>Two footfalls further apart than this in space or time are not one stride: no furrow joins them.</summary>
-    private const float WadeGapM = 1.6f, WadeGapSec = 1.5f;
+    private const float WadeGapM = 3f, WadeGapSec = 1.5f;
     /// <summary>A furrow's half-width as a multiple of the stamp's widest lobe, and its depth at the deepest wading:
     /// a share of the layer, under the print's own full carve so the prints still read inside it.</summary>
     private const float WadeWidth = 3.5f, WadeDepthMax = 0.8f;
@@ -256,10 +256,35 @@ internal static unsafe partial class Weather
         {
             Vector2 p = new((gx + 0.5f) / tpm, (gy + 0.5f) / tpm);
             float s = Math.Clamp(Vector2.Dot(p - a, ab) / len2, 0f, 1f);
-            float across = Vector2.Distance(p, a + ab * s) / halfWidth;
-            Press(t, gx, gy, depth * MathF.Max(1f - across * across, 0f), now, rate, focus, ref lo, ref hi);
+            // world-anchored noise, so strides join: the width wanders, the walls are ragged, the floor is lumpy
+            float wide = halfWidth * (1f - FurrowWander * Lumps(p * FurrowWanderPerM));
+            float across = (Vector2.Distance(p, a + ab * s) + FurrowRagM * (Lumps(p * FurrowRagPerM) - 0.5f)) / wide;
+            float wall = Math.Clamp((1f - across) / FurrowWall, 0f, 1f);
+            float floor = 1f - FurrowLumps * Lumps(p * FurrowLumpPerM + new Vector2(17.3f, 5.1f));
+            Press(t, gx, gy, depth * floor * wall * wall * (3f - 2f * wall), now, rate, focus, ref lo, ref hi);
         }
     }
+
+    /// <summary>A furrow's width lost to its wander (share), and the wander's scale (per metre).</summary>
+    private const float FurrowWander = 0.3f, FurrowWanderPerM = 1.3f;
+    /// <summary>Metres a furrow's wall juts in or out, and the jut's scale: clumps of kicked snow.</summary>
+    private const float FurrowRagM = 0.07f, FurrowRagPerM = 9f;
+    /// <summary>The floor's unevenness as a share of the depth, and its scale.</summary>
+    private const float FurrowLumps = 0.35f, FurrowLumpPerM = 4f;
+    /// <summary>The share of the half-width the wall slopes over: the rest is trampled floor.</summary>
+    private const float FurrowWall = 0.45f;
+
+    /// <summary>Smooth value noise at <paramref name="p"/>, 0..1, on the integer lattice.</summary>
+    internal static float Lumps(Vector2 p)
+    {
+        int x = (int)MathF.Floor(p.X), y = (int)MathF.Floor(p.Y);
+        float fx = p.X - x, fy = p.Y - y;
+        fx = fx * fx * (3f - 2f * fx); fy = fy * fy * (3f - 2f * fy);
+        float a = Corner(x, y), b = Corner(x + 1, y), c = Corner(x, y + 1), d = Corner(x + 1, y + 1);
+        return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy;
+    }
+
+    private static float Corner(int x, int y) => (GrassField.Hash((uint)x * 0x8da6b343u ^ (uint)y * 0xd8163841u) >> 8) * (1f / 16777216f);
 
     /// <summary>One texel of a stamp: it takes depth <paramref name="d"/> where that is at least as deep as what it still
     /// shows of the same tile repeat, or where another repeat's print it holds has faded or lies farther from
@@ -378,9 +403,10 @@ internal static unsafe partial class Weather
         int flo = int.MaxValue, fhi = int.MinValue;
         Vector2 fa = new(2f, 2f), fb = new(3f, 2f);
         Furrow(ft, fa, fb, 0.12f, 0.6f, 10f, 0.01f, fa, ref flo, ref fhi);
-        check.Expect(MathF.Abs(TrackAt(ft, new Vector2(2.5f, 2f), 10f, 0.01f) - 0.6f) < 0.05f && TrackAt(ft, new Vector2(2.5f, 2.2f), 10f, 0.01f) == 0f
+        float mid = TrackAt(ft, new Vector2(2.5f, 2f), 10f, 0.01f);
+        check.Expect(mid > 0.6f * (1f - FurrowLumps) - 0.05f && mid <= 0.6f + 0.01f && TrackAt(ft, new Vector2(2.5f, 2.2f), 10f, 0.01f) == 0f
                      && TrackAt(ft, new Vector2(3.3f, 2f), 10f, 0.01f) == 0f,
-            "a furrow is its depth along the path, rounded to nothing at its banks, and ends where the stride does");
+            "a furrow is its lumpy depth along the path, worn to nothing at its banks, and ends where the stride does");
         check.Expect(TrackLib.Contains($"const int CX_TRACK_SIZE = {TrackSize};") && GlslConst(TrackLib, "CX_TRACK_PERIOD_M") == TrackPeriodM
           && TrackLib.Contains($"layout(binding = {TrackUnit}) uniform sampler2D uWxTrack;"),
           "the stage reads the track texture at the size, period and unit it is stamped at");
