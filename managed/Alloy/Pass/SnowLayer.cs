@@ -1,0 +1,391 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Numerics;
+using CX.Alloy.Db;
+using CX.Alloy.Mdl;
+using CX.Framework;
+using CX.Graphics;
+using CX.Graphics.Rhi;
+
+namespace CX.Alloy;
+
+/// <summary>
+/// weather.snowlayer: lying snow as a surface of its own, standing on the walkable ground. The area's walkmesh -- the
+/// faces the engine tests a step against, cell by cell (<see cref="WalkCells"/>) -- is rastered into a height map once
+/// it settles; each frame a grid around the focus is raised over that height by the snow on the ground, carved by the
+/// footprint field, and drawn lit after the deferred lights, as the grass is. Creatures still stand on the walkmesh,
+/// so their feet stand in the snow.
+/// </summary>
+internal static unsafe class SnowLayer
+{
+    /// <summary>Height map texels per metre: a walkmesh face is planar, so a quarter metre holds its slope.</summary>
+    internal const float GroundTexelsPerM = 4f;
+    /// <summary>The inner ring, which prints carve: its cell and cells across (12 m at 5 cm).</summary>
+    internal const float InnerCell = 0.05f;
+    internal const int InnerCells = 240;
+    /// <summary>The outer ring, uncarved: its cell and cells across (64 m at half a metre). The inner ring's side is a
+    /// whole number of these cells, so the outer ring leaves out exactly whole quads.</summary>
+    internal const float OuterCell = 0.5f;
+    internal const int OuterCells = 128;
+    /// <summary>How far a full print carves toward the ground: what is left under it is the snow it packed.</summary>
+    private const float CarveShare = 0.9f;
+    /// <summary>The rim a print pushes up beside it, as a share of the depth, and how far out its taps read.</summary>
+    private const float RimShare = 0.35f, RimM = 0.06f;
+    /// <summary>The thinnest layer drawn: under it the ground's own snow cover shading carries the look, and a layer
+    /// this close to the ground would fight its mesh.</summary>
+    private const float MinLayerM = 0.02f;
+    /// <summary>Metres over which the depth thins to nothing toward ground snow does not lie on (a wall, water).</summary>
+    private const float EdgeM = 0.75f;
+    /// <summary>Seconds the walkmesh must hold still before it is rastered: an area's tiles file over several frames.</summary>
+    private const double SettleSeconds = 0.5;
+    /// <summary>Metres per centimetre, for the depth knob.</summary>
+    private const float MPerCm = 0.01f;
+    /// <summary>The walkmesh's tile cell, metres.</summary>
+    private const float CellM = TileBuild.TileSize;
+
+    /// <summary>The knobs, declared with the weather group's.</summary>
+    internal sealed class SnowLayerKnobs
+    {
+        public Knob<bool> StandIn = null!;
+        public Knob<float> StandDepthCm = null!;
+    }
+
+    internal static readonly SnowLayerKnobs K = new();
+
+    /// <summary>One height map texel, as the GPU's RG32F reads it: the ground's height and the share of the depth snow
+    /// holds there.</summary>
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    internal struct GroundTexel
+    {
+        public float Z, Share;
+    }
+
+    /// <summary>The height map and its books: its texels, its size and world origin, the walkmesh serial it was
+    /// rastered from, and a generation the GPU copy follows.</summary>
+    internal sealed class SnowLayerState
+    {
+        public GroundTexel[] Ground = Array.Empty<GroundTexel>();
+        public int W, H;
+        public float OriginX, OriginY;
+        public long BuiltFrom = -1, Pending = -1;
+        public long PendingAt;
+        public long Gen;
+        public uint Scene;
+        public int Faces, Snowable;
+        public readonly List<(int Part, int Cx, int Cy)> Owners = new();
+        public ExtenderLog? Log;
+        public bool Said;
+    }
+
+    private static readonly SnowLayerState _s = new();
+
+    internal static void DeclareKnobs(KnobGroup g)
+    {
+        g.Section("Snow you stand in");
+        K.StandIn = g.Toggle("snowlayer", "Snow you stand in", true, Tier.Advanced,
+                        help: "Lying snow has real depth: feet sink into it, prints and paths are dug through it, and it piles up "
+                            + "beside them. It thins out toward walls, water and shelter. Off, snow is a coating on the ground.");
+        K.StandDepthCm = g.Slider("snowlayerdepth", "Snow depth you stand in", 0f, 40f, 1f, 15f, "cm", Tier.Advanced,
+                             help: "How deep the snow lies once it has settled; it builds up to this as it falls. Small props and the "
+                                 + "foot of a wall go under it at the same depth.");
+    }
+
+    internal static void Init(ExtenderLog log) => _s.Log = log;
+
+    /// <summary>The depth the layer draws at now, metres: the settled depth under how much snow lies on the ground.</summary>
+    internal static float Depth => K.StandIn == null || !K.StandIn.V ? 0f : K.StandDepthCm.V * MPerCm * Weather.SnowShown;
+
+    /// <summary>Is there a layer to draw this frame: snow deep enough, and a height map for this area.</summary>
+    internal static bool Wanted => Depth >= MinLayerM && _s.W > 0 && _s.Scene == WalkCells.Scene && !FrameInputs.Interior;
+
+    /// <summary>The height map's generation, and its pairs and size, for the GPU copy.</summary>
+    internal static long Gen => _s.Gen;
+    internal static ReadOnlySpan<GroundTexel> GroundTexels => _s.Ground;
+    internal static int GroundW => _s.W;
+    internal static int GroundH => _s.H;
+
+    /// <summary>Once a frame, before the draw: re-raster the height map once the walkmesh has changed and then held
+    /// still. Cold except on the frame it rasters.</summary>
+    internal static void Tick()
+    {
+        SnowLayerState s = _s;
+        if (K.StandIn == null || !K.StandIn.V) return;
+        long serial = WalkCells.Serial;
+        if (serial == s.BuiltFrom) return;
+        long now = Stopwatch.GetTimestamp();
+        if (serial != s.Pending) { s.Pending = serial; s.PendingAt = now; return; }
+        if ((now - s.PendingAt) / (double)Stopwatch.Frequency < SettleSeconds) return;
+        s.BuiltFrom = serial;
+        Build(s);
+    }
+
+    /// <summary>Raster every cell's walkmesh into the height map: the highest face over a texel wins, and the texel
+    /// holds snow when that face is ground snow lies on.</summary>
+    private static void Build(SnowLayerState s)
+    {
+        long t0 = Stopwatch.GetTimestamp();
+        WalkCells.Owners(s.Owners);
+        s.Scene = WalkCells.Scene;
+        if (s.Owners.Count == 0) { s.W = s.H = 0; s.Gen++; return; }
+        int cx0 = int.MaxValue, cy0 = int.MaxValue, cx1 = int.MinValue, cy1 = int.MinValue;
+        foreach (var o in s.Owners) { cx0 = Math.Min(cx0, o.Cx); cy0 = Math.Min(cy0, o.Cy); cx1 = Math.Max(cx1, o.Cx); cy1 = Math.Max(cy1, o.Cy); }
+        int w = (int)((cx1 - cx0 + 1) * CellM * GroundTexelsPerM), h = (int)((cy1 - cy0 + 1) * CellM * GroundTexelsPerM);
+        float ox = cx0 * CellM, oy = cy0 * CellM;
+        var height = new float[w * h];
+        var snow = new byte[w * h];
+        Array.Fill(height, float.NegativeInfinity);
+        int faces = 0;
+        Span<Vector3> tri = stackalloc Vector3[3];
+        foreach (var o in s.Owners)
+        {
+            ModelDef? m = SceneDb.PartModel[o.Part];
+            int node = SceneDb.PartNode[o.Part];
+            if (m == null || (uint)node >= (uint)m.Nodes.Length || m.Nodes[node].Mesh is not { } mesh) continue;
+            Matrix4x4 world = SceneDb.PartWorld[o.Part];
+            var cell = new Vector4(o.Cx * CellM, o.Cy * CellM, (o.Cx + 1) * CellM, (o.Cy + 1) * CellM);
+            foreach (FaceDef f in mesh.Faces)
+            {
+                if ((uint)f.V0 >= (uint)mesh.Positions.Length || (uint)f.V1 >= (uint)mesh.Positions.Length || (uint)f.V2 >= (uint)mesh.Positions.Length) continue;
+                tri[0] = Vector3.Transform(mesh.Positions[f.V0], world);
+                tri[1] = Vector3.Transform(mesh.Positions[f.V1], world);
+                tri[2] = Vector3.Transform(mesh.Positions[f.V2], world);
+                bool holds = (uint)f.Surface < 64 && (Weather.DrySurfaces & (1UL << f.Surface)) != 0;
+                Raster(height, snow, w, h, ox, oy, GroundTexelsPerM, tri, holds, cell);
+                faces++;
+            }
+        }
+        var pairs = new GroundTexel[w * h];
+        s.Snowable = Settle(height, snow, w, h, EdgeM * GroundTexelsPerM, pairs);
+        s.Ground = pairs; s.W = w; s.H = h; s.OriginX = ox; s.OriginY = oy; s.Faces = faces;
+        s.Gen++;
+        s.Log?.Info($"SnowLayer: ground map {w}x{h} at {1f / GroundTexelsPerM:F2} m from {s.Owners.Count} walkmesh cell(s), {faces} face(s), "
+                  + $"{s.Snowable} texel(s) snow lies on, in {(Stopwatch.GetTimestamp() - t0) * 1000 / Stopwatch.Frequency} ms");
+    }
+
+    /// <summary>Raster triangle <paramref name="tri"/> (world) into the map, clipped to its walkmesh cell
+    /// <paramref name="cell"/> (min xy, max xy): each texel centre inside takes the plane's height where that is the
+    /// highest yet, and with it whether snow lies there. Pure: the self-check drives it.</summary>
+    internal static void Raster(float[] height, byte[] snow, int w, int h, float ox, float oy, float tpm,
+                                ReadOnlySpan<Vector3> tri, bool holds, Vector4 cell)
+    {
+        Vector3 a = tri[0], b = tri[1], c = tri[2];
+        float area = (b.X - a.X) * (c.Y - a.Y) - (c.X - a.X) * (b.Y - a.Y);
+        if (MathF.Abs(area) < 1e-8f) return;
+        float minX = MathF.Max(MathF.Min(a.X, MathF.Min(b.X, c.X)), cell.X), maxX = MathF.Min(MathF.Max(a.X, MathF.Max(b.X, c.X)), cell.Z);
+        float minY = MathF.Max(MathF.Min(a.Y, MathF.Min(b.Y, c.Y)), cell.Y), maxY = MathF.Min(MathF.Max(a.Y, MathF.Max(b.Y, c.Y)), cell.W);
+        int x0 = Math.Max((int)MathF.Floor((minX - ox) * tpm - 0.5f), 0), x1 = Math.Min((int)MathF.Ceiling((maxX - ox) * tpm - 0.5f), w - 1);
+        int y0 = Math.Max((int)MathF.Floor((minY - oy) * tpm - 0.5f), 0), y1 = Math.Min((int)MathF.Ceiling((maxY - oy) * tpm - 0.5f), h - 1);
+        float inv = 1f / area;
+        for (int y = y0; y <= y1; y++)
+        for (int x = x0; x <= x1; x++)
+        {
+            float px = ox + (x + 0.5f) / tpm, py = oy + (y + 0.5f) / tpm;
+            if (px < cell.X || px > cell.Z || py < cell.Y || py > cell.W) continue;
+            float wa = ((b.X - px) * (c.Y - py) - (c.X - px) * (b.Y - py)) * inv;
+            float wb = ((c.X - px) * (a.Y - py) - (a.X - px) * (c.Y - py)) * inv;
+            float wc = 1f - wa - wb;
+            if (wa < -1e-5f || wb < -1e-5f || wc < -1e-5f) continue;
+            float z = wa * a.Z + wb * b.Z + wc * c.Z;
+            int i = y * w + x;
+            if (z <= height[i]) continue;
+            height[i] = z;
+            snow[i] = holds ? (byte)1 : (byte)0;
+        }
+    }
+
+    /// <summary>The map's final pairs: each texel's height (an empty one takes its nearest neighbour's, so filtering
+    /// never reaches toward minus infinity) and the share of the depth it holds, thinned to nothing over
+    /// <paramref name="edgeTexels"/> toward any texel snow does not lie on. The count of texels that hold any.</summary>
+    internal static int Settle(float[] height, byte[] snow, int w, int h, float edgeTexels, GroundTexel[] pairs)
+    {
+        // empty texels take a neighbour's height, a ring at a time
+        for (int pass = 0; pass < 8; pass++)
+        {
+            bool any = false;
+            for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                int i = y * w + x;
+                if (!float.IsNegativeInfinity(height[i])) continue;
+                float best = float.NegativeInfinity;
+                if (x > 0 && !float.IsNegativeInfinity(height[i - 1])) best = MathF.Max(best, height[i - 1]);
+                if (x < w - 1 && !float.IsNegativeInfinity(height[i + 1])) best = MathF.Max(best, height[i + 1]);
+                if (y > 0 && !float.IsNegativeInfinity(height[i - w])) best = MathF.Max(best, height[i - w]);
+                if (y < h - 1 && !float.IsNegativeInfinity(height[i + w])) best = MathF.Max(best, height[i + w]);
+                if (!float.IsNegativeInfinity(best)) { height[i] = best; any = true; }
+            }
+            if (!any) break;
+        }
+        float floor = float.PositiveInfinity;
+        foreach (float z in height) if (!float.IsNegativeInfinity(z)) floor = MathF.Min(floor, z);
+        if (float.IsPositiveInfinity(floor)) floor = 0f;
+        // the distance to the nearest texel snow does not lie on, by a two-pass chamfer
+        var dist = new float[w * h];
+        const float Diag = 1.41421356f;
+        for (int i = 0; i < dist.Length; i++) dist[i] = snow[i] != 0 ? float.PositiveInfinity : 0f;
+        for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+        {
+            int i = y * w + x;
+            float d = dist[i];
+            if (x > 0) d = MathF.Min(d, dist[i - 1] + 1f);
+            if (y > 0) d = MathF.Min(d, dist[i - w] + 1f);
+            if (x > 0 && y > 0) d = MathF.Min(d, dist[i - w - 1] + Diag);
+            if (x < w - 1 && y > 0) d = MathF.Min(d, dist[i - w + 1] + Diag);
+            dist[i] = d;
+        }
+        for (int y = h - 1; y >= 0; y--)
+        for (int x = w - 1; x >= 0; x--)
+        {
+            int i = y * w + x;
+            float d = dist[i];
+            if (x < w - 1) d = MathF.Min(d, dist[i + 1] + 1f);
+            if (y < h - 1) d = MathF.Min(d, dist[i + w] + 1f);
+            if (x < w - 1 && y < h - 1) d = MathF.Min(d, dist[i + w + 1] + Diag);
+            if (x > 0 && y < h - 1) d = MathF.Min(d, dist[i + w - 1] + Diag);
+            dist[i] = d;
+        }
+        int holding = 0;
+        for (int i = 0; i < w * h; i++)
+        {
+            float t = Math.Clamp((dist[i] - 0.5f) / MathF.Max(edgeTexels, 1f), 0f, 1f);
+            float share = snow[i] != 0 ? t * t * (3f - 2f * t) : 0f;
+            pairs[i] = new GroundTexel { Z = float.IsNegativeInfinity(height[i]) ? floor : height[i], Share = share };
+            if (share > 0f) holding++;
+        }
+        return holding;
+    }
+
+    /// <summary>One ring's grid: its world origin, its cell, its cells across, and the inner ring's rect when this is
+    /// the outer one. Both snap to the outer cell, so the window the outer ring leaves out is whole quads.</summary>
+    internal static (Vector4 Grid, Vector4 Hole) Ring(Vector2 focus, bool inner)
+    {
+        float halfIn = InnerCells * InnerCell * 0.5f, halfOut = OuterCells * OuterCell * 0.5f;
+        Vector2 inO = new(MathF.Floor((focus.X - halfIn) / OuterCell) * OuterCell, MathF.Floor((focus.Y - halfIn) / OuterCell) * OuterCell);
+        if (inner) return (new Vector4(inO.X, inO.Y, InnerCell, InnerCells), default);
+        Vector2 outO = new(MathF.Floor((focus.X - halfOut) / OuterCell) * OuterCell, MathF.Floor((focus.Y - halfOut) / OuterCell) * OuterCell);
+        float side = InnerCells * InnerCell;
+        return (new Vector4(outO.X, outO.Y, OuterCell, OuterCells), new Vector4(inO.X, inO.Y, inO.X + side, inO.Y + side));
+    }
+
+    /// <summary>Vertices one ring draws: six a quad.</summary>
+    internal static int RingVertices(bool inner) => (inner ? InnerCells * InnerCells : OuterCells * OuterCells) * 6;
+
+    /// <summary>Where the rings centre: the camera's follow target, else the player.</summary>
+    internal static Vector2 Focus => FrameInputs.HasFocus ? new Vector2(FrameInputs.Focus.X, FrameInputs.Focus.Y)
+                                                         : new Vector2(AlloyRenderer.PlayerPos.X, AlloyRenderer.PlayerPos.Y);
+
+    /// <summary>The program's locations.</summary>
+    internal sealed class Locs
+    {
+        public int Vp = -1, Grid = -1, Hole = -1, Ring = -1, GroundXf = -1, DepthP = -1, Rim = -1, Viz = -1, Shade = -1, Lit = -1;
+        public int Weather = -1, WeatherLook = -1, CoverVp = -1, CoverLayer = -1, SnowLook = -1, SnowLight = -1, SnowPom = -1;
+        public int WxEdge = -1, WxRun = -1, WxCache = -1, CoverEsm = -1, WxMapXf = -1, WxMapP = -1, SkyVp = -1, SkyTerm = -1, CubeCount = -1;
+        public AlloyRenderer.FeatLoc Feat;
+    }
+
+    /// <summary>The locations of the program whose names are being resolved.</summary>
+    internal static void Locate(Locs l)
+    {
+        l.Vp = LooseBlock.Loc("uVP"); l.Grid = LooseBlock.Loc("uSnowGrid"); l.Hole = LooseBlock.Loc("uSnowHole"); l.Ring = LooseBlock.Loc("uSnowRing");
+        l.GroundXf = LooseBlock.Loc("uSnowGroundXf"); l.DepthP = LooseBlock.Loc("uSnowDepthP"); l.Rim = LooseBlock.Loc("uSnowRim");
+        l.Viz = LooseBlock.Loc("uViz"); l.Shade = LooseBlock.Loc("uShade"); l.Lit = LooseBlock.Loc("uLit");
+        l.Weather = LooseBlock.Loc("uWeather"); l.WeatherLook = LooseBlock.Loc("uWeatherLook");
+        l.CoverVp = LooseBlock.Loc("uCoverVp"); l.CoverLayer = LooseBlock.Loc("uCoverLayer");
+        l.SnowLook = LooseBlock.Loc("uSnowLook"); l.SnowLight = LooseBlock.Loc("uSnowLight"); l.SnowPom = LooseBlock.Loc("uSnowPom");
+        l.WxEdge = LooseBlock.Loc("uWxEdge"); l.WxRun = LooseBlock.Loc("uWxRun"); l.WxCache = LooseBlock.Loc("uWxCache");
+        l.CoverEsm = LooseBlock.Loc("uCoverEsmP"); l.WxMapXf = LooseBlock.Loc("uWxMapXf"); l.WxMapP = LooseBlock.Loc("uWxMapP");
+        l.SkyVp = LooseBlock.Loc("uSkyVp"); l.SkyTerm = LooseBlock.Loc("uSkyTerm"); l.CubeCount = LooseBlock.Loc("uLocalCubes");
+        l.Feat = Programs.FeatLocs();
+    }
+
+    /// <summary>One ring's terms into the open capture: the camera and the shared lit terms (the pass block is staged
+    /// inside), the weather's, the map's and the ring's own.</summary>
+    internal static void Terms(Locs l, Matrix4x4* vp, int* viewport, float near, float far, bool lightingOn, bool inner, float shade)
+    {
+        LooseBlock.Set(l.Vp, *vp);
+        LooseBlock.Set(l.Viz, AlloyRenderer._lightViz);
+        LooseBlock.Set(l.Shade, shade);
+        LooseBlock.Set(l.Lit, lightingOn ? 1 : 0);
+        AlloyRenderer.UploadFeatureTerms(l.Feat, viewport);
+        AlloyRenderer.BindPass(l.CubeCount, viewport, near, far);
+        Weather.UploadLit(l.Weather, l.WeatherLook, l.CoverVp, l.CoverLayer, l.SnowLook, l.SnowLight, l.SnowPom, l.WxEdge, l.WxRun, l.WxCache, false);
+        Weather.BindEsm(l.CoverEsm, false);
+        Weather.UploadMap(l.WxMapXf, l.WxMapP, false);
+        SkyView.UploadLit(l.SkyVp, l.SkyTerm, capturing: false);
+        SnowLayerState s = _s;
+        LooseBlock.Set(l.GroundXf, s.OriginX, s.OriginY, GroundTexelsPerM, s.W > 0 ? 1f : 0f);
+        LooseBlock.Set(l.DepthP, Depth, CarveShare, RimShare, MinLayerM);
+        LooseBlock.Set(l.Rim, RimM, 0f, 0f, 0f);
+        (Vector4 grid, Vector4 hole) = Ring(Focus, inner);
+        LooseBlock.Set(l.Grid, grid);
+        LooseBlock.Set(l.Hole, hole);
+        LooseBlock.Set(l.Ring, inner ? 1f : 0f, OuterCell, 0f, 0f);
+    }
+
+    /// <summary>The live line, once a session.</summary>
+    internal static void SayLive(string how)
+    {
+        if (_s.Said) return;
+        _s.Said = true;
+        _s.Log?.Always($"SnowLayer: LIVE -- {how}; depth {Depth * 100f:F0} cm of {K.StandDepthCm.V:F0}");
+    }
+
+    /// <summary>The stats clause for the weather line.</summary>
+    internal static string Stats() => _s.W == 0 ? "snow layer: no ground map" :
+        $"snow layer {(Wanted ? $"{Depth * 100f:F0} cm" : "idle")} over a {_s.W}x{_s.H} ground map ({_s.Snowable} texels hold snow)";
+
+    /// <summary>The self-check map's texel at column <paramref name="x"/>, row <paramref name="y"/>.</summary>
+    private static int Texel(int x, int y) => y * CheckSide + x;
+    private const int CheckSide = 40;
+
+    /// <summary>Off-device: the raster takes a face's plane where it is highest and keeps to its cell, the settle fills
+    /// empty texels and thins the depth toward ground snow does not lie on, and the rings tile. Oracles: the
+    /// heights, shares and rects written out by hand.</summary>
+    [SelfCheckSuite(SuitePhase.BeforeServices)]
+    internal static void SelfCheck(ExtenderLog log)
+    {
+        var check = new Checker(log, "SnowLayer.SelfCheck");
+        const int W = CheckSide, Hh = CheckSide;
+        var height = new float[W * Hh];
+        var snow = new byte[W * Hh];
+        Array.Fill(height, float.NegativeInfinity);
+        var cell = new Vector4(0f, 0f, 10f, 10f);
+        // a ramp from z 0 at x 0 to z 1 at x 10, snow on it
+        Raster(height, snow, W, Hh, 0f, 0f, 4f, [new(0f, 0f, 0f), new(10f, 0f, 1f), new(10f, 10f, 1f)], true, cell);
+        Raster(height, snow, W, Hh, 0f, 0f, 4f, [new(0f, 0f, 0f), new(10f, 10f, 1f), new(0f, 10f, 0f)], true, cell);
+        int mid = 20 * W + 20;
+        check.Expect(MathF.Abs(height[mid] - (20.5f / 4f) / 10f) < 1e-4f && snow[mid] == 1, $"a texel takes its face's plane ({height[mid]:F4})");
+        // a stone slab 0.5 m above the left half, no snow
+        Raster(height, snow, W, Hh, 0f, 0f, 4f, [new(0f, 0f, 0.5f), new(5f, 0f, 0.5f), new(5f, 10f, 0.5f)], false, cell);
+        int under = 2 * W + 18;
+        check.Expect(MathF.Abs(height[under] - 0.5f) < 1e-4f && snow[under] == 0, "a higher face takes the texel, and its no-snow with it");
+        // a face reaching past its cell paints none of the next one
+        Raster(height, snow, W, Hh, 0f, 0f, 4f, [new(0f, 0f, 9f), new(10f, 0f, 9f), new(0f, 10f, 9f)], true, new Vector4(0f, 0f, 2f, 2f));
+        check.Expect(height[Texel(12, 3)] < 9f && height[Texel(3, 3)] == 9f, "a face is clipped to its walkmesh cell");
+        var pairs = new GroundTexel[W * Hh];
+        var hole = new float[W * Hh];
+        var none = new byte[W * Hh];
+        Array.Fill(hole, float.NegativeInfinity);
+        hole[0] = 2f;
+        Settle(hole, none, W, Hh, 3f, pairs);
+        check.Expect(pairs[Texel(5, 5)].Z == 2f, "an empty texel takes a neighbour's height, never minus infinity");
+        var flat = new float[W * Hh];
+        var lies = new byte[W * Hh];
+        Array.Fill(lies, (byte)1);
+        lies[Texel(20, 20)] = 0;
+        Settle(flat, lies, W, Hh, 3f, pairs);
+        float at0 = pairs[Texel(20, 20)].Share, at1 = pairs[Texel(21, 20)].Share, at2 = pairs[Texel(22, 20)].Share, far = pairs[Texel(30, 20)].Share;
+        check.Expect(at0 == 0f && at1 > 0f && at1 < at2 && at2 < 1f && far == 1f,
+            $"the depth thins toward ground snow does not lie on ({at0:F2} {at1:F2} {at2:F2} {far:F2})");
+        (Vector4 gi, _) = Ring(new Vector2(103.3f, 51.7f), true);
+        (Vector4 go, Vector4 h) = Ring(new Vector2(103.3f, 51.7f), false);
+        check.Expect(gi.X == h.X && gi.Y == h.Y && h.Z - h.X == InnerCells * InnerCell && MathF.Abs(h.X / OuterCell - MathF.Round(h.X / OuterCell)) < 1e-4f
+                     && MathF.Abs((h.X - go.X) / OuterCell - MathF.Round((h.X - go.X) / OuterCell)) < 1e-4f,
+            "the inner ring is the outer ring's hole, in whole outer cells");
+        check.Expect(MathF.Abs(InnerCells * InnerCell / OuterCell - MathF.Round(InnerCells * InnerCell / OuterCell)) < 1e-4f,
+            "the inner ring's side is a whole number of outer cells");
+        log.Info(check.Ok ? "SnowLayer.SelfCheck: passed" : "SnowLayer.SelfCheck: FAILED");
+    }
+}

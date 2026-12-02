@@ -75,6 +75,7 @@ internal static unsafe partial class Weather
                                + "A server may set it for its own areas.");
         DeclareSplashKnobs();
         DeclareTrackKnobs();
+        SnowLayer.DeclareKnobs(G);
         DeclareWetStepKnob();
         DeclareMapKnobs();
         G.Section("");
@@ -126,6 +127,7 @@ internal static unsafe partial class Weather
     internal static void Install(ExtenderLog log, HookService hooks)
     {
         _log = log;
+        SnowLayer.Init(log);
         if (!SymbolMap.Require(log, "Weather", SymbolMap.AreaSetWeather, SymbolMap.AppManager, SymbolMap.GetModule))
         { _off = true; return; }
         _origSet = hooks.InstallAreaSetWeather(&OnSetWeather);
