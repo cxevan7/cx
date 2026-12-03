@@ -448,6 +448,11 @@ public sealed unsafe partial class AlloyRenderer : IExtenderService
     /// numbers a hosted content stage gates on (snow, wet, rain).</summary>
     internal static void LogScriptables() => _log?.Info("AlloyRenderer: " + DescribeScriptables());
 
+    /// <summary>NWScript's <c>SetShaderUniformInt</c> slot <paramref name="n"/> (1..16) as the client table holds it now,
+    /// or null when the table is not resolved or the slot is out of range.</summary>
+    internal static unsafe int? ScriptableInt(int n) =>
+        _shaderConstI == null || n < 1 || n > ScriptableSlots ? null : _shaderConstI[SIntBase + n - 1];
+
     /// <summary>The term <see cref="AlloyGate"/> reads out of this class: "the hooks installed", which
     /// latches and is deliberately never cleared by a context loss (see <see cref="ContextLost"/>).</summary>
     internal static bool ArmedForFrame => _armed;

@@ -72,13 +72,28 @@ internal static unsafe class SnowLayer
         public Knob<bool> StandIn = null!;
         public Knob<float> StandDepthCm = null!;
         public Knob<float> BuildSec = null!;
+        public Knob<int> ServerSlot = null!;
     }
 
     /// <summary>How far the layer has built toward its settled depth, 0..1: slower than the cover whitens.</summary>
     private sealed class SnowFillState
     {
         public float Fill;
+        /// <summary>The server's depth as drawn, metres, easing toward what it says now.</summary>
+        public float ServerM;
+        /// <summary>When the layer was last cleared at an area edge: the server's depth snaps, not eases, until
+        /// <see cref="ServerSnapSec"/> after it.</summary>
+        public long SnapTicks;
     }
+
+    /// <summary>The deepest layer drawn, cm, whoever sets it.</summary>
+    private const float MaxDepthCm = 40f;
+    /// <summary>Seconds after an area edge in which the server's depth is taken at once: it arrives as the player enters.</summary>
+    private const float ServerSnapSec = 5f;
+    /// <summary>How fast a change in the server's depth is drawn, metres a second: a centimetre over ten seconds.</summary>
+    private const float ServerEaseMPerSec = 0.001f;
+    /// <summary>The server's depth at which the ground is fully white, cm: thinner snow lies patchy.</summary>
+    internal const float ServerCoverFullCm = 2f;
 
     private static readonly SnowFillState _fill = new();
 
@@ -117,12 +132,31 @@ internal static unsafe class SnowLayer
         K.StandIn = g.Toggle("snowlayer", "Snow you stand in", true, Tier.Advanced,
                         help: "Lying snow has real depth: feet sink into it, prints and paths are dug through it, and it piles up "
                             + "beside them. It thins out toward walls, water and shelter. Off, snow is a coating on the ground.");
-        K.StandDepthCm = g.Slider("snowlayerdepth", "Snow depth you stand in", 0f, 40f, 1f, 15f, "cm", Tier.Advanced,
+        K.StandDepthCm = g.Slider("snowlayerdepth", "Snow depth you stand in", 0f, MaxDepthCm, 1f, 15f, "cm", Tier.Advanced,
                              help: "How deep the snow lies once it has settled; it builds up to this as it falls. Small props and the "
                                  + "foot of a wall go under it at the same depth.");
         K.BuildSec = g.Slider("snowlayertime", "Snow depth build-up time", 60f, 7200f, 60f, 1200f, "s", Tier.Advanced,
                          help: "Seconds of full snowfall for the snow to reach its settled depth. Snow already falling when you "
                              + "enter an area is there at full depth.");
+        K.ServerSlot = g.Slider("snowlayerslot", "Server snow depth slot", 0, AlloyRenderer.ScriptableSlots, 1, 0, "", Tier.ChatOnly,
+                           help: "The SetShaderUniformInt slot a server sends the area's snow depth on, in cm. 0, the default, "
+                               + "keeps the depth local. A server holds it with cx_policy; the depth knobs above then stand aside.");
+    }
+
+    /// <summary>The depth the server says lies here, cm, capped at <see cref="MaxDepthCm"/>; -1 when no slot is set or the
+    /// table is not resolved.</summary>
+    internal static float ServerDepthCm =>
+        K.ServerSlot is { V: > 0 } s && AlloyRenderer.ScriptableInt(s.V) is int cm ? Math.Clamp(cm, 0, MaxDepthCm) : -1f;
+
+    /// <summary>Eases the drawn depth toward the server's <paramref name="cm"/>, at once inside <see cref="ServerSnapSec"/>
+    /// of an area edge.</summary>
+    internal static void FollowServer(float dt, float cm, long now)
+    {
+        SnowFillState f = _fill;
+        float target = cm * MPerCm;
+        bool snap = (float)(now - f.SnapTicks) / Stopwatch.Frequency < ServerSnapSec;
+        float step = ServerEaseMPerSec * dt;
+        f.ServerM = snap ? target : f.ServerM + Math.Clamp(target - f.ServerM, -step, step);
     }
 
     /// <summary>Builds the layer under falling snow at <paramref name="density"/> and melts it at
@@ -136,12 +170,18 @@ internal static unsafe class SnowLayer
     }
 
     /// <summary>Clears the layer at an area edge or when weather is off.</summary>
-    internal static void ClearFill() => _fill.Fill = 0f;
+    internal static void ClearFill()
+    {
+        _fill.Fill = _fill.ServerM = 0f;
+        _fill.SnapTicks = Stopwatch.GetTimestamp();
+    }
 
     internal static void Init(ExtenderLog log) => _s.Log = log;
 
     /// <summary>The depth the layer draws at now, metres: the settled depth under how much snow lies on the ground.</summary>
-    internal static float Depth => K.StandIn == null || !K.StandIn.V ? 0f : K.StandDepthCm.V * MPerCm * MathF.Min(Weather.SnowShown, _fill.Fill * Weather.SnowStrength.V);
+    internal static float Depth => K.StandIn == null || !K.StandIn.V ? 0f
+        : ServerDepthCm >= 0f ? _fill.ServerM * MathF.Min(1f, Weather.SnowShown)
+        : K.StandDepthCm.V * MPerCm * MathF.Min(Weather.SnowShown, _fill.Fill * Weather.SnowStrength.V);
 
     /// <summary>The layer depth that buries the grass outright: a field thins from the thinnest drawn layer to this.</summary>
     private const float GrassBuryM = 0.1f;
@@ -468,6 +508,17 @@ internal static unsafe class SnowLayer
         Accumulate(1000f, false, 0f, 1f / 900f, false);
         check.Expect(_fill.Fill == 0f, "the layer melts away once the snow stops");
         _fill.Fill = kept;
+        float keptM = _fill.ServerM;
+        long keptSnap = _fill.SnapTicks, t0 = Stopwatch.GetTimestamp();
+        _fill.SnapTicks = t0;
+        FollowServer(0.1f, 12f, t0);
+        check.Expect(MathF.Abs(_fill.ServerM - 0.12f) < 1e-6f, "the server's depth is there at once when the player enters");
+        long later = t0 + (long)(Stopwatch.Frequency * (ServerSnapSec + 1f));
+        FollowServer(1f, 13f, later);
+        check.Expect(_fill.ServerM > 0.12f && _fill.ServerM < 0.13f, "a centimetre more snow builds over seconds, not in a frame");
+        FollowServer(100f, 13f, later);
+        check.Expect(MathF.Abs(_fill.ServerM - 0.13f) < 1e-6f, "the drawn depth settles on the server's and does not overshoot it");
+        _fill.ServerM = keptM; _fill.SnapTicks = keptSnap;
         log.Info(check.Ok ? "SnowLayer.SelfCheck: passed" : "SnowLayer.SelfCheck: FAILED");
     }
 }
