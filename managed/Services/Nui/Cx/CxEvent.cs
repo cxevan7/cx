@@ -39,6 +39,16 @@ internal static unsafe class CxEvent
         finally { foreach (IntPtr p in mem) NativeMemory.Free((void*)p); }
     }
 
+    /// <summary>The longest prefix of <paramref name="b"/> up to <paramref name="max"/> bytes that ends on a whole character: a
+    /// server's JSON writer aborts the server on a split UTF-8 sequence.</summary>
+    internal static int Utf8Cut(byte[] b, int max)
+    {
+        if (b.Length <= max) return b.Length;
+        int n = max;
+        while (n > 0 && (b[n] & 0xC0) == 0x80) n--;
+        return n;
+    }
+
     private static byte* Alloc(List<IntPtr> mem, int bytes)
     {
         byte* p = (byte*)NativeMemory.AllocZeroed((nuint)bytes);
@@ -50,7 +60,7 @@ internal static unsafe class CxEvent
     internal static byte* NewString(string text, List<IntPtr> mem, StdAbi? abi = null)
     {
         byte[] b = Encoding.UTF8.GetBytes(text);
-        int n = Math.Min(b.Length, MaxText);
+        int n = Utf8Cut(b, MaxText);
         var s = new NuiStdString(Alloc(mem, NuiStdString.Bytes), abi ?? StdAbi.Native);
         byte* chars = n <= NuiStdString.InlineMax ? s.Inline : Alloc(mem, n + 1);
         for (int i = 0; i < n; i++) chars[i] = b[i];
