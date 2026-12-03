@@ -48,11 +48,15 @@ public sealed unsafe partial class AlloyRenderer
     }
 
     /// <summary>Is this part a ground decal, folded into the surface under it (<see cref="DecalLayer"/>)? A lit
-    /// sheet facing up whose <c>transparencyhint</c> would blend it (<see cref="RecipeFlag.HintBlended"/>), on a static object, with no self-illumination, env map or named hosted body,
+    /// sheet facing up whose <c>transparencyhint</c> would blend it (<see cref="RecipeFlag.HintBlended"/>), on a static object, with no self-illumination, env map, weather opt-out or named hosted body,
     /// nothing posed or morphed. Never an alpha-tested cover: it hides its ground, normal and material too. A content stage's
     /// decal folds its plain albedo, and the surface it lies on runs its own body over it.</summary>
     internal static bool DbDecal(int recipe, RecipeFlag rf, ObjFlag of, bool env)
-        => (rf & RecipeFlag.HintBlended) != 0
+        => DbDecal(recipe, rf, of, env, DrawRecipe.Params(recipe).SlotFlags);
+
+    /// <inheritdoc cref="DbDecal(int, RecipeFlag, ObjFlag, bool)"/>
+    internal static bool DbDecal(int recipe, RecipeFlag rf, ObjFlag of, bool env, int slotFlags)
+        => (slotFlags & WeatherOptOutBits) == 0 && (rf & RecipeFlag.HintBlended) != 0
            && (rf & (RecipeFlag.Lit | RecipeFlag.FacesUp | RecipeFlag.Wash)) == (RecipeFlag.Lit | RecipeFlag.FacesUp | RecipeFlag.Wash)
            && (rf & (RecipeFlag.Dangly | RecipeFlag.Skinned | RecipeFlag.AnimMesh | RecipeFlag.Fades)) == 0
            && (of & (ObjFlag.Static | ObjFlag.Sky)) == ObjFlag.Static
@@ -120,17 +124,31 @@ public sealed unsafe partial class AlloyRenderer
                           ShaderFeatures.IsContent(DrawRecipe.Feat(recipe))) ? WashBody : w;
     }
 
+    /// <summary>Derive the decal, class and wash routing for a DB part from its recipe and effective material flags.</summary>
+    private static void DbRouteOf(int part, int recipe, RecipeFlag rf, ObjFlag of, bool lit, int slotFlags,
+                                  out byte decal, out byte cls, out byte wash, out bool env)
+    {
+        env = DbEnvMapped(part, SceneDb.PartTex(part, recipe, 0));
+        bool washes = DbWash(recipe, rf, of, env);
+        // before the class: a decal slot draws blended
+        decal = lit && DbDecal(recipe, rf, of, env, slotFlags) ? (byte)1 : (byte)0;
+        cls = DbClsOf(part, recipe, washes, decal != 0);
+        wash = DbWashOf(part, recipe, washes, cls, decal != 0);
+    }
+
     /// <summary>Name a slot's wash in the log once its diffuse is measured -- before that its class is the
     /// conservative cutout guess, which is every tile's ground.</summary>
-    private static void DbNoteWash(int recipe, RecipeFlag rf, ObjFlag of, bool lit, byte cls, byte decal, byte wash, bool env)
+    private static void DbNoteWash(int recipe, RecipeFlag rf, ObjFlag of, bool lit, byte cls, byte decal, byte wash, bool env, int slotFlags)
     {
         if (decal == 0 && WashPulls(wash) && DrawRecipe.Measured(recipe))
-            DecalLayer.NoteRefused(recipe, (AlloyClass)cls, DbDecalWhyNot(recipe, rf, of, lit, env));
+            DecalLayer.NoteRefused(recipe, (AlloyClass)cls, DbDecalWhyNot(recipe, rf, of, lit, env, slotFlags));
     }
 
     /// <summary>The first term <see cref="DbDecal"/> refuses a flat see-through sheet on, for the log.</summary>
-    private static string DbDecalWhyNot(int recipe, RecipeFlag rf, ObjFlag of, bool lit, bool env)
-        => (rf & RecipeFlag.HintBlended) == 0 ? "no transparencyhint that would blend it"
+    private static string DbDecalWhyNot(int recipe, RecipeFlag rf, ObjFlag of, bool lit, bool env, int slotFlags)
+        => (slotFlags & NoSnowBit) != 0 ? "snow cover disabled"
+         : (slotFlags & NoWetBit) != 0 ? "rain wetness disabled"
+         : (rf & RecipeFlag.HintBlended) == 0 ? "no transparencyhint that would blend it"
          : (rf & RecipeFlag.FacesUp) == 0 ? "its normals do not face up"
          : (rf & RecipeFlag.Wash) == 0 ? "not a single sheet"
          : (rf & RecipeFlag.Fades) != 0 ? "tilefades"
@@ -173,6 +191,10 @@ public sealed unsafe partial class AlloyRenderer
                 DbWriteColumns(held, part, recipe);
                 DbSetGen++;
                 CasterGen++;
+                CasterPass.ListChanged();
+                DbId po = SceneDb.PartObj[part];
+                if (!SceneDb.Objects.Valid(po) || (SceneDb.ObjFlags[po.Index] & ObjFlag.Static) != 0)
+                    CasterPass.ShadowInvalidate();
             }
             return held;
         }
@@ -201,6 +223,23 @@ public sealed unsafe partial class AlloyRenderer
         return i;
     }
 
+    /// <summary>A seated part's dynamic recipe mutated its material in place (<see cref="DrawRecipe.SetDynamicMaterial"/>):
+    /// rewrite its seat columns, dirty its texture memo, and bump order and caster generations.</summary>
+    internal static void DbRecipeChanged(int part)
+    {
+        int held = SceneDb.PartSlot[part];
+        int recipe = SceneDb.PartRecipe[part];
+        if (held < 0 || recipe < 0 || (uint)held >= (uint)_oDbPart.Length || _oDbPart[held] != part) return;
+        DbWriteColumns(held, part, recipe);
+        DbTexDirty(held);
+        DbSetGen++;
+        CasterGen++;
+        CasterPass.ListChanged();
+        DbId po = SceneDb.PartObj[part];
+        if (!SceneDb.Objects.Valid(po) || (SceneDb.ObjFlags[po.Index] & ObjFlag.Static) != 0)
+            CasterPass.ShadowInvalidate();
+    }
+
     /// <summary>Release the slot database part <paramref name="part"/> held, if any. The one destruction edge:
     /// the game destroyed the object (or its part range changed), so there is nothing to infer.</summary>
     internal static void DbRelease(int part)
@@ -210,6 +249,7 @@ public sealed unsafe partial class AlloyRenderer
         SceneDb.PartSlot[part] = -1;
         if ((uint)i >= (uint)_oDbPart.Length || _oDbPart[i] != part) return;
         _oDbPart[i] = -1; _oDbRecipe[i] = -1;
+        _contentSpill.Set(i, false);
         FreeSlot(i);
         _dbReleased++;
         DbSetChanged(_churn.Release(i, part));
@@ -243,15 +283,15 @@ public sealed unsafe partial class AlloyRenderer
         _oLit[i] = (rf & RecipeFlag.Lit) != 0 && _lighting;
         if ((rf & RecipeFlag.Lit) != 0 && (of & (ObjFlag.Static | ObjFlag.Sky)) == ObjFlag.Static)
             MeshArena.WantBake(DrawRecipe.Range(recipe));
-        bool env = DbEnvMapped(part, SceneDb.PartTex(part, recipe, 0));
-        bool washes = DbWash(recipe, rf, of, env);
-        // before the class: a decal slot draws blended
-        _oDecal[i] = _oLit[i] && DbDecal(recipe, rf, of, env) ? (byte)1 : (byte)0;
-        _oCls[i] = DbClsOf(part, recipe, washes, _oDecal[i] != 0);
+        DbWriteObjectTerms(i, part, recipe);
+        int slotFlags = _oParam[i].SlotFlags;
+        DbRouteOf(part, recipe, rf, of, _oLit[i], slotFlags, out byte decal, out byte cls, out byte wash, out bool env);
+        _oDecal[i] = decal;
+        _oCls[i] = cls;
         _oA2c[i] = (rf & RecipeFlag.Coverage) != 0;
         _oSrc[i] = (byte)DrawRecipe.Src(recipe); _oDst[i] = (byte)DrawRecipe.Dst(recipe);
-        _oWash[i] = DbWashOf(part, recipe, washes, _oCls[i], _oDecal[i] != 0);
-        DbNoteWash(recipe, rf, of, _oLit[i], _oCls[i], _oDecal[i], _oWash[i], env);
+        _oWash[i] = wash;
+        if (wash != 0) DbNoteWash(recipe, rf, of, _oLit[i], cls, decal, wash, env, slotFlags);
         _oNoCull[i] = (rf & RecipeFlag.TwoSided) != 0;
         _oBucket[i] = 0;
         // No gob pointer exists in DB mode; the questions it answered are columns.
@@ -268,13 +308,12 @@ public sealed unsafe partial class AlloyRenderer
         // pass for the life of the area. Correct either way, needlessly expensive one way.
         DbWriteWorldBox(i, recipe, SceneDb.PartWorld[part]);
         _oBx[i] = c.X; _oBy[i] = c.Y; _oBz[i] = c.Z; _oBr[i] = _oR[i];
-        DbWriteObjectTerms(i, part, recipe);
         _oSlots[i] = DrawRecipe.Slots(recipe);
         UnstampRecord(i);
     }
 
     /// <summary>What a draw reads of its object's own material values: the record's parameters and the content row.</summary>
-    private static void DbWriteObjectTerms(int i, int part, int recipe)
+    private static void DbWriteObjectTerms(int i, int part, int recipe, bool allowAlloc = true)
     {
         int fo = i * 4;
         _oParam[i] = DrawRecipe.Params(recipe);
@@ -283,21 +322,62 @@ public sealed unsafe partial class AlloyRenderer
         if (Seam.MaterialParams.Any) Seam.MaterialParams.Apply(SceneDb.PartObj[part], ref _oParam[i]);
         for (int k = 0; k < 4; k++) _oFeat[fo + k] = DrawRecipe.FeatF(recipe, k);
         // CX-303: ...and an object carrying SetMaterialShaderUniform values reads them from a side-table row of its own
-        if (ShaderFeatures.IsContent((int)_oFeat[fo])) _oFeat[fo + 2] = DrawRecipe.ContentRowFor(recipe, SceneDb.PartObj[part]);
+        bool spilled = false;
+        if (ShaderFeatures.IsContent((int)_oFeat[fo]))
+            _oFeat[fo + 2] = DrawRecipe.ContentRowFor(recipe, SceneDb.PartObj[part], out spilled, allowAlloc);
+        _contentSpill.Set(i, spilled);
     }
 
     /// <summary>A seated part's object changed its material values: the part keeps its slot, so these terms are asked
     /// again, and the record is rebuilt only when an answer moved. A replay frees the object's row, and a part left
     /// on it reads whatever row takes its place.</summary>
-    internal static void DbObjectValuesChanged(int i)
+    internal static void DbObjectValuesChanged(int i, bool allowAlloc = true)
     {
-        int fo = i * 4;
+        int fo = i * 4, part = _oDbPart[i], recipe = _oDbRecipe[i];
         ParamRow wasParam = _oParam[i];
         float wasRow = _oFeat[fo + 2];
-        DbWriteObjectTerms(i, _oDbPart[i], _oDbRecipe[i]);
-        if (wasRow != _oFeat[fo + 2]
+        DbWriteObjectTerms(i, part, recipe, allowAlloc);
+        bool routeMoved = false;
+        if (((wasParam.SlotFlags ^ _oParam[i].SlotFlags) & WeatherOptOutBits) != 0)
+        {
+            RecipeFlag rf = DrawRecipe.Flags(recipe);
+            int o = SceneDb.PartObj[part].Index;
+            ObjFlag of = (uint)o < (uint)SceneDb.ObjFlags.Length ? SceneDb.ObjFlags[o] : ObjFlag.None;
+            int slotFlags = _oParam[i].SlotFlags;
+            DbRouteOf(part, recipe, rf, of, _oLit[i], slotFlags, out byte decal, out byte cls, out byte wash, out bool env);
+            if (_oDecal[i] != decal || _oCls[i] != cls || _oWash[i] != wash)
+            {
+                _oDecal[i] = decal; _oCls[i] = cls; _oWash[i] = wash;
+                if (wash != 0) DbNoteWash(recipe, rf, of, _oLit[i], cls, decal, wash, env, slotFlags);
+                DbSetGen++;
+                routeMoved = true;
+            }
+        }
+        if (routeMoved || wasRow != _oFeat[fo + 2]
             || !MemoryMarshal.AsBytes(new ReadOnlySpan<ParamRow>(in wasParam)).SequenceEqual(MemoryMarshal.AsBytes(new ReadOnlySpan<ParamRow>(in _oParam[i]))))
             UnstampRecord(i);
+    }
+
+    /// <summary>Re-resolve content rows for seated DB parts that spilled when <see cref="ContentTable"/> was full.</summary>
+    internal static void DbRetrySpilledContent()
+    {
+        if (_contentSpill.Count == 0) return;
+        long serial = ContentTable.FreeSerial;
+        if (serial == _contentSpill.LastFreeSerial && !ContentTable.HasRoom) return;
+        bool moved = false;
+        for (int k = _contentSpill.Count - 1; k >= 0; k--)
+        {
+            int slot = _contentSpill.Slots[k];
+            if (!DbSlot(slot)) { _contentSpill.Set(slot, false); continue; }
+            float wasRow = MemoryMarshal.Cast<float, Vector4>(_oFeat.AsSpan())[slot].Z;
+            DbObjectValuesChanged(slot, allowAlloc: ContentTable.HasRoom);
+            if (wasRow != MemoryMarshal.Cast<float, Vector4>(_oFeat.AsSpan())[slot].Z)
+            {
+                moved = true;
+                DbStage(slot);
+            }
+        }
+        if (!moved && !ContentTable.HasRoom) _contentSpill.LastFreeSerial = serial;
     }
 
     /// <summary>The slot's tile TEXTURE rotation, as the record's <c>rot.xy</c>: <c>orient * 90</c> degrees on
@@ -392,19 +472,16 @@ public sealed unsafe partial class AlloyRenderer
             int o = SceneDb.PartObj[_oDbPart[i]].Index;
             ObjFlag of = (uint)o < (uint)SceneDb.ObjFlags.Length ? SceneDb.ObjFlags[o] : ObjFlag.None;
             // ...and the two routes the class decides: a wash (see-through and flat) and a ground decal (blended)
-            bool env = DbEnvMapped(_oDbPart[i], SceneDb.PartTex(_oDbPart[i], recipe, 0));
-            bool washes = DbWash(recipe, rf, of, env);
             bool lit = (rf & RecipeFlag.Lit) != 0 && _lighting;
-            byte decal = lit && DbDecal(recipe, rf, of, env) ? (byte)1 : (byte)0;
-            byte cls = DbClsOf(_oDbPart[i], recipe, washes, decal != 0);
+            int slotFlags = _oParam[i].SlotFlags;
+            DbRouteOf(_oDbPart[i], recipe, rf, of, lit, slotFlags, out byte decal, out byte cls, out byte wash, out bool env);
             // ...and the texture rotation with it: the bumpy-shiny half of RecipeFlag.RotateTexture latches
             // when the diffuse's .txi lands, which is after the slot took its columns.
             float wasCos = _oCos[i], wasSin = _oSin[i];
             DbWriteTexRot(i, o, recipe, rf);
             // ...and the .txi's blend pair and fullbright flag, which an offer that waited reads late.
             bool a2c = (rf & RecipeFlag.Coverage) != 0;
-            byte wash = DbWashOf(_oDbPart[i], recipe, washes, cls, decal != 0);
-            if (wash != 0) DbNoteWash(recipe, rf, of, lit, cls, decal, wash, env);
+            if (wash != 0) DbNoteWash(recipe, rf, of, lit, cls, decal, wash, env, slotFlags);
             if (_oCls[i] == cls && _oDecal[i] == decal && _oWash[i] == wash && _oCos[i] == wasCos && _oSin[i] == wasSin
                 && _oDst[i] == DrawRecipe.Dst(recipe) && _oLit[i] == lit && _oA2c[i] == a2c) continue;
             _oCls[i] = cls; _oLit[i] = lit; _oA2c[i] = a2c; _oDecal[i] = decal; _oWash[i] = wash;
@@ -591,11 +668,15 @@ public sealed unsafe partial class AlloyRenderer
                && ArenaLevels(DrawRecipe.Range(_oDbRecipe[slot]), out cnt1, out first1, out cnt2, out first2);
     }
 
-    /// <summary>A DB caster's alpha-mask texture: the recipe's diffuse, the same texture the colour pass binds.
-    /// <para>A <see cref="TexId"/> value -- a REGISTRY SLOT, not a GL name and not an engine tid: the mask's
-    /// identity, for a key or a counter. A stage that BINDS one wants <see cref="DbCasterMask"/>.</para></summary>
-    internal static int DbCasterTid(int slot)
-        => DbSlot(slot) ? (int)DrawRecipe.Tex(_oDbRecipe[slot], 0).Value : 0;
+    /// <summary>A DB caster's alpha-mask registry slot: the part's diffuse override when set, else its recipe's
+    /// diffuse.</summary>
+    internal static TexId DbCasterTexId(int slot)
+        => DbSlot(slot) ? SceneDb.PartTex(_oDbPart[slot], _oDbRecipe[slot], 0) : default;
+
+    /// <summary>A DB caster's alpha-mask texture: the diffuse slot's <see cref="TexId"/> value -- a REGISTRY SLOT,
+    /// not a GL name and not an engine tid: the mask's identity, for a key or a counter. A stage that BINDS one
+    /// wants <see cref="DbCasterMask"/>.</summary>
+    internal static int DbCasterTid(int slot) => (int)DbCasterTexId(slot).Value;
 
     /// <summary>A DB caster's mask as the masked DEPTH stage needs it: the GL name it binds and what the decode
     /// said that texture's alpha carries. False = nothing to alpha-test against, and the caster casts solid.
@@ -604,8 +685,9 @@ public sealed unsafe partial class AlloyRenderer
     internal static bool DbCasterMask(int slot, out int name, out float holes, out float graded)
     {
         name = 0; holes = 0f; graded = 0f;
-        if (!DbSlot(slot)) return false;
-        TexId id = DrawRecipe.Tex(_oDbRecipe[slot], 0);
+        TexId id = DbCasterTexId(slot);
+        if (id.IsNull) return false;
+        TexRegistry.WatchMask(id);
         if (!TexRegistry.TryDrawable(id, out uint gl, out _)) return false;
         name = (int)gl;
         switch (TexRegistry.Coverage(id))
@@ -652,7 +734,7 @@ public sealed unsafe partial class AlloyRenderer
             f.DifR = dif.X * tint.X; f.DifG = dif.Y * tint.Y; f.DifB = dif.Z * tint.Z;
             Vector3 emi = SceneDb.PartSelfIllum[part] + SceneDb.ObjEmissive[o];
             f.EmiR = emi.X; f.EmiG = emi.Y; f.EmiB = emi.Z;
-            f.Slots = Unseen.Slots(o, _oSlots[i]);
+            f.Slots = Unseen.Slots(o, _oSlots[i] | _oParam[i].SlotFlags);
         }
         f.FeatX = ShaderFeatures.WithPose((int)_oFeat[i * 4], _oBone[i] >= 0);
         f.FeatY = _oBone[i] >= 0 ? _oBone[i] : _oFeat[i * 4 + 1];
@@ -1007,6 +1089,9 @@ public sealed unsafe partial class AlloyRenderer
     /// <summary>The record parameters a seated slot holds, for the feed's check.</summary>
     internal static ParamRow DbParamForSelfCheck(int slot) => _oParam[slot];
 
+    /// <summary>The staged slot mask a seated slot's record carries, for the reset check.</summary>
+    internal static int DbRecordSlotsForSelfCheck(int slot) => (int)_dData[slot].Slots;
+
     /// <summary>The slot's record says its current row, or will be rebuilt from it at its next stage.</summary>
     internal static bool DbRecordRowCurrentForSelfCheck(int slot)
         => _gate[slot].RecGen != _recEpoch || (int)_dData[slot].FeatZ == DbRowForSelfCheck(slot);
@@ -1021,7 +1106,8 @@ public sealed unsafe partial class AlloyRenderer
         // read as the database's.
         for (int i = 0; i < _ownCount && i < MaxOwned; i++)
             if (i >= s.OwnCount || _oDbPart[i] >= 0)
-            { _oDbPart[i] = -1; _oDbRecipe[i] = -1; _oTri[i] = IntPtr.Zero; }
+            { _oDbPart[i] = -1; _oDbRecipe[i] = -1; _oTri[i] = IntPtr.Zero; _oMx[i] = false; _contentSpill.Set(i, false); }
+        _contentSpill.LastFreeSerial = -1;
         _ownCount = s.OwnCount; _ownLive = s.OwnLive;
         _freeCount = s.FreeCount; _freeAvail = s.FreeAvail;
         _dbSeated = 0; _dbReleased = 0; _dbNoRange = 0;
@@ -1113,6 +1199,33 @@ public sealed unsafe partial class AlloyRenderer
          + (_capacitySpill > 0 ? $" SPILLED {_capacitySpill}" : "") + _churn.Note();
 
     private static readonly OrderChurnState _churn = new();
+    private static readonly ContentSpillState _contentSpill = new();
+
+    /// <summary>Seated DB slots whose <see cref="ContentTable"/> allocation spilled, recovered once space frees.</summary>
+    private sealed class ContentSpillState
+    {
+        public readonly int[] Index = Minus1(new int[MaxOwned]);
+        public readonly int[] Slots = new int[MaxOwned];
+        public int Count;
+        public long LastFreeSerial = -1;
+
+        public void Set(int slot, bool spilled)
+        {
+            int idx = Index[slot];
+            if (spilled)
+            {
+                if (idx >= 0) return;
+                Index[slot] = Count;
+                Slots[Count++] = slot;
+            }
+            else if (idx >= 0)
+            {
+                int last = Slots[--Count];
+                if (idx != Count) { Slots[idx] = last; Index[last] = idx; }
+                Index[slot] = -1;
+            }
+        }
+    }
 
     /// <summary>What moved the slot set this period: order rebuilds and their cost, and the seats and releases
     /// behind them split static/mover, with the objects that churned most.</summary>

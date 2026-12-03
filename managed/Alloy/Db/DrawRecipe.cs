@@ -41,15 +41,34 @@ internal static unsafe partial class DrawRecipe
     /// <summary>The <see cref="ContentTable"/> row a part of object <paramref name="obj"/> reads on recipe
     /// <paramref name="recipe"/>: the object's own when it carries values, else the material's. -1 for no content pair,
     /// and for a full table with no material row.</summary>
-    internal static int ContentRowFor(int recipe, DbId obj)
+    internal static int ContentRowFor(int recipe, DbId obj) => ContentRowFor(recipe, obj, out _);
+
+    /// <summary>The <see cref="ContentTable"/> row a part of object <paramref name="obj"/> reads on recipe
+    /// <paramref name="recipe"/>: the object's own when it carries values, else the material's. Sets
+    /// <paramref name="spilled"/> when the full table refused the row so the caller can recover it once room frees.</summary>
+    internal static int ContentRowFor(int recipe, DbId obj, out bool spilled, bool allowAlloc = true)
     {
+        spilled = false;
         if (!ShaderFeatures.IsContent((int)FeatF(recipe, 0))) return -1;
         if (Seam.MaterialParams.HasContent(obj))
         {
-            int own = ContentTable.ObjectRow(recipe, obj.Value);
+            int own = allowAlloc ? ContentTable.ObjectRow(recipe, obj.Value) : ContentTable.TryObjectRow(recipe, obj.Value);
             if (own >= 0) return own;
+            spilled = true;
+            return (int)FeatF(recipe, 2);
         }
-        return (int)FeatF(recipe, 2);
+        int matRow = (int)FeatF(recipe, 2);
+        if (matRow < 0 && Held(recipe))
+        {
+            matRow = allowAlloc ? ContentTable.Alloc(recipe) : -1;
+            if (matRow >= 0)
+            {
+                _own.ContentRow[recipe] = matRow;
+                MemoryMarshal.Cast<float, FeatRow>(_featF.AsSpan())[recipe].Row = matRow;
+            }
+            else spilled = true;
+        }
+        return matRow;
     }
 
     /// <summary>The slot-mask bit a bound recipe slot sets: none for the diffuse, the slot-6 and the four palette
@@ -79,13 +98,22 @@ internal static unsafe partial class DrawRecipe
     /// declares one, else the MODEL's own word for that slot -- which past the diffuse only counts on a mesh
     /// that has a tangent frame (<see cref="ModelMaps"/>). The material's spec, roughness, height and
     /// self-illumination maps count only where the engine's stage reads them (<see cref="StageReadsMaps"/>).</summary>
-    internal static string SlotName(int s, MtrDef? mtr, MeshDef mesh)
+    internal static string SlotName(int s, MtrDef? mtr, MeshDef mesh, bool swapped = false)
     {
         int src = MtrTextureOf(s);
-        string name = mtr != null && mtr.Textures[src].Length > 0
-                      ? (s is >= SpecRecipeSlot and <= IllumRecipeSlot && !StageReadsMaps(mtr, mesh) ? "" : mtr.Textures[src])
-                    : s != 0 && !ModelMaps(mesh) ? ""
-                    : src < mesh.Textures.Length ? mesh.Textures[src] : "";
+        bool hasMtrTex = mtr != null && mtr.Textures[src].Length > 0
+                         && !mtr.Textures[src].Equals("null", StringComparison.OrdinalIgnoreCase);
+        string name;
+        if (hasMtrTex)
+        {
+            bool gated = swapped
+                ? s is >= NormalRecipeSlot and <= IllumRecipeSlot && !SwappedStageReadsMaps(mtr!, mesh)
+                : s is >= SpecRecipeSlot and <= IllumRecipeSlot && !StageReadsMaps(mtr!, mesh);
+            name = gated ? "" : mtr!.Textures[src];
+        }
+        else
+            name = s != 0 && !ModelMaps(mesh) ? ""
+                 : src < mesh.Textures.Length ? mesh.Textures[src] : "";
         // "null" is the MDL's NO TEXTURE; taken as a resref the slot fails and the part draws black
         return name.Equals("null", StringComparison.OrdinalIgnoreCase) ? "" : name;
     }
@@ -96,7 +124,7 @@ internal static unsafe partial class DrawRecipe
     /// those sampler units -- so on any other mesh the words name a texture the engine never reads.</summary>
     private static bool ModelMaps(MeshDef mesh) => mesh.Tangents.Length != 0 || mesh.RenderHintId is 2 or 3;
 
-    /// <summary>The recipe slots of <c>texture2</c> (spec) through <c>texture5</c> (self-illumination): the maps
+    /// <summary>The recipe slots of <c>texture1</c> (normal) through <c>texture5</c> (self-illumination): the maps
     /// <c>fslit</c> compiles out and every <c>*_nm</c> stage reads.</summary>
     private const int SpecRecipeSlot = 2, IllumRecipeSlot = 5;
 
@@ -105,6 +133,12 @@ internal static unsafe partial class DrawRecipe
     /// @0x5d0570 skips <c>GetShaderByAttributes</c> for it); otherwise only a <c>*_nm</c> stage, a tangent frame's (the model's, or the material's hint where the node states none).</summary>
     private static bool StageReadsMaps(MtrDef mtr, MeshDef mesh)
         => mtr.ShaderVs.Length != 0 && mtr.ShaderFs.Length != 0 || mesh.RenderHintId == 0 && mtr.RenderHint is 2 or 3 || ModelMaps(mesh);
+
+    /// <summary>On a runtime <c>.mtr</c> swap, <c>MdlNodeTriMesh::CalculateTangentSpaceBasis</c> (@0x457710) does
+    /// not re-run: a mesh built without tangents keeps running <c>fslit</c> (color only) unless the swapped material
+    /// binds a custom shader pair (<c>GLRender::RenderVertexData</c> @0x5d0570 / <c>GetShaderByAttributes</c> @0x5cfa40).</summary>
+    private static bool SwappedStageReadsMaps(MtrDef mtr, MeshDef mesh)
+        => (mtr.ShaderVs.Length != 0 && mtr.ShaderFs.Length != 0) || ModelMaps(mesh);
 
     /// <summary>Palette slot <paramref name="k"/>'s bindless handle on recipe <paramref name="r"/>, for the
     /// one reader that takes them that way (<see cref="ContentTable.Upload"/>). 0 until the texture is resident.</summary>
@@ -137,12 +171,39 @@ internal static unsafe partial class DrawRecipe
     [DllImport("cxrs")] private static extern int cxrs_recipe_slots_enqueue_range_wait(IntPtr s, int r);
     [DllImport("cxrs")] private static extern int cxrs_recipe_slots_drain_range_wait(IntPtr s, uint* dst, int cap);
 
+    private readonly struct NodeMtrKey : IEquatable<NodeMtrKey>
+    {
+        internal readonly ModelDef Model;
+        internal readonly int NodeKey;
+        internal readonly string MtrKey;
+
+        internal NodeMtrKey(ModelDef model, int nodeKey, string mtrKey)
+        {
+            Model = model;
+            NodeKey = nodeKey;
+            MtrKey = mtrKey;
+        }
+
+        public bool Equals(NodeMtrKey other)
+            => ReferenceEquals(Model, other.Model) && NodeKey == other.NodeKey
+               && string.Equals(MtrKey, other.MtrKey, StringComparison.OrdinalIgnoreCase);
+
+        public override bool Equals(object? obj) => obj is NodeMtrKey other && Equals(other);
+
+        public override int GetHashCode()
+            => HashCode.Combine(Model, NodeKey, StringComparer.OrdinalIgnoreCase.GetHashCode(MtrKey));
+    }
+
     private static readonly Dictionary<(ModelDef, int), int> _byNode = new();
     /// <summary>Slot lifecycle and quarantine state backed by Verus-verified <c>cxrs</c> handle, plus C# material columns.</summary>
     private sealed class SlotState
     {
         public readonly IntPtr Slots = cxrs_recipe_slots_new();
         public uint[] RangeWaitBuf = Array.Empty<uint>();
+        public readonly Dictionary<NodeMtrKey, int> ByNodeMtr = new();
+        public readonly bool[] MtrOverridden = new bool[Max];
+        public readonly string[] MtrOverrideName = new string[Max];
+        public readonly bool[] Dynamic = new bool[Max];
         /// <summary>Each recipe's row in <see cref="ContentTable"/>, or -1 -- the value a content record carries in
         /// <c>feat.z</c>. Seeded -1, because a zero-filled column would hand the plain majority row 0 and retire it
         /// out from under whoever owns it.</summary>
@@ -154,7 +215,11 @@ internal static unsafe partial class DrawRecipe
         /// <c>.mtr</c> moves these terms but not <see cref="Mtr"/>, which the content row was built from.</summary>
         public readonly byte[] FaceTerms = new byte[Max];
 
-        public SlotState() { System.Array.Fill(ContentRow, -1); }
+        public SlotState()
+        {
+            System.Array.Fill(ContentRow, -1);
+            System.Array.Fill(MtrOverrideName, "");
+        }
         /// <summary>The frame line's recipe counts.</summary>
         public Tally Counts = new() { BoxGrownFirst = "" };
         /// <summary>A self-check's smaller table (<see cref="CapOverride"/>), or null for <see cref="Max"/>.</summary>
@@ -307,13 +372,18 @@ internal static unsafe partial class DrawRecipe
         if (_range[r] >= 0) MeshArena.Release(_range[r]);
         _range[r] = -1;
         ReleaseMaterial(r);
+        _own.Dynamic[r] = false;
+        _own.MtrOverridden[r] = false;
+        _own.MtrOverrideName[r] = "";
         _model[r] = null; _mesh[r] = null;
     }
 
-    /// <summary>Give back what recipe <paramref name="r"/>'s material holds: its content row and its texture references.</summary>
+    /// <summary>Give back what recipe <paramref name="r"/>'s material holds: its content row, any object rows under
+    /// it (even if the material row itself spilled), and its texture references.</summary>
     private static void ReleaseMaterial(int r)
     {
-        if (_own.ContentRow[r] >= 0) { ContentTable.Free(_own.ContentRow[r], r); _own.ContentRow[r] = -1; }
+        ContentTable.Free(_own.ContentRow[r], r);
+        _own.ContentRow[r] = -1;
         _own.Mtr[r] = null;
         _own.FaceTerms[r] = 0;
         for (int s = 0; s < TexSlots; s++)
@@ -335,12 +405,14 @@ internal static unsafe partial class DrawRecipe
         {
             MeshDef? mesh = _mesh[r];
             ModelDef? model = _model[r];
-            if (!Held(r) || mesh == null || model == null || (uint)_node[r] >= (uint)model.Nodes.Length
-                || !names.Contains(MtrDef.NameOf(mesh))) continue;
+            if (!Held(r) || mesh == null || model == null || (uint)_node[r] >= (uint)model.Nodes.Length) continue;
+            bool overridden = _own.MtrOverridden[r];
+            string name = overridden ? _own.MtrOverrideName[r] : MtrDef.NameOf(mesh);
+            if (name.Length == 0 || !names.Contains(name)) continue;
             // a dynamic dangly recipe draws solved vertices and carries no palette, whatever the node's rig says
             RecipeFlag skinned = _flags[r] & RecipeFlag.Skinned;
             ReleaseMaterial(r);
-            FillMaterial(r, model.Nodes[_node[r]], mesh);
+            FillMaterial(r, model.Nodes[_node[r]], mesh, overridden, overridden ? MtrDef.Resolve(name) : null);
             _flags[r] = (_flags[r] & ~RecipeFlag.Skinned) | skinned;
             TexRegistry.WatchMask(Tex(r, 0));
             n++;
@@ -358,6 +430,9 @@ internal static unsafe partial class DrawRecipe
         // Take() leaves the columns as the last tenant left them, and a fresh slot's _range reads 0 --
         // a real range index, which Retire would hand back out from under its owner.
         _range[r] = -1;
+        _own.Dynamic[r] = false;
+        _own.MtrOverridden[r] = false;
+        _own.MtrOverrideName[r] = "";
         _flags[r] = flags;
         _leaf[r] = LeafNone;
         _leafWhy[r] = LeafWhyNone;
@@ -412,6 +487,8 @@ internal static unsafe partial class DrawRecipe
     internal static int Spilled => cxrs_recipe_slots_spilled(_own.Slots);
     /// <summary>Nodes not drawn because a later coincident twin covers them (<see cref="TwinShadowed"/>).</summary>
     internal static int TwinRefused => _own.Counts.TwinRefused;
+    /// <summary>Record a static node dropped during merge planning because a later opaque sibling covers it.</summary>
+    internal static void NoteTwinRefused() => _own.Counts.TwinRefused++;
     /// <summary>Recipes whose file-stated box did not hold their own vertices, and the first one's model:node.
     /// The cull sphere and the area index's box are this box, so an unfixed one culls a visible mesh.</summary>
     internal static int BoxGrown => _own.Counts.BoxGrown;
@@ -421,14 +498,17 @@ internal static unsafe partial class DrawRecipe
     private const int TwinMaxFanOut = 32;
 
     /// <summary>Stock content carries coincident sibling tri-meshes -- same placement and vertices, different
-    /// textures (<c>ashlw_072.mdl</c>). Vanilla draws both in tree order under LEQUAL so only the LATER one's
-    /// pixels survive; Alloy's culled batches have no stable order, so the earlier twin is dropped instead.
-    /// ponytail: a later twin that is blended or hidden at runtime should let the earlier show; stock has none.</summary>
+    /// textures (<c>ashlw_072.mdl</c>). Vanilla draws both in tree order under LEQUAL so only the LATER opaque
+    /// one's pixels survive; Alloy's culled batches have no stable order, so the earlier twin is dropped instead.
+    /// A later twin that is animated, translucent, additive, water, or in a different <c>tilefade</c> class may
+    /// show pixels beneath it and does not shadow the earlier sibling.</summary>
     internal static bool TwinShadowed(ModelDef model, int node)
     {
+        if ((uint)node >= (uint)model.Nodes.Length) return false;
         NodeDef nd = model.Nodes[node];
         MeshDef? m = nd.Mesh;
-        if (m == null || nd.Skin != null || Keyed(nd) || nd.Parent < 0) return false;
+        if (m == null || nd.Kind != NodeKind.TriMesh || nd.Skin != null || TileBuild.Animated(model, nd) || nd.Parent < 0)
+            return false;
         int[] kids = model.Nodes[nd.Parent].Children;
         if (kids.Length > TwinMaxFanOut) return false;
         bool later = false;
@@ -438,19 +518,28 @@ internal static unsafe partial class DrawRecipe
             if (!later || (uint)k >= (uint)model.Nodes.Length) continue;
             NodeDef t = model.Nodes[k];
             MeshDef? tm = t.Mesh;
-            if (tm == null || !tm.Render || tm.Indices.Length == 0 || t.Skin != null || Keyed(t)) continue;
+            if (tm == null || t.Kind != NodeKind.TriMesh || !tm.Render || tm.Indices.Length < 3
+                || tm.Positions.Length == 0 || t.Skin != null || TileBuild.Animated(model, t)) continue;
+            if (!OpaqueShadow(t, tm, m)) continue;
             if (t.Position != nd.Position || t.Orientation != nd.Orientation || t.Scale != nd.Scale) continue;
             if (tm.Positions.AsSpan().SequenceEqual(m.Positions) && tm.Indices.AsSpan().SequenceEqual(m.Indices)) return true;
         }
         return false;
     }
 
-    /// <summary>Does a track with more than one key drive <paramref name="n"/>? A compiled binary gives every node a
-    /// one-key position and orientation track (its rest pose, already in <see cref="NodeDef.Position"/>), which is no animation.</summary>
-    private static bool Keyed(NodeDef n)
+    /// <summary>Can later twin <paramref name="t"/> opaquely cover <paramref name="m"/>? A hint-blended,
+    /// partially transparent, additive, water, or differently-fading sibling can let pixels beneath it show.</summary>
+    private static bool OpaqueShadow(NodeDef t, MeshDef tm, MeshDef m)
     {
-        foreach (ControllerTrack c in n.Controllers) if (c.Times.Length > 1) return true;
-        return false;
+        if (tm.TransparencyHint > 0) return false;
+        if (tm.TileFade != m.TileFade) return false;
+        if (PartTree.RestAlpha(t) < 1f) return false;
+        if (tm.RenderHint.Equals("additive", StringComparison.OrdinalIgnoreCase)
+            || tm.RenderHint.Equals("water", StringComparison.OrdinalIgnoreCase)) return false;
+        MtrDef? mtr = MtrDef.Of(tm);
+        if (mtr != null && (mtr.Transparency || mtr.Volumetric || mtr.SampleFramebuffer != 0 || mtr.AlphaMode == 2))
+            return false;
+        return true;
     }
 
     internal static MeshDef? Mesh(int r) => _mesh[r];
@@ -507,25 +596,52 @@ internal static unsafe partial class DrawRecipe
     {
         if ((uint)node >= (uint)model.Nodes.Length) return -1;
         if (_byNode.TryGetValue((model, plan ? ~node : node), out int r)) return r;
+        return InternCore(model, node, plan, mtrOverride: false, overrideMtr: null);
+    }
+
+    /// <summary>The recipe for node <paramref name="node"/> of <paramref name="model"/> under a runtime material
+    /// override (<paramref name="mtr"/>, or null for an explicit drop of <c>materialname</c>). Interned per
+    /// <c>(model, nodeKey, mtrName)</c> so instances swapped to the same material share one recipe without mutating
+    /// un-swapped instances of the model.</summary>
+    internal static int InternOverride(ModelDef model, int node, MtrDef? mtr, bool plan = true)
+    {
+        if ((uint)node >= (uint)model.Nodes.Length) return -1;
+        int nodeKey = plan ? ~node : node;
+        string mtrKey = mtr?.Name ?? "";
+        if (_own.ByNodeMtr.TryGetValue(new NodeMtrKey(model, nodeKey, mtrKey), out int r)) return r;
+        return InternCore(model, node, plan, mtrOverride: true, overrideMtr: mtr);
+    }
+
+    private static int InternCore(ModelDef model, int node, bool plan, bool mtrOverride, MtrDef? overrideMtr)
+    {
         NodeDef nd = model.Nodes[node];
         MeshDef? mesh = nd.Mesh;
+        MeshDef? planned = null;
         // CX-114: on a TILE model the geometry a node draws is the merge plan's, not its own -- a bucket head
         // draws the merged model-space mesh (which is why its part's pose is zeroed) and a node the bucket
         // swallowed draws nothing at all. Resolving `nd.Mesh` here drew every tile's UNMERGED pieces at the
         // head's zeroed pose AND drew the swallowed ones on top: the flat lavender mass.
         if (plan)
         {
-            MeshDef? planned = PartTree.PlanMeshFor(model, node, out bool swallowed);
+            planned = PartTree.PlanMeshFor(model, node, out bool swallowed);
             if (swallowed) return -1;
             if (planned != null) mesh = planned;
         }
         if (mesh == null || !mesh.Render || mesh.Indices.Length == 0) return -1;
-        if (TwinShadowed(model, node)) { _own.Counts.TwinRefused++; return -1; }
-        r = Take();
+        // Merge-plan bucket heads already excluded shadowed members in TileBuild.BuildPlan; re-testing raw
+        // siblings on a bucket head drops the merged bucket (including its surviving twin and unrelated members).
+        if (planned == null && TwinShadowed(model, node)) { _own.Counts.TwinRefused++; return -1; }
+        int r = Take();
         if (r < 0) return -1;
-        _byNode[(model, plan ? ~node : node)] = r;
+        int nodeKey = plan ? ~node : node;
+        string mtrKey = mtrOverride ? (overrideMtr?.Name ?? "") : "";
+        if (mtrOverride) _own.ByNodeMtr[new NodeMtrKey(model, nodeKey, mtrKey)] = r;
+        else _byNode[(model, nodeKey)] = r;
+        _own.Dynamic[r] = false;
+        _own.MtrOverridden[r] = mtrOverride;
+        _own.MtrOverrideName[r] = mtrKey;
         _model[r] = model; _node[r] = node; _mesh[r] = mesh;
-        Fill(r, nd, mesh);
+        Fill(r, nd, mesh, mtrOverride, overrideMtr);
         return r;
     }
 
@@ -613,10 +729,9 @@ internal static unsafe partial class DrawRecipe
     /// <c>sample_framebuffer 2</c> is the engine's second route into draw bucket 6 (the first is the
     /// diffuse's <c>.txi</c>, read in <see cref="ClassOf"/>), and <c>AlloyCensus.IsWater</c> reads exactly
     /// these two on the engine path, so the modes classify water on one pair of terms.</summary>
-    private static bool DeclaredWater(MeshDef mesh)
+    private static bool DeclaredWater(MeshDef mesh, MtrDef? mtr)
     {
         if (mesh.RenderHint.Equals("water", StringComparison.OrdinalIgnoreCase)) return true;
-        MtrDef? mtr = MtrDef.Of(mesh);
         return mtr != null && mtr.SampleFramebuffer == AlloyCensus.SampleFbWater;
     }
 
@@ -644,12 +759,14 @@ internal static unsafe partial class DrawRecipe
             // would never reach the coverage layer, and a late sample_framebuffer never the water pass.
             if (material)
             {
-                MtrDef? late = MtrDef.Of(mesh);
+                MtrDef? late = _own.MtrOverridden[r]
+                    ? MtrDef.Resolve(_own.MtrOverrideName[r])
+                    : MtrDef.Of(mesh);
                 _coverage[r] = late is { AlphaMode: 2 };
                 _stageBlend[r] = StageBlends(late, _feat[r]);
                 _own.FaceTerms[r] = FacesOf(late);
                 _content[r] = GuiContent.Key(late);
-                _declWater[r] = DeclaredWater(mesh);
+                _declWater[r] = DeclaredWater(mesh, late);
             }
             bool additive = mesh.RenderHint.Equals("additive", StringComparison.OrdinalIgnoreCase);
             byte wasCls = _cls[r], wasDst = _dst[r], wasLeaf = _leaf[r], wasWhy = _leafWhy[r];
@@ -847,9 +964,9 @@ internal static unsafe partial class DrawRecipe
              + $"g_nEnableBumpyWater {(PartTable.BumpyWaterOn ? "on" : "OFF")}";
     }
 
-    private static void Fill(int r, NodeDef nd, MeshDef mesh)
+    private static void Fill(int r, NodeDef nd, MeshDef mesh, bool mtrOverride = false, MtrDef? overrideMtr = null)
     {
-        FillMaterial(r, nd, mesh);
+        FillMaterial(r, nd, mesh, mtrOverride, overrideMtr);
         _cos[r] = 1f; _sin[r] = 0f;
         // A compiled mesh's bmin/bmax is the compiler's word, and community compilers get it wrong; the draw
         // culls on this box, so it is grown over the vertices the arena actually draws.
@@ -870,7 +987,7 @@ internal static unsafe partial class DrawRecipe
 
     /// <summary>Every term of recipe <paramref name="r"/> that comes from its material, and the texture slots it
     /// names: what <see cref="Refresh"/> works out again when a server's override changes the material.</summary>
-    private static void FillMaterial(int r, NodeDef nd, MeshDef mesh)
+    private static void FillMaterial(int r, NodeDef nd, MeshDef mesh, bool mtrOverride = false, MtrDef? overrideMtr = null)
     {
         _amb[r] = new Vector4(mesh.Ambient, 1f);
         _dif[r] = new Vector4(mesh.Diffuse, 1f);
@@ -878,9 +995,9 @@ internal static unsafe partial class DrawRecipe
         // engine's own (SRC_ALPHA, ONE_MINUS_SRC_ALPHA) and a renderhint is what moves it.
         bool additive = nd.ContentFlags != 0 && mesh.RenderHint.Equals("additive", StringComparison.OrdinalIgnoreCase);
         _src[r] = BlendSrcAlpha; _dst[r] = additive ? BlendOne : BlendInvSrcAlpha;
-        _declWater[r] = DeclaredWater(mesh);
         // Material::GetTexture @0x5c5810: the .mtr's texture wins wherever it states one.
-        MtrDef? mtr = MtrDef.Of(mesh);
+        MtrDef? mtr = mtrOverride ? overrideMtr : MtrDef.Of(mesh);
+        _declWater[r] = DeclaredWater(mesh, mtr);
         // any pair the material names runs translated, unless both its halves add nothing to stock
         int feat = ContentPrograms.Register(mtr);
         _coverage[r] = mtr is { AlphaMode: 2 };
@@ -951,7 +1068,7 @@ internal static unsafe partial class DrawRecipe
         int mask = 0;
         for (int s = 0; s < TexSlots; s++)
         {
-            string name = SlotName(s, mtr, mesh);
+            string name = SlotName(s, mtr, mesh, swapped: mtrOverride);
             _tex[r * TexSlots + s] = name;
             TexId id = string.IsNullOrEmpty(name) ? default : TexRegistry.Acquire(name, cuts: s == 0 && !additive);
             // light.ainormals: a map-less slot 1 takes the normal map the registry derives from the diffuse
@@ -990,8 +1107,22 @@ internal static unsafe partial class DrawRecipe
         for (int r = 0; r < high; r++)
         {
             if (!ReferenceEquals(_model[r], model) || cxrs_recipe_slots_is_orphan(_own.Slots, r) != 0) continue;
-            if (_byNode.TryGetValue((model, _node[r]), out int a) && a == r) _byNode.Remove((model, _node[r]));
-            if (_byNode.TryGetValue((model, ~_node[r]), out int b) && b == r) _byNode.Remove((model, ~_node[r]));
+            if (!_own.Dynamic[r])
+            {
+                if (_own.MtrOverridden[r])
+                {
+                    string mk = _own.MtrOverrideName[r];
+                    var k0 = new NodeMtrKey(model, _node[r], mk);
+                    if (_own.ByNodeMtr.TryGetValue(k0, out int a) && a == r) _own.ByNodeMtr.Remove(k0);
+                    var k1 = new NodeMtrKey(model, ~_node[r], mk);
+                    if (_own.ByNodeMtr.TryGetValue(k1, out int b) && b == r) _own.ByNodeMtr.Remove(k1);
+                }
+                else
+                {
+                    if (_byNode.TryGetValue((model, _node[r]), out int a) && a == r) _byNode.Remove((model, _node[r]));
+                    if (_byNode.TryGetValue((model, ~_node[r]), out int b) && b == r) _byNode.Remove((model, ~_node[r]));
+                }
+            }
             byte res = cxrs_recipe_slots_request_retire(_own.Slots, r);
             if (res == RetireOrphaned)
             {
@@ -1009,13 +1140,13 @@ internal static unsafe partial class DrawRecipe
     /// <summary>Idle models one frame evicts at most to make room: each eviction walks the table in <see cref="Forget"/>.</summary>
     private const int RoomPerFrame = 16;
 
-    /// <summary>Evict idle models, least recently used first, until a sixteenth of the table and a sixteenth of the
-    /// texture slots are free (at least one recipe), at most <see cref="RoomPerFrame"/> a frame. A model an area draws
-    /// is never idle. Game thread.</summary>
+    /// <summary>Evict idle models, least recently used first, until a sixteenth of the table, the texture slots,
+    /// and <see cref="ContentTable"/> are free (at least one recipe), at most <see cref="RoomPerFrame"/> a frame. A model
+    /// an area draws is never idle. Game thread.</summary>
     private static void MakeRoom()
     {
         int want = Math.Max(1, Cap / RoomShare);
-        for (int k = 0; k < RoomPerFrame && (Cap - Count < want || TexRegistry.SlotsShort(TexRegistry.MaxSlots / RoomShare)); k++)
+        for (int k = 0; k < RoomPerFrame && (Cap - Count < want || TexRegistry.SlotsShort(TexRegistry.MaxSlots / RoomShare) || ContentTable.Short(RoomShare)); k++)
             if (!EvictForRoom()) return;
     }
 
@@ -1046,11 +1177,12 @@ internal static unsafe partial class DrawRecipe
     internal const string FaultKeysLine = "dbfeed: recipe fault keys: " + SpilledKey + "|" + EvictedKey + "|" + InUseKey + "|" + TwiceKey;
 
     /// <summary>The area change: the model cache's own edge, then idle models evicted, least recently used first,
-    /// until at most a quarter of the table is in use. Runs behind the loading screen.</summary>
+    /// until at most a quarter of the table and <see cref="ContentTable"/> are in use. Runs behind the loading screen.</summary>
     internal static void AreaEdge()
     {
         ModelCache.AreaEdge();
-        while (Count > Cap / AreaKeepShare && EvictForRoom()) { }
+        int rowTarget = (ContentTable.CapOverride ?? ContentTable.SoftRowLimit) / AreaKeepShare;
+        while ((Count > Cap / AreaKeepShare || ContentTable.Used > rowTarget) && EvictForRoom()) { }
     }
 
     /// <summary>Models evicted this period to make room in the table.</summary>

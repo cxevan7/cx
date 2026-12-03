@@ -1,3 +1,4 @@
+using System.Numerics;
 using CX.Alloy.Mdl;
 using CX.Framework;
 
@@ -27,9 +28,11 @@ internal static partial class DbSelfCheck
             ResetReleasesOldTextures(check);
             UnreadableMtrRetries(check);
             ResetRestagesShadowMasks(check);
+            MaskLandingAndRetireRestageSameTick(check);
             UnreadableRetriesAreBudgeted(check);
             UnreadableRetriesTakeTurns(check);
             LateMaterialReachesRecipe(check);
+            SnowCoverOverrideReachesSeatedRecord(check);
         }
         finally
         {
@@ -307,6 +310,82 @@ internal static partial class DbSelfCheck
         CasterPass.InvalidateForCheck(inv0);
     }
 
+    /// <summary>#406: a watched mask landing via <c>_landed</c>, stepping preview -> full, or retiring notifies
+    /// <see cref="CasterPass"/> on that same tick, and masked batch draw resolution reads the live slot instead of a
+    /// stale staged GL texture name.</summary>
+    private static void MaskLandingAndRetireRestageSameTick(Checker check)
+    {
+        bool inv0 = CasterPass.InvalidateForCheck(false);
+        TexId sameTick = TexRegistry.AllocForCheck("cx_rs_same_tick");
+        TexId preview = TexRegistry.AllocForCheck("cx_rs_preview_watch");
+        TexId retire = TexRegistry.AllocForCheck("cx_rs_retire_watch");
+        TexId batch = TexRegistry.AllocForCheck("cx_rs_batch_live");
+        try
+        {
+            TexRegistry.Tick();
+
+            // 1. Arrival queued in _landed must restage CasterPass on the very tick TexRegistry.Tick drains it.
+            TexRegistry.WatchMask(sameTick);
+            TexRegistry.QueueLandForCheck(sameTick, RsName + 10, 16, RsHandle + 10, TexCoverage.Cutout);
+            int v0 = CasterPass.ListVersionForCheck;
+            CasterPass.InvalidateForCheck(false);
+            TexRegistry.Tick();
+            check.Expect(CasterPass.ListVersionForCheck != v0 && CasterPass.InvalidateForCheck(false),
+                         "#406: a mask landing via _landed did not restage CasterPass on that same tick");
+
+            // 2. LandPreview notifies CasterPass and keeps the watch armed so full Land notifies it again.
+            TexRegistry.WatchMask(preview);
+            int v1 = CasterPass.ListVersionForCheck;
+            CasterPass.InvalidateForCheck(false);
+            TexRegistry.LandPreview(preview, RsName + 20, RsHandle + 20, TexCoverage.Cutout);
+            TexRegistry.Tick();
+            check.Expect(CasterPass.ListVersionForCheck != v1 && CasterPass.InvalidateForCheck(false),
+                         "#406: a preview mask arrival did not restage CasterPass");
+            int v2 = CasterPass.ListVersionForCheck;
+            CasterPass.InvalidateForCheck(false);
+            TexRegistry.Land(preview, RsName + 21, 16, RsHandle + 21, TexCoverage.Cutout);
+            TexRegistry.Tick();
+            check.Expect(CasterPass.ListVersionForCheck != v2 && CasterPass.InvalidateForCheck(false),
+                         "#406: LandPreview cleared the mask watch before the full image arrived");
+
+            // 3. Retiring a watched slot must still notify CasterPass rather than clearing the watch silently.
+            TexRegistry.WatchMask(retire);
+            int v3 = CasterPass.ListVersionForCheck;
+            CasterPass.InvalidateForCheck(false);
+            TexRegistry.Release(retire);
+            TexRegistry.Forget("cx_rs_retire_watch");
+            TexRegistry.Tick();
+            check.Expect(CasterPass.ListVersionForCheck != v3 && CasterPass.InvalidateForCheck(false),
+                         "#406: retiring a watched mask slot did not restage CasterPass");
+
+            // 4. ResolveBatchTex follows the live slot across reloads/retires instead of returning stale _gTex.
+            TexRegistry.Land(batch, RsName + 30, 16, RsHandle + 30, TexCoverage.Cutout);
+            check.Expect(CasterPass.ResolveBatchTexForCheck(batch, (int)(RsName + 30)) == (int)(RsName + 30),
+                         "#406: ResolveBatchTex did not return the live landed mask texture");
+            TexRegistry.QueueReset("cx_rs_batch_live");
+            TexRegistry.Tick();
+            TexRegistry.Land(batch, RsName + 31, 16, RsHandle + 31, TexCoverage.Cutout);
+            check.Expect(CasterPass.ResolveBatchTexForCheck(batch, (int)(RsName + 30)) == (int)(RsName + 31),
+                         "#406: ResolveBatchTex returned the stale staged texture instead of the reloaded slot texture");
+            TexRegistry.Release(batch);
+            TexRegistry.Forget("cx_rs_batch_live");
+            check.Expect(CasterPass.ResolveBatchTexForCheck(batch, (int)(RsName + 31)) == 0,
+                         "#406: ResolveBatchTex returned a retired texture name instead of falling back to stand-in 0");
+            check.Expect(CasterPass.ResolveBatchTexForCheck(default, 777) == 777,
+                         "#406: ResolveBatchTex did not preserve non-DB batch texture ids");
+        }
+        finally
+        {
+            TexRegistry.Release(sameTick); TexRegistry.Forget("cx_rs_same_tick");
+            TexRegistry.Release(preview); TexRegistry.Forget("cx_rs_preview_watch");
+            TexRegistry.Release(retire); TexRegistry.Forget("cx_rs_retire_watch");
+            TexRegistry.Release(batch); TexRegistry.Forget("cx_rs_batch_live");
+            TexRegistry.TakeMaskLanded();
+            TexRegistry.Tick();
+            CasterPass.InvalidateForCheck(inv0);
+        }
+    }
+
     /// <summary>The per-instance key of the dynamic dangly fixture's range.</summary>
     private const ulong RsDynKey = 0x5E1F_C4EC_0000_0616UL;   // not-an-offset: a fixture key
 
@@ -335,5 +414,87 @@ internal static partial class DbSelfCheck
                      "an override of the wall rewrote the floor again, from the floor's earlier reset");
         ForgetFixture(floor);
         ForgetFixture(wallMdl);
+    }
+
+    /// <summary>An override adding <c>parameter int CxSnowCover 0</c> reaches both the draw recipe's
+    /// <see cref="ParamRow.SlotFlags"/> and the seated record's packed slot flags on the next fold, and
+    /// clearing the override restores them. Oracle: the hand-written <c>.mtr</c> text below.</summary>
+    private static void SnowCoverOverrideReachesSeatedRecord(Checker check)
+    {
+        AlloyRenderer.DbSnapshot snap = AlloyRenderer.DbTableSnapshot();
+        bool wasInCheck = DbFeed._inSelfCheck;
+        DbFeed._inSelfCheck = true;
+        ModelDef? model = null;
+        try
+        {
+            using var files = new StandInFiles();
+            files.Put(RsFloor, StandInFiles.Mtr, GravelMtr);
+            Reset();
+            DbFeed.TakeFrame();
+            model = Model("cx_rs_snowmdl", new[] { -1, 0 }, new[] { NodeKind.Dummy, NodeKind.TriMesh },
+                          new MeshDef?[] { null, Quad(RsFloor) });
+            MtrFeed.Warm(model);
+            DbId obj = NewObject();
+            int o = obj.Index;
+            DbFeed.InitObject(o);
+            SceneDb.ObjKindOf[o] = ObjKind.Model;
+            SceneDb.ObjModel[o] = model;
+            SceneDb.ObjFlags[o] = ObjFlag.Static;
+            SceneDb.ObjVisible[o] = true;
+            SceneDb.ObjScene[o] = DbId.Make(1, 1);
+            SceneDb.ObjSphere[o] = new Vector4(0f, 0f, 0f, 2f);
+            SceneDb.ObjWorld[o] = Matrix4x4.Identity;
+            bool built = PartTree.Build(obj, model);
+            DbFeed.TakeFrame();
+            int p = built ? SceneDb.ObjPartFirst[o] + 1 : -1;
+            int slot = p >= 0 ? SceneDb.PartSlot[p] : -1;
+            int r = p >= 0 ? SceneDb.PartRecipe[p] : -1;
+            check.Expect(built && slot >= 0 && r >= 0,
+                         "snow cover fixture built and seated on a live recipe");
+            if (slot < 0 || r < 0) return;
+
+            check.Expect((DrawRecipe.Params(r).SlotFlags & AlloyRenderer.WeatherOptOutBits) == 0
+                         && (AlloyRenderer.DbRecordSlotsForSelfCheck(slot) & AlloyRenderer.WeatherOptOutBits) == 0,
+                         "a material without CxSnowCover or CxRainWetness leaves weather opt-out bits clear on its recipe and seated record");
+
+            files.Put(RsFloor, StandInFiles.Mtr, GravelMtr + "parameter int CxSnowCover 0\n");
+            Override(RsFloor);
+            DbFeed.TakeFrame();
+            check.Expect((DrawRecipe.Params(r).SlotFlags & AlloyRenderer.WeatherOptOutBits) == AlloyRenderer.NoSnowBit
+                         && (AlloyRenderer.DbRecordSlotsForSelfCheck(slot) & AlloyRenderer.WeatherOptOutBits) == AlloyRenderer.NoSnowBit,
+                         "overriding with parameter int CxSnowCover 0 sets NoSnowBit alone on both the recipe and seated record");
+
+            files.Put(RsFloor, StandInFiles.Mtr, GravelMtr + "parameter int CxRainWetness 0\n");
+            Override(RsFloor);
+            DbFeed.TakeFrame();
+            check.Expect((DrawRecipe.Params(r).SlotFlags & AlloyRenderer.WeatherOptOutBits) == AlloyRenderer.NoWetBit
+                         && (AlloyRenderer.DbRecordSlotsForSelfCheck(slot) & AlloyRenderer.WeatherOptOutBits) == AlloyRenderer.NoWetBit,
+                         "overriding with parameter int CxRainWetness 0 sets NoWetBit alone on both the recipe and seated record");
+
+            files.Put(RsFloor, StandInFiles.Mtr, GravelMtr + "parameter int CxSnowCover 0\nparameter int CxRainWetness 0\n");
+            Override(RsFloor);
+            DbFeed.TakeFrame();
+            check.Expect((DrawRecipe.Params(r).SlotFlags & AlloyRenderer.WeatherOptOutBits) == AlloyRenderer.WeatherOptOutBits
+                         && (AlloyRenderer.DbRecordSlotsForSelfCheck(slot) & AlloyRenderer.WeatherOptOutBits) == AlloyRenderer.WeatherOptOutBits,
+                         "overriding with both CxSnowCover 0 and CxRainWetness 0 sets both bits on both the recipe and seated record");
+
+            files.Put(RsFloor, StandInFiles.Mtr, GravelMtr);
+            Override(RsFloor);
+            DbFeed.TakeFrame();
+            check.Expect((DrawRecipe.Params(r).SlotFlags & AlloyRenderer.WeatherOptOutBits) == 0
+                         && (AlloyRenderer.DbRecordSlotsForSelfCheck(slot) & AlloyRenderer.WeatherOptOutBits) == 0,
+                         "clearing the weather opt-out override clears both NoSnowBit and NoWetBit on both the recipe and seated record");
+        }
+        finally
+        {
+            Drain();
+            DbFeed.TakeFrame();
+            if (model != null) ForgetFixture(model);
+            DbFeed.ResetForSelfCheck();
+            DbGrid.Reset();
+            DbInputs.Reset();
+            AlloyRenderer.DbTableRestore(snap);
+            DbFeed._inSelfCheck = wasInCheck;
+        }
     }
 }

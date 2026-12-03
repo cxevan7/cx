@@ -95,8 +95,17 @@ public sealed unsafe partial class AlloyRenderer : IExtenderService
     /// <summary>The silhouette amount's field in the mask, <c>CX_SLOT_SILHOUETTE</c>: eight bits from this one up, above
     /// the palette bits, 255 a whole silhouette. Binds nothing; <see cref="Unseen.SlotMask"/> writes it.</summary>
     internal const int SilhouetteShift = 13, SilhouetteLevels = 255;
-    /// <summary>Mask bit <c>CX_SLOT_AIMAP</c>: the normal map (and any height map) was made by the AI from the diffuse.</summary>
-    internal const int AiMapBit = 1 << 21;
+    /// <summary>The record takes no weather snow cover (<c>CX_SLOT_NOSNOW</c>, bit 21): set by a material's
+    /// <c>parameter int CxSnowCover 0</c> or per-object override. Binds nothing; bits 0..21 stay exact in float32.</summary>
+    internal const int NoSnowBit = 1 << 21;
+    /// <summary>The record takes no weather rain wetness or puddles (<c>CX_SLOT_NOWET</c>, bit 22): set by a material's
+    /// <c>parameter int CxRainWetness 0</c> or per-object override. Binds nothing; bits 0..22 stay exact in float32.</summary>
+    internal const int NoWetBit = 1 << 22;
+    /// <summary>Material slot-mask bits opting a surface out of Alloy weather effects.</summary>
+    internal const int WeatherOptOutBits = NoSnowBit | NoWetBit;
+    /// <summary>Mask bit <c>CX_SLOT_AIMAP</c> (bit 23): the normal map (and any height map) was made by the AI from the
+    /// diffuse. Binds nothing; bits 0..23 stay exact in float32.</summary>
+    internal const int AiMapBit = 1 << 23;
     /// <summary>Mask bit of palette slot <paramref name="k"/> (<c>texture7</c> is 0).</summary>
     internal static int PalSlotBit(int k) => PalBit0 << k;
     /// <summary>Texture unit slot 1 binds on; the rest follow it. Units 0/1/2 are diffuse, sun cascades and
@@ -155,7 +164,7 @@ public sealed unsafe partial class AlloyRenderer : IExtenderService
                    Probe, Capture, MirrorZ,          // MirrorZ: CX-51 the planar mirror's plane
                    Weather, WeatherLook, CoverVp, CoverLayer, SnowLook, SnowLight, SnowPom, CoverEsm,
                    WxMapXf, WxMapP,                    // R2: the area wetness map's fit and look
-                   WxEdge, WxRun, WxCache,             // R5: the shelter kernel, the run-off / shoreline terms, the shelter cache flag
+                   WxEdge, WxRun, WxCache, WxTrackBounds, // R5: the shelter kernel, the run-off / shoreline terms, the shelter cache flag, live track AABB
                    LmPages, LmMovers,                  // #674
                    LightOcc,                           // light.hidden
                    SkyVp, SkyTerm,                     // CX-290: the overhead sky view's fit and look terms

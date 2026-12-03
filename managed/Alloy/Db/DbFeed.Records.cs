@@ -36,6 +36,7 @@ public static unsafe partial class DbFeed
         LastSeated = 0; LastReleased = 0; LastRewritten = 0;
         FoldObjects();
         FoldParts();
+        AlloyRenderer.DbRetrySpilledContent();
         return LastSeated + LastReleased + LastRewritten;
     }
 
@@ -265,7 +266,9 @@ public static unsafe partial class DbFeed
         // a part draws plan geometry when the merge swallowed it or handed it the merged mesh in place of its own
         bool plan = SceneDb.PartMerged[p] || (SceneDb.PartMeshDef[p] is MeshDef pm && (uint)node < (uint)m.Nodes.Length
                                               && !ReferenceEquals(pm, m.Nodes[node].Mesh));
-        r = DrawRecipe.Intern(m, node, plan);
+        r = SceneDb.PartMtrOverride[p]
+            ? DrawRecipe.InternOverride(m, node, SceneDb.PartMtr[p], plan)
+            : DrawRecipe.Intern(m, node, plan);
         DrawRecipe.Assign(p, r);
         return r;
     }
@@ -371,6 +374,7 @@ public static unsafe partial class DbFeed
         DbInputs.PartDestroyed(p);
         SceneDb.PartSlot[p] = -1;
         DrawRecipe.Assign(p, -1);
+        SceneDb.PartMtrOverride[p] = false;
         SceneDb.PartFade[p] = 1f;
         SceneDb.PartDissolve[p] = 1f;
         DbAnim.DanglyPartRecycled(p);
@@ -403,6 +407,7 @@ public static unsafe partial class DbFeed
         SceneDb.ObjPartFirst[o] = 0;
         SceneDb.ObjPartCount[o] = 0;
         SceneDb.ObjFlags[o] = ObjFlag.None;
+        SceneDb.ObjMistPrev[o] = new Vector3(SceneDb.NoPrevPos);
         // ...and the scene: a record whose join is skipped otherwise points at the last tenant's scene.
         SceneDb.ObjScene[o] = default;
         SceneDb.ObjCrossScene[o] = default;

@@ -2031,8 +2031,12 @@ public readonly unsafe partial struct CNWCArea(IntPtr ptr)
     public int TestDirectLine(CNWCCreature creature, VectorArg from, VectorArg to, float space, float height, int checkCreatures) => EngineFn.TestDirectLine(Ptr, creature.Ptr, from, to, space, height, checkCreatures);
     /// <inheritdoc cref="EngineLayout.AreaTileHeight"/>
     public ref int TileHeight => ref *(int*)(Ptr + EngineLayout.AreaTileHeight);
+    /// <inheritdoc cref="EngineLayout.AreaTileSet"/>
+    public ref CNWTileSet TileSet => ref *(CNWTileSet*)(Ptr + EngineLayout.AreaTileSet);
     /// <inheritdoc cref="EngineLayout.AreaTileWidth"/>
     public ref int TileWidth => ref *(int*)(Ptr + EngineLayout.AreaTileWidth);
+    /// <inheritdoc cref="EngineLayout.AreaTiles"/>
+    public ref CNWTile Tiles => ref *(CNWTile*)(Ptr + EngineLayout.AreaTiles);
     /// <inheritdoc cref="EngineLayout.AreaUsesDayNightCycle"/>
     public ref int UsesDayNightCycle => ref *(int*)(Ptr + EngineLayout.AreaUsesDayNightCycle);
 }
@@ -2087,6 +2091,8 @@ public readonly unsafe partial struct CNWCCreature(IntPtr ptr)
     public ref int Driving => ref *(int*)(Ptr + EngineLayout.CreatureDriving);
     /// <inheritdoc cref="EngineLayout.CreatureEquippedItems"/>
     public Span<uint> EquippedItems { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => new((void*)(Ptr + EngineLayout.CreatureEquippedItems), 18); }
+    /// <inheritdoc cref="EngineLayout.CreatureExpertise"/>
+    public ref int Expertise => ref *(int*)(Ptr + EngineLayout.CreatureExpertise);
     /// <inheritdoc cref="EngineLayout.CreatureFacingTarget"/>
     public ref System.Numerics.Vector3 FacingTarget => ref *(System.Numerics.Vector3*)(Ptr + EngineLayout.CreatureFacingTarget);
     /// <inheritdoc cref="EngineLayout.CreatureFacingTargetB"/>
@@ -2101,6 +2107,8 @@ public readonly unsafe partial struct CNWCCreature(IntPtr ptr)
     public ref uint Gold => ref *(uint*)(Ptr + EngineLayout.CreatureGold);
     /// <inheritdoc cref="EngineLayout.CreatureHoveredOid"/>
     public ref uint HoveredOid => ref *(uint*)(Ptr + EngineLayout.CreatureHoveredOid);
+    /// <inheritdoc cref="EngineLayout.CreatureImprovedExpertise"/>
+    public ref int ImprovedExpertise => ref *(int*)(Ptr + EngineLayout.CreatureImprovedExpertise);
     /// <inheritdoc cref="EngineLayout.CreatureIsAssociate"/>
     public ref int IsAssociate => ref *(int*)(Ptr + EngineLayout.CreatureIsAssociate);
     /// <inheritdoc cref="EngineLayout.CreatureLeftHandItem"/>
@@ -2162,6 +2170,8 @@ public readonly unsafe partial struct CNWCCreatureStats(IntPtr ptr)
     public readonly IntPtr Ptr = ptr;
     /// <summary>No object.</summary>
     public bool IsNull => Ptr == IntPtr.Zero;
+    /// <inheritdoc cref="EngineLayout.StatsArmorClass"/>
+    public ref short ArmorClass => ref *(short*)(Ptr + EngineLayout.StatsArmorClass);
     /// <inheritdoc cref="EngineLayout.StatsDamage"/>
     public ref byte Damage => ref *(byte*)(Ptr + EngineLayout.StatsDamage);
     /// <inheritdoc cref="EngineLayout.StatsFirstName"/>
@@ -2176,6 +2186,8 @@ public readonly unsafe partial struct CNWCCreatureStats(IntPtr ptr)
     public ref IntPtr OverrideName => ref *(IntPtr*)(Ptr + EngineLayout.StatsOverrideName);
     /// <inheritdoc cref="EngineLayout.StatsOverrideNameLen"/>
     public ref uint OverrideNameLen => ref *(uint*)(Ptr + EngineLayout.StatsOverrideNameLen);
+    /// <inheritdoc cref="EngineLayout.StatsStrength"/>
+    public ref byte Strength => ref *(byte*)(Ptr + EngineLayout.StatsStrength);
 }
 
 /// <summary>Typed view of an engine <c>CNWCDoor*</c>.</summary>
@@ -2472,6 +2484,8 @@ public readonly unsafe partial struct CNWItemProperty(IntPtr ptr)
     public bool IsNull => Ptr == IntPtr.Zero;
     /// <inheritdoc cref="EngineLayout.ItemPropertyType"/>
     public ref ushort PropertyName => ref *(ushort*)(Ptr + EngineLayout.ItemPropertyType);
+    /// <inheritdoc cref="EngineLayout.ItemPropertySubType"/>
+    public ref ushort SubType => ref *(ushort*)(Ptr + EngineLayout.ItemPropertySubType);
     /// <inheritdoc cref="EngineLayout.ItemPropertyStride"/>
     public CNWItemProperty this[int i] => new(Ptr + i * EngineLayout.ItemPropertyStride);
 }
@@ -2502,8 +2516,53 @@ public readonly unsafe partial struct CNWRules(IntPtr ptr)
     public ref IntPtr BaseItems => ref *(IntPtr*)(Ptr + EngineLayout.RulesBaseItems);
     /// <inheritdoc cref="SymbolMap.RulesetIntEntry"/>
     public int RulesetIntEntry(ulong key, int fallback) => EngineFn.RulesetIntEntry(Ptr, key, fallback);
+    /// <inheritdoc cref="EngineLayout.RulesSpellArray"/>
+    public ref CNWSpellArray SpellArray => ref *(CNWSpellArray*)(Ptr + EngineLayout.RulesSpellArray);
     /// <inheritdoc cref="EngineLayout.RulesTwoDimArrays"/>
     public ref IntPtr TwoDimArrays => ref *(IntPtr*)(Ptr + EngineLayout.RulesTwoDimArrays);
+}
+
+/// <summary>Typed view of an engine <c>CNWSpell*</c>.</summary>
+public readonly unsafe partial struct CNWSpell(IntPtr ptr)
+{
+    /// <summary>The engine object.</summary>
+    public readonly IntPtr Ptr = ptr;
+    /// <summary>No object.</summary>
+    public bool IsNull => Ptr == IntPtr.Zero;
+    /// <inheritdoc cref="EngineLayout.SpellIconResRef"/>
+    public Span<byte> IconResRef { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => new((void*)(Ptr + EngineLayout.SpellIconResRef), 16); }
+    /// <inheritdoc cref="EngineLayout.SpellSubRadialSpellCount"/>
+    public ref byte SubRadialSpellCount => ref *(byte*)(Ptr + EngineLayout.SpellSubRadialSpellCount);
+    /// <inheritdoc cref="EngineLayout.SpellSubRadialSpells"/>
+    public ref IntPtr SubRadialSpells => ref *(IntPtr*)(Ptr + EngineLayout.SpellSubRadialSpells);
+    /// <inheritdoc cref="EngineLayout.SpellStride"/>
+    public CNWSpell this[int i] => new(Ptr + i * EngineLayout.SpellStride);
+}
+
+/// <summary>Typed view of an engine <c>CNWSpellArray*</c>.</summary>
+public readonly unsafe partial struct CNWSpellArray(IntPtr ptr)
+{
+    /// <summary>The engine object.</summary>
+    public readonly IntPtr Ptr = ptr;
+    /// <summary>No object.</summary>
+    public bool IsNull => Ptr == IntPtr.Zero;
+    /// <inheritdoc cref="EngineLayout.SpellArrayCount"/>
+    public ref int Count => ref *(int*)(Ptr + EngineLayout.SpellArrayCount);
+    /// <inheritdoc cref="EngineLayout.SpellArraySpells"/>
+    public ref CNWSpell Spells => ref *(CNWSpell*)(Ptr + EngineLayout.SpellArraySpells);
+}
+
+/// <summary>Typed view of an engine <c>CNWTile*</c>.</summary>
+public readonly unsafe partial struct CNWTile(IntPtr ptr)
+{
+    /// <summary>The engine object.</summary>
+    public readonly IntPtr Ptr = ptr;
+    /// <summary>No object.</summary>
+    public bool IsNull => Ptr == IntPtr.Zero;
+    /// <inheritdoc cref="EngineLayout.TileId"/>
+    public ref int Id => ref *(int*)(Ptr + EngineLayout.TileId);
+    /// <inheritdoc cref="EngineLayout.TileStride"/>
+    public CNWTile this[int i] => new(Ptr + i * EngineLayout.TileStride);
 }
 
 /// <summary>Typed view of an engine <c>CNWTileData*</c>.</summary>
@@ -2513,6 +2572,10 @@ public readonly unsafe partial struct CNWTileData(IntPtr ptr)
     public readonly IntPtr Ptr = ptr;
     /// <summary>No object.</summary>
     public bool IsNull => Ptr == IntPtr.Zero;
+    /// <inheritdoc cref="EngineLayout.TileDataCorners"/>
+    public Span<ExoStringRec> Corners { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => new((void*)(Ptr + EngineLayout.TileDataCorners), 4); }
+    /// <inheritdoc cref="EngineLayout.TileDataEdges"/>
+    public Span<ExoStringRec> Edges { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => new((void*)(Ptr + EngineLayout.TileDataEdges), 4); }
     /// <inheritdoc cref="SymbolMap.TileDataGetModelResRef"/>
     public void TileDataGetModelResRef(void* ret) => EngineFn.TileDataGetModelResRef(ret, Ptr);
 }
@@ -2817,6 +2880,8 @@ public readonly unsafe partial struct CTwoDimArrays(IntPtr ptr)
     public ref IntPtr DamageLevels => ref *(IntPtr*)(Ptr + EngineLayout.TwoDimDamageLevels);
     /// <inheritdoc cref="EngineLayout.TwoDimFootstepSounds"/>
     public ref IntPtr FootstepSounds => ref *(IntPtr*)(Ptr + EngineLayout.TwoDimFootstepSounds);
+    /// <inheritdoc cref="EngineLayout.TwoDimItemPropCastSpell"/>
+    public ref IntPtr ItemPropCastSpell => ref *(IntPtr*)(Ptr + EngineLayout.TwoDimItemPropCastSpell);
     /// <inheritdoc cref="EngineLayout.TwoDimItemVisualEffects"/>
     public ref IntPtr ItemVisualEffects => ref *(IntPtr*)(Ptr + EngineLayout.TwoDimItemVisualEffects);
     /// <inheritdoc cref="EngineLayout.TwoDimKeymap"/>
@@ -3625,10 +3690,16 @@ public readonly unsafe partial struct Nui__JSON__JsonWindow(IntPtr ptr)
     public bool IsNull => Ptr == IntPtr.Zero;
     /// <inheritdoc cref="EngineLayout.NuiWinIngest"/>
     public ref byte BindIngest => ref *(byte*)(Ptr + EngineLayout.NuiWinIngest);
+    /// <inheritdoc cref="EngineLayout.NuiWinClosed"/>
+    public ref byte Closed => ref *(byte*)(Ptr + EngineLayout.NuiWinClosed);
     /// <inheritdoc cref="EngineLayout.NuiIdsHead"/>
     public ref IntPtr IdsHead => ref *(IntPtr*)(Ptr + EngineLayout.NuiIdsHead);
+    /// <inheritdoc cref="EngineLayout.NuiWinInitialized"/>
+    public ref byte Initialized => ref *(byte*)(Ptr + EngineLayout.NuiWinInitialized);
     /// <inheritdoc cref="SymbolMap.NuiJsonWindowBind"/>
     public void NuiJsonWindowBind(void* ret, IntPtr leaf) => EngineFn.NuiJsonWindowBind(ret, Ptr, leaf);
+    /// <inheritdoc cref="EngineLayout.NuiWinPendingOpen"/>
+    public ref byte PendingOpen => ref *(byte*)(Ptr + EngineLayout.NuiWinPendingOpen);
     /// <inheritdoc cref="EngineLayout.NuiWinId"/>
     public ref int WindowId => ref *(int*)(Ptr + EngineLayout.NuiWinId);
     /// <inheritdoc cref="EngineLayout.NuiWinJson"/>

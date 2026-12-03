@@ -178,7 +178,7 @@ public sealed unsafe partial class AlloyRenderer
         // the sky after the G-buffer writers rather than between them as GL's graph has it: the dome draws only
         // where nothing wrote depth, so a cutout drawn before it covers exactly the pixels it would have covered
         cl.BeginLabel("sky"u8);
-        if (!VkRecordSky(vk, cl, s, vp, viewport, log)) return false;
+        if (!VkRecordSky(vk, cl, s, vp, viewport, near, far, log)) return false;
         cl.EndLabel();
         // the fog volume on the async queue, beside the prepass through the sky recorded above: those fog through last
         // frame's sum, so every stage that fogs itself after them reads this one
@@ -300,6 +300,11 @@ public sealed unsafe partial class AlloyRenderer
             cl.EndLabel();
         }
 
+        // the air after the last pass that draws the world or writes its depth, so its march sees what every one wrote
+        cl.BeginLabel("air"u8);
+        if (!VkAirPass(vk, cl, s, in vp, in view, in proj, viewport, near, far, log)) return false;
+        cl.EndLabel();
+        VkAirOrder(log);
         cl.BeginLabel("beams"u8);
         if (!VkBeamPass(vk, cl, s, view, proj, viewport, log)) return false;
         cl.EndLabel();
@@ -370,6 +375,7 @@ public sealed unsafe partial class AlloyRenderer
         int len = (s.ArenaUsed - arena0 + 3) & ~3;
         if (len > 0) cl.UpdateBuffer(s.Arena, arena0, s.ArenaBytes.AsSpan(arena0, Math.Min(len, ArenaCap - arena0)));
         if (writesDepth && rp.HasDepth && rp.Depth.Image == s.Depth) s.Snapshot.Wrote();
+        if (rp.HasDepth && rp.Depth.Image == s.Depth) s.WorldPasses++;
         cl.BeginRenderPass(in rp);
         cl.Append(side);
         cl.EndRenderPass();

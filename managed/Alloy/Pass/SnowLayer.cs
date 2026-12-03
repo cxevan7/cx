@@ -345,7 +345,7 @@ internal static unsafe class SnowLayer
     {
         public int Vp = -1, Grid = -1, Hole = -1, Ring = -1, GroundXf = -1, DepthP = -1, Rim = -1, Viz = -1, Shade = -1, Lit = -1;
         public int Weather = -1, WeatherLook = -1, CoverVp = -1, CoverLayer = -1, SnowLook = -1, SnowLight = -1, SnowPom = -1;
-        public int WxEdge = -1, WxRun = -1, WxCache = -1, CoverEsm = -1, WxMapXf = -1, WxMapP = -1, SkyVp = -1, SkyTerm = -1, CubeCount = -1;
+        public int WxEdge = -1, WxRun = -1, WxCache = -1, WxTrackBounds = -1, CoverEsm = -1, WxMapXf = -1, WxMapP = -1, SkyVp = -1, SkyTerm = -1, CubeCount = -1;
         public AlloyRenderer.FeatLoc Feat;
     }
 
@@ -358,7 +358,7 @@ internal static unsafe class SnowLayer
         l.Weather = LooseBlock.Loc("uWeather"); l.WeatherLook = LooseBlock.Loc("uWeatherLook");
         l.CoverVp = LooseBlock.Loc("uCoverVp"); l.CoverLayer = LooseBlock.Loc("uCoverLayer");
         l.SnowLook = LooseBlock.Loc("uSnowLook"); l.SnowLight = LooseBlock.Loc("uSnowLight"); l.SnowPom = LooseBlock.Loc("uSnowPom");
-        l.WxEdge = LooseBlock.Loc("uWxEdge"); l.WxRun = LooseBlock.Loc("uWxRun"); l.WxCache = LooseBlock.Loc("uWxCache");
+        l.WxEdge = LooseBlock.Loc("uWxEdge"); l.WxRun = LooseBlock.Loc("uWxRun"); l.WxCache = LooseBlock.Loc("uWxCache"); l.WxTrackBounds = LooseBlock.Loc("uTrackBounds");
         l.CoverEsm = LooseBlock.Loc("uCoverEsmP"); l.WxMapXf = LooseBlock.Loc("uWxMapXf"); l.WxMapP = LooseBlock.Loc("uWxMapP");
         l.SkyVp = LooseBlock.Loc("uSkyVp"); l.SkyTerm = LooseBlock.Loc("uSkyTerm"); l.CubeCount = LooseBlock.Loc("uLocalCubes");
         l.Feat = Programs.FeatLocs();
@@ -374,7 +374,7 @@ internal static unsafe class SnowLayer
         LooseBlock.Set(l.Lit, lightingOn ? 1 : 0);
         AlloyRenderer.UploadFeatureTerms(l.Feat, viewport);
         AlloyRenderer.BindPass(l.CubeCount, viewport, near, far);
-        Weather.UploadLit(l.Weather, l.WeatherLook, l.CoverVp, l.CoverLayer, l.SnowLook, l.SnowLight, l.SnowPom, l.WxEdge, l.WxRun, l.WxCache, false);
+        Weather.UploadLit(l.Weather, l.WeatherLook, l.CoverVp, l.CoverLayer, l.SnowLook, l.SnowLight, l.SnowPom, l.WxEdge, l.WxRun, l.WxCache, l.WxTrackBounds, false);
         Weather.BindEsm(l.CoverEsm, false);
         Weather.UploadMap(l.WxMapXf, l.WxMapP, false);
         SkyView.UploadLit(l.SkyVp, l.SkyTerm, capturing: false);

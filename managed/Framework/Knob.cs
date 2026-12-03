@@ -96,7 +96,8 @@ public abstract class Knob
     /// <summary>Back to the default, as a set.</summary>
     public abstract void Reset();
     /// <summary>Hold the live value at <paramref name="raw"/> for the session's server: the player's value is kept
-    /// underneath, <see cref="Changed"/> runs, the writer is not armed. False when the text is no value of this knob.</summary>
+    /// underneath, <see cref="Changed"/> runs, the writer is not armed. False when the text is no value of this knob,
+    /// a slider's out of its range included.</summary>
     public abstract bool Enforce(string raw);
     /// <summary>Drop the server's hold: the player's value is live again.</summary>
     public abstract void Release();
@@ -169,12 +170,32 @@ public abstract class Knob
 /// </summary>
 public sealed class Knob<T> : Knob
 {
-    /// <summary>The live value: what the panel edits and the cfg persists. Plain field by decision (spec
-    /// §1 Threading): a scalar write is atomic and no two knobs change together.</summary>
-    public T V;
+    private T _v = default!;
+    private T _boot = default!;
+    private readonly int _rustSlot = -1;
+
+    /// <summary>The live value: what the panel edits and the cfg persists. Scalar knobs also mirror lock-free
+    /// into Rust atomics via <see cref="RustHost.KnobStoreSetLive"/>.</summary>
+    public T V
+    {
+        get => _v;
+        set
+        {
+            _v = value;
+            if (_rustSlot >= 0) RustHost.KnobStoreSetLive(_rustSlot, EncodeScalar(value));
+        }
+    }
     /// <summary>Bound at construction from the loaded file (re-bound once by <see cref="Ladder"/> when the key is unset),
     /// never changes after; Restart readers read this.</summary>
-    public T Boot;
+    public T Boot
+    {
+        get => _boot;
+        set
+        {
+            _boot = value;
+            if (_rustSlot >= 0) RustHost.KnobStoreSetBoot(_rustSlot, EncodeScalar(value));
+        }
+    }
     /// <summary>The default: fixed, or the rung of a <see cref="Ladder"/>'s driver (a quality preset). An unset
     /// key follows it, so a preset change moves every knob the player has not touched.</summary>
     public T Default { get; private set; }
@@ -211,7 +232,32 @@ public sealed class Knob<T> : Knob
         T v = def;
         string? raw = Settings.Raw(Key);
         if (raw != null && TryParse(raw, out T p)) v = p;
-        V = Boot = _bound = v;
+        _v = _boot = _bound = v;
+        if (group.Registered && TryEncodeScalarKind(out byte scalarKind))
+            _rustSlot = RustHost.KnobStoreBind(Key, scalarKind, EncodeScalar(_v), EncodeScalar(_boot));
+    }
+
+    private static bool TryEncodeScalarKind(out byte kind)
+    {
+        if (typeof(T) == typeof(bool)) { kind = 0; return true; }
+        if (typeof(T) == typeof(int)) { kind = 1; return true; }
+        if (typeof(T) == typeof(float)) { kind = 2; return true; }
+        if (typeof(T) == typeof(uint)) { kind = 3; return true; }
+        kind = 0;
+        return false;
+    }
+
+    private static ulong EncodeScalar(T value)
+    {
+        if (typeof(T) == typeof(bool))
+            return System.Runtime.CompilerServices.Unsafe.As<T, bool>(ref value) ? 1UL : 0UL;
+        if (typeof(T) == typeof(int))
+            return (uint)System.Runtime.CompilerServices.Unsafe.As<T, int>(ref value);
+        if (typeof(T) == typeof(float))
+            return BitConverter.SingleToUInt32Bits(System.Runtime.CompilerServices.Unsafe.As<T, float>(ref value));
+        if (typeof(T) == typeof(uint))
+            return System.Runtime.CompilerServices.Unsafe.As<T, uint>(ref value);
+        return 0UL;
     }
 
     /// <summary>A set: clamp to the range, assign, run <see cref="Changed"/>, arm the writer. Under a server hold
@@ -227,6 +273,7 @@ public sealed class Knob<T> : Knob
     {
         if (!Persisted || !TryParse(raw, out T v)) return false;
         if (HoldsListedOnly && Array.IndexOf(Values, v) < 0) return false;
+        if (Kind == KnobKind.Slider && !RungFits(_parse(raw.Trim()).V)) return false;
         if (!Enforced) _user = V;
         Enforced = true;
         V = v;
@@ -244,7 +291,9 @@ public sealed class Knob<T> : Knob
         Cascade();
     }
 
-    public override string FormatStored() => _fmt(Enforced ? _user : V);
+    public override string FormatStored() => _fmt(Own);
+    /// <summary>The player's own value: the live one, or under a hold the one kept underneath.</summary>
+    public T Own => Enforced ? _user : V;
     public override bool StoredIsDefault => EqualityComparer<T>.Default.Equals(Enforced ? _user : V, Default);
 
     public override bool Parse(string s)

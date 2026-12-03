@@ -11,17 +11,21 @@ namespace CX.Alloy.Db;
 /// they are built from the SAME dirty fold the record feed runs, so they cannot drift from it.</para></summary>
 internal static partial class DbInputs
 {
-    /// <summary>Light parts held at once. A heavy persistent-world area measured a few hundred lights; the
-    /// ceiling is loud (<see cref="Spilled"/>) rather than silent.</summary>
-    internal const int MaxLights = 1 << 12;
-    /// <summary>Emitter parts held at once: the draw table's own cap, since an emitter past it could be fed
-    /// but never drawn. A city area measured 2,880; the engine has no ceiling, so this one is loud too.</summary>
-    internal const int MaxEmitters = Particles.MaxEmitters;
+    /// <summary>Light parts held at once: initial capacity and runaway sanity ceiling; doubles on demand.</summary>
+    private const int InitialLights = 256;
+    internal const int MaxLights = SceneDb.MaxParts;
+    /// <summary>Emitter parts held at once: initial capacity and runaway sanity ceiling; doubles on demand.</summary>
+    private const int InitialEmitters = 256;
+    internal const int MaxEmitters = SceneDb.MaxParts;
 
     // ---- lights ----
-    private static readonly int[] _lightPart = new int[MaxLights];
-    private static readonly LightDef?[] _lightDef = new LightDef?[MaxLights];
-    private static int _lightN;
+    private sealed class LightTableState
+    {
+        public int[] Part = new int[InitialLights];
+        public LightDef?[] Def = new LightDef?[InitialLights];
+        public int Count;
+    }
+    private static readonly LightTableState _lights = new();
     /// <summary>What a light node that states no light fields of its own falls back to: the defaults
     /// <c>MdlNodeLight</c>'s constructor leaves when the file sets none. Shared, never written.</summary>
     private static readonly LightDef DefaultLight = new();
@@ -33,14 +37,18 @@ internal static partial class DbInputs
     /// has a line of its own.</summary>
     private static int _emitNoDef;
     // ---- emitters ----
-    private static readonly int[] _emitPart = new int[MaxEmitters];
-    private static readonly EmitterDef?[] _emitDef = new EmitterDef?[MaxEmitters];
-    private static int _emitN;
+    private sealed class EmitterTableState
+    {
+        public int[] Part = new int[InitialEmitters];
+        public EmitterDef?[] Def = new EmitterDef?[InitialEmitters];
+        public int Count;
+    }
+    private static readonly EmitterTableState _emitters = new();
 
     /// <summary>Entries a table could not hold. Counted and reported; never a quiet hole.</summary>
     internal static int Spilled { get; private set; }
 
-    internal static int LightCount => _lightN;
+    internal static int LightCount => System.Threading.Volatile.Read(ref _lights.Count);
 
     /// <summary>Bumped by every write that can change what <see cref="DbLights.Walk"/> produces -- a light
     /// registered or dropped, a tile light bound to a part, a light column animated, a light's part moving --
@@ -49,7 +57,17 @@ internal static partial class DbInputs
     internal static uint LightRev => _lightRev;
     private static uint _lightRev = 1;
 
-    internal static int EmitterCount => _emitN;
+    internal static int EmitterCount => _emitters.Count;
+
+    /// <summary>Part index of light entry <paramref name="k"/>, or -1 if out of range.</summary>
+    internal static int LightPart(int k)
+    {
+        LightTableState t = _lights;
+        int count = System.Threading.Volatile.Read(ref t.Count);
+        if ((uint)k >= (uint)count) return -1;
+        int[] parts = System.Threading.Volatile.Read(ref t.Part);
+        return (uint)k < (uint)parts.Length ? parts[k] : -1;
+    }
 
     /// <summary>Light <paramref name="k"/>: which part carries it, its model-declared parameters, and its
     /// world placement. Colour, radius and multiplier come from the part's animated columns once an animation
@@ -58,8 +76,13 @@ internal static partial class DbInputs
     internal static bool Light(int k, out DbLight light)
     {
         light = default;
-        if ((uint)k >= (uint)_lightN) return false;
-        int p = _lightPart[k];
+        LightTableState t = _lights;
+        int count = System.Threading.Volatile.Read(ref t.Count);
+        if ((uint)k >= (uint)count) return false;
+        int[] parts = System.Threading.Volatile.Read(ref t.Part);
+        LightDef?[] defs = System.Threading.Volatile.Read(ref t.Def);
+        if ((uint)k >= (uint)parts.Length || (uint)k >= (uint)defs.Length) return false;
+        int p = parts[k];
         if (!SceneDb.Parts.LiveAt(p)) return false;
         NodeDef? nd = NodeOf(p);
         if (nd == null) return false;
@@ -76,7 +99,7 @@ internal static partial class DbInputs
             Colour = DbAnim.LitColour3(p, tile ? SceneDb.LitColour[l] : Rest3(nd, CtlColor, Vector3.One)),
             Radius = DbAnim.LitRadius1(p, tile ? SceneDb.LitRange[l] : Rest1(nd, CtlRadius, 1f)),
             Multiplier = DbAnim.LitMul1(p, tile ? SceneDb.LitMultiplier[l] : Rest1(nd, CtlMultiplier, 1f)),
-            Def = _lightDef[k],
+            Def = defs[k],
             // NOT PartEnabled: a light part is no geometry, so the engine's own enable gate
             // (TreeSetGeometryFlags @0x43e620) turns it OFF -- and the engine's light walk never reads that
             // byte. Gating on it here would put out every object light in the area.
@@ -134,14 +157,34 @@ internal static partial class DbInputs
         return lp < 0 || !SceneDb.Parts.LiveAt(lp) || !DbAnim.LitMoving(lp) && DbAnim.Settled(SceneDb.PartObj[lp]);
     }
 
+    /// <summary>Hops walked up <see cref="SceneDb.ObjAttachTo"/> to test creature ownership, matching the engine's chain bound.</summary>
+    private const int MaxAttachHops = 8;
+
     /// <summary>The bake's static verdict for an object light: any
-    /// light present at the close that is not carried by a creature and that no multi-key track drives, once
-    /// its object's runs have settled -- a placeable's lamp included, Static flag or not.</summary>
+    /// light present at the close that is not carried by a creature (directly or via attachment) and that no
+    /// multi-key track drives, once its object's runs have settled -- a placeable's lamp included, Static flag or not.</summary>
     private static bool ObjLitStatic(int p)
     {
         DbId o = SceneDb.PartObj[p];
-        if (!SceneDb.Objects.Valid(o) || (SceneDb.ObjFlags[o.Index] & ObjFlag.Creature) != 0) return false;
+        if (!SceneDb.Objects.Valid(o) || CarriedByCreature(o)) return false;
         return !DbAnim.LitMoving(p) && DbAnim.Settled(o);
+    }
+
+    /// <summary>True when <paramref name="o"/> or any attachment ancestor up to <see cref="MaxAttachHops"/> hops is a creature.</summary>
+    private static bool CarriedByCreature(DbId o)
+    {
+        DbId cur = o;
+        for (int hop = 0; hop <= MaxAttachHops && SceneDb.Objects.Valid(cur); hop++)
+        {
+            int i = cur.Index;
+            if ((SceneDb.ObjFlags[i] & ObjFlag.Creature) != 0
+                || (SceneDb.ObjSeamFlags[i] & (uint)SeamFlag.Character) != 0)
+                return true;
+            DbId next = SceneDb.ObjAttachTo[i];
+            if (next.IsNull || next.Value == cur.Value) break;
+            cur = next;
+        }
+        return false;
     }
 
     /// <summary>Is this light's record ambient-only? The <see cref="SceneDb.Lights"/> table states it; a
@@ -159,8 +202,9 @@ internal static partial class DbInputs
     internal static bool Emitter(int k, out DbEmitter emitter)
     {
         emitter = default;
-        if ((uint)k >= (uint)_emitN) return false;
-        int p = _emitPart[k];
+        EmitterTableState em = _emitters;
+        if ((uint)k >= (uint)em.Count) return false;
+        int p = em.Part[k];
         if (!SceneDb.Parts.LiveAt(p)) return false;
         Matrix4x4 w = SceneDb.PartWorld[p];
         emitter = new DbEmitter
@@ -168,7 +212,7 @@ internal static partial class DbInputs
             Part = p,
             Obj = SceneDb.PartObj[p],
             World = w,
-            Def = _emitDef[k],
+            Def = em.Def[k],
             // NOT PartEnabled, for the same reason as a light: an emitter part is no geometry, so the gate
             // turns it off and the engine's emitter walk does not care.
             Enabled = SceneDb.ObjVisible[SceneDb.PartObj[p].Index],
@@ -224,17 +268,42 @@ internal static partial class DbInputs
         // Part::AsPartLight answers for). Requiring NodeDef.Light left every one of those dark.
         if (nd.Kind == NodeKind.Light)
         {
-            for (int k = 0; k < _lightN; k++) if (_lightPart[k] == p) return;
-            if (_lightN >= MaxLights) { Spilled++; return; }
+            LightTableState t = _lights;
+            for (int k = 0; k < t.Count; k++) if (t.Part[k] == p) return;
+            if (t.Count >= t.Part.Length)
+            {
+                if (t.Part.Length >= MaxLights) { Spilled++; return; }
+                int next = Math.Min(MaxLights, t.Part.Length * 2);
+                var nextParts = new int[next];
+                var nextDefs = new LightDef?[next];
+                Array.Copy(t.Part, nextParts, t.Count);
+                Array.Copy(t.Def, nextDefs, t.Count);
+                System.Threading.Volatile.Write(ref t.Part, nextParts);
+                System.Threading.Volatile.Write(ref t.Def, nextDefs);
+            }
             if (nd.Light == null) _lightNoDef++;
-            _lightPart[_lightN] = p; _lightDef[_lightN] = nd.Light ?? DefaultLight; _lightN++;
+            int idx = t.Count;
+            t.Part[idx] = p;
+            t.Def[idx] = nd.Light ?? DefaultLight;
+            System.Threading.Volatile.Write(ref t.Count, idx + 1);
         }
         else if (nd.Kind == NodeKind.Emitter)
         {
             if (nd.Emitter == null) { _emitNoDef++; return; }
-            for (int k = 0; k < _emitN; k++) if (_emitPart[k] == p) return;
-            if (_emitN >= MaxEmitters) { Spilled++; return; }
-            _emitPart[_emitN] = p; _emitDef[_emitN] = nd.Emitter; _emitN++;
+            EmitterTableState em = _emitters;
+            for (int k = 0; k < em.Count; k++) if (em.Part[k] == p) return;
+            if (em.Count >= em.Part.Length)
+            {
+                if (em.Part.Length >= MaxEmitters) { Spilled++; return; }
+                int next = Math.Min(MaxEmitters, em.Part.Length * 2);
+                var nextParts = new int[next];
+                var nextDefs = new EmitterDef?[next];
+                Array.Copy(em.Part, nextParts, em.Count);
+                Array.Copy(em.Def, nextDefs, em.Count);
+                em.Part = nextParts;
+                em.Def = nextDefs;
+            }
+            em.Part[em.Count] = p; em.Def[em.Count] = nd.Emitter; em.Count++;
         }
     }
 
@@ -243,16 +312,22 @@ internal static partial class DbInputs
     internal static void PartDestroyed(int p)
     {
         _lightRev++;
-        for (int k = 0; k < _lightN; k++)
-            if (_lightPart[k] == p)
+        LightTableState t = _lights;
+        for (int k = 0; k < t.Count; k++)
+            if (t.Part[k] == p)
             {
-                _lightPart[k] = _lightPart[--_lightN]; _lightDef[k] = _lightDef[_lightN];
-                _lightDef[_lightN] = null; break;
+                int last = t.Count - 1;
+                t.Part[k] = t.Part[last]; t.Def[k] = t.Def[last];
+                t.Def[last] = null;
+                System.Threading.Volatile.Write(ref t.Count, last);
+                break;
             }
-        for (int k = 0; k < _emitN; k++)
-            if (_emitPart[k] == p)
+        EmitterTableState em = _emitters;
+        for (int k = 0; k < em.Count; k++)
+            if (em.Part[k] == p)
             {
-                _emitPart[k] = _emitPart[--_emitN]; _emitDef[k] = _emitDef[_emitN]; _emitDef[_emitN] = null;
+                int last = --em.Count;
+                em.Part[k] = em.Part[last]; em.Def[k] = em.Def[last]; em.Def[last] = null;
                 // CX-120: the emitter's two pieces of per-part state -- its animated channel block and the
                 // simulation's own slot (its particles AND its texture reference) -- are keyed by this index,
                 // and the database will re-tenant it. Released on the edge, not by a stale sweep.
@@ -293,28 +368,50 @@ internal static partial class DbInputs
     /// <summary>Tile lights registered by the tiles stream this session.</summary>
     internal static int TileLights { get; private set; }
 
+    private sealed class ChunkSeamState
+    {
+        public Func<DbId, string, Matrix4x4, DbId>? Spawn;
+        public Action<DbId, DbId, float>? Init;
+        public Action<DbId, Vector3, Quaternion, bool>? Place;
+        public Action<DbId, DbId>? Scene;
+        public Action<DbId>? Destroy;
+        public int SpawnsRefused;
+    }
+    private static readonly ChunkSeamState _chunks = new();
+
     /// <summary>CHUNK emitters spawn OBJECTS, not particles (a shattering crate is gobs). SEAM: seam-obj owns
     /// object creation, so the emitter simulation asks for a spawn through this delegate rather than minting a
     /// record itself. Unset means a chunk emitter spawns nothing, which is counted below.</summary>
-    internal static Func<DbId, string, Matrix4x4, DbId>? ChunkSpawn;
-    /// <summary>A live chunk's per-frame placement: its particle's position and spin (<c>PartEmitter::RenderNothing</c>
-    /// @0x5ad200 sets the gob's position and orientation every frame).</summary>
-    internal static Action<DbId, Vector3, Quaternion>? ChunkPlace;
+    internal static Func<DbId, string, Matrix4x4, DbId>? ChunkSpawn { get => _chunks.Spawn; set => _chunks.Spawn = value; }
+    /// <summary>Initialize a chunk object on Fountain/Explosion birth (<c>ChunkyParticle::initialize</c>,
+    /// Linux @0x5abed0, Windows RVA 0x663d0): attach to scene, apply channel-0 scale, and play <c>"impact"</c>.</summary>
+    internal static Action<DbId, DbId, float>? ChunkInit { get => _chunks.Init; set => _chunks.Init = value; }
+    /// <summary>A live chunk's per-frame placement: always sets position, and sets orientation only when
+    /// <c>setRot</c> is true (<c>PartEmitter::RenderNothing</c>, Linux @0x5ad200, Windows RVA 0x64190).</summary>
+    internal static Action<DbId, Vector3, Quaternion, bool>? ChunkPlace { get => _chunks.Place; set => _chunks.Place = value; }
     /// <summary>Put a chunk in <paramref name="scene"/>, or take it out with a null scene -- the engine's
-    /// <c>AttachToScene</c> on a birth (<c>ChunkyParticle::initialize</c> @0x5abed0) and <c>AttachToScene(0)</c> on
-    /// a death (<c>chkParticleLife</c> @0x5b1b50), which pools the gob rather than freeing it.</summary>
-    internal static Action<DbId, DbId>? ChunkScene;
+    /// <c>AttachToScene</c> on a birth and <c>AttachToScene(0)</c> on a death (<c>chkParticleLife</c>,
+    /// Linux @0x5b1b50, Windows RVA 0x65f10), which pools the gob rather than freeing it.</summary>
+    internal static Action<DbId, DbId>? ChunkScene { get => _chunks.Scene; set => _chunks.Scene = value; }
     /// <summary>Free a pooled chunk whose particle record is going away (the engine's <c>~ChunkyParticle</c>).</summary>
-    internal static Action<DbId>? ChunkDestroy;
+    internal static Action<DbId>? ChunkDestroy { get => _chunks.Destroy; set => _chunks.Destroy = value; }
     /// <summary>Chunk spawns asked for with no spawner registered.</summary>
-    internal static int ChunkSpawnsRefused { get; private set; }
+    internal static int ChunkSpawnsRefused { get => _chunks.SpawnsRefused; private set => _chunks.SpawnsRefused = value; }
 
     /// <summary>Spawn one chunk object of <paramref name="model"/> at <paramref name="world"/> in
     /// <paramref name="scene"/>; null when nothing can spawn it.</summary>
     internal static DbId SpawnChunk(DbId scene, string model, in Matrix4x4 world)
     {
-        if (ChunkSpawn == null) { ChunkSpawnsRefused++; return default; }
-        return ChunkSpawn(scene, model, world);
+        if (_chunks.Spawn == null) { _chunks.SpawnsRefused++; return default; }
+        return _chunks.Spawn(scene, model, world);
+    }
+
+    /// <summary>Initialize a newly born or recycled chunk object in <paramref name="scene"/> with
+    /// <paramref name="scale"/>; falls back to scene attach when no initializer is registered.</summary>
+    internal static void InitChunk(DbId id, DbId scene, float scale)
+    {
+        if (_chunks.Init != null) { _chunks.Init(id, scene, scale); return; }
+        _chunks.Scene?.Invoke(id, scene);
     }
 
     /// <summary>Is this part a BEAM (the mesh's <c>beaming</c> keyword)? The engine answered it by looking in
@@ -358,15 +455,26 @@ internal static partial class DbInputs
     /// <summary>Forget everything (a session edge or a self-check).</summary>
     internal static void Reset()
     {
-        for (int k = 0; k < _lightN; k++) _lightDef[k] = null;
-        // release per-part emitter state BEFORE clearing the table that names the parts, or both strand
-        for (int k = 0; k < _emitN; k++) { EmitterSim.ForgetDbPart(_emitPart[k]); _emitDef[k] = null; }
+        LightTableState t = _lights;
+        for (int k = 0; k < t.Count; k++) t.Def[k] = null;
+        EmitterTableState em = _emitters;
+        int emitN = em.Count;
+        em.Count = 0;
+        // Release per-part emitter state after latching Count to 0 so re-entrant PartDestroyed calls from
+        // chunk cleanup do not re-walk or mutate a shrinking array mid-loop.
+        for (int k = 0; k < emitN; k++)
+        {
+            int part = em.Part[k];
+            em.Def[k] = null;
+            EmitterSim.ForgetDbPart(part);
+        }
         DbEmitterChannels.ForgetAll();
-        _lightN = 0; _emitN = 0; Spilled = 0; TileLights = 0; ChunkSpawnsRefused = 0;
+        System.Threading.Volatile.Write(ref t.Count, 0);
+        Spilled = 0; TileLights = 0; ChunkSpawnsRefused = 0;
     }
 
     internal static string Stats()
-        => $"dbinputs: lights {_lightN} (tile {TileLights}, nodef {_lightNoDef}) emitters {_emitN} (nodef {_emitNoDef})"
+        => $"dbinputs: lights {LightCount} (tile {TileLights}, nodef {_lightNoDef}) emitters {_emitters.Count} (nodef {_emitNoDef})"
          + (Spilled > 0 ? $" SPILLED {Spilled}" : "")
          + (ChunkSpawnsRefused > 0 ? $" CHUNK SPAWNS REFUSED {ChunkSpawnsRefused}" : "");
 }
