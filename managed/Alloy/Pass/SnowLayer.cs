@@ -443,8 +443,14 @@ internal static unsafe class SnowLayer
     }
 
     /// <summary>The stats clause for the weather line.</summary>
-    internal static string Stats() => _s.W == 0 ? "snow layer: no ground map" :
-        $"snow layer {(Wanted ? $"{Depth * 100f:F0} cm" : "idle")} over a {_s.W}x{_s.H} ground map ({_s.Snowable} texels hold snow)";
+    internal static string Stats() => (_s.W == 0 ? "snow layer: no ground map" :
+        $"snow layer {(Wanted ? $"{Depth * 100f:F0} cm" : "idle")} over a {_s.W}x{_s.H} ground map ({_s.Snowable} texels hold snow)")
+        + ServerStats();
+
+    /// <summary>What the server holds: its slot, the raw value there and the depth drawn from it, so a stale value shows.</summary>
+    private static string ServerStats() => K.ServerSlot is not { V: > 0 } s ? ", server depth: no slot (local snow)"
+        : $", server slot {s.V} = {(AlloyRenderer.ScriptableInt(s.V) is int v ? $"{v} cm" : "unresolved")}, drawn {_fill.ServerM * 100f:F1} cm"
+          + $", {(Stopwatch.GetTimestamp() - _fill.SnapTicks) / (float)Stopwatch.Frequency:F0} s since arrival";
 
     /// <summary>The self-check map's texel at column <paramref name="x"/>, row <paramref name="y"/>.</summary>
     private static int Texel(int x, int y) => y * CheckSide + x;
