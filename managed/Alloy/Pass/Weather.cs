@@ -158,6 +158,7 @@ internal static unsafe partial class Weather
         ResetSurface();
         int ok = _loadSlot != null ? (*_loadSlot)(area, camera, loadscreen) : 0;
         _enterTicks = Stopwatch.GetTimestamp();
+        SnowLayer.Arrived();
         return ok;
     }
 

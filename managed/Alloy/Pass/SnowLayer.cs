@@ -81,15 +81,17 @@ internal static unsafe class SnowLayer
         public float Fill;
         /// <summary>The server's depth as drawn, metres, easing toward what it says now.</summary>
         public float ServerM;
-        /// <summary>When the layer was last cleared at an area edge: the server's depth snaps, not eases, until
-        /// <see cref="ServerSnapSec"/> after it.</summary>
+        /// <summary>When the player last arrived in an area (its load returned): the server's depth snaps, not eases,
+        /// until <see cref="ServerSnapSec"/> after it.</summary>
         public long SnapTicks;
     }
 
     /// <summary>The deepest layer drawn, cm, whoever sets it.</summary>
     private const float MaxDepthCm = 40f;
-    /// <summary>Seconds after an area edge in which the server's depth is taken at once: it arrives as the player enters.</summary>
-    private const float ServerSnapSec = 5f;
+    /// <summary>Seconds after an area load returns in which the server's depth is taken at once. Counted from the
+    /// load's end, not its start: a load outlasts any short window, and the server's value for the new area can land
+    /// after it, so starting at the load left the last area's depth easing away for minutes.</summary>
+    private const float ServerSnapSec = 30f;
     /// <summary>How fast a change in the server's depth is drawn, metres a second: a centimetre over ten seconds.</summary>
     private const float ServerEaseMPerSec = 0.001f;
     /// <summary>The server's depth at which the ground is fully white, cm: thinner snow lies patchy.</summary>
@@ -175,6 +177,9 @@ internal static unsafe class SnowLayer
         _fill.Fill = _fill.ServerM = 0f;
         _fill.SnapTicks = Stopwatch.GetTimestamp();
     }
+
+    /// <summary>Starts the server depth's snap window: the area load has returned.</summary>
+    internal static void Arrived() => _fill.SnapTicks = Stopwatch.GetTimestamp();
 
     internal static void Init(ExtenderLog log) => _s.Log = log;
 
@@ -513,6 +518,9 @@ internal static unsafe class SnowLayer
         _fill.SnapTicks = t0;
         FollowServer(0.1f, 12f, t0);
         check.Expect(MathF.Abs(_fill.ServerM - 0.12f) < 1e-6f, "the server's depth is there at once when the player enters");
+        FollowServer(0.1f, 0f, t0 + (long)(Stopwatch.Frequency * (ServerSnapSec - 10f)));
+        check.Expect(_fill.ServerM == 0f, "a server depth that lands after the load still snaps: the last area's snow does not linger");
+        FollowServer(0.1f, 12f, t0);
         long later = t0 + (long)(Stopwatch.Frequency * (ServerSnapSec + 1f));
         FollowServer(1f, 13f, later);
         check.Expect(_fill.ServerM > 0.12f && _fill.ServerM < 0.13f, "a centimetre more snow builds over seconds, not in a frame");
