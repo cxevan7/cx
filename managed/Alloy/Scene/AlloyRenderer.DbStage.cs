@@ -353,10 +353,6 @@ public sealed unsafe partial class AlloyRenderer
         _oFading[i] = fading;
         if (faded != _castFaded[i]) { _castFaded[i] = faded; c.CastChanged = true; }
         if (castOk != _castOk[i]) System.Threading.Interlocked.Increment(ref castOk ? ref _dbCastOn : ref _dbCastOff);
-        // alloy.raytrace: what shows in the world, whatever its object's shadow flag says -- a reflection is not a shadow
-        float castAlpha = SceneDb.PartAlpha[part] * Unseen.Alpha(o, tint.W, lit);
-        _rtOk[i] = !_oFading[i] && tint.W > 0f && castAlpha > 0f
-                   && !SceneDb.LodHidden(SceneDb.PartLodTree[part], SceneDb.ObjLodShown[o]);
         SetCastOk(i, castOk, ref c);
 
         // CX-120: one TILE record and one OBJECT record, in full, once each. Tiles render near-black while
