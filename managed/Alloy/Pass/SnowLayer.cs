@@ -256,12 +256,74 @@ internal static unsafe class SnowLayer
                 faces++;
             }
         }
+        int lifted = RaiseToTiles(s.Scene, height, w, h, ox, oy);
         var pairs = new GroundTexel[w * h];
         s.Snowable = Settle(height, snow, w, h, EdgeM * GroundTexelsPerM, pairs);
         s.Ground = pairs; s.W = w; s.H = h; s.OriginX = ox; s.OriginY = oy; s.Faces = faces;
         s.Gen++;
         s.Log?.Info($"SnowLayer: ground map {w}x{h} at {1f / GroundTexelsPerM:F2} m from {s.Owners.Count} walkmesh cell(s), {faces} face(s), "
-                  + $"{s.Snowable} texel(s) snow lies on, in {(Stopwatch.GetTimestamp() - t0) * 1000 / Stopwatch.Frequency} ms");
+                  + $"{lifted} texel(s) raised to the drawn ground, {s.Snowable} texel(s) snow lies on, in {(Stopwatch.GetTimestamp() - t0) * 1000 / Stopwatch.Frequency} ms");
+    }
+
+    /// <summary>How far above the walkmesh the drawn ground may lift the map: a tile's drawn drifts and humps stand
+    /// clear of its coarse walkmesh by this much, and anything higher (a wall top, a bridge) is not ground.</summary>
+    internal const float TileRiseM = 0.5f;
+    /// <summary>The steepest drawn face the snow follows, as the least up-share of its normal (60 degrees).</summary>
+    private const float TileUpMin = 0.5f;
+
+    /// <summary>Lift the walkmesh height to the area's DRAWN tile ground where that stands up to
+    /// <see cref="TileRiseM"/> above it, so the layer covers the ground mesh rather than being pierced by it.
+    /// Returns the texels lifted. Cold: once per area.</summary>
+    private static int RaiseToTiles(uint scene, float[] height, int w, int h, float ox, float oy)
+    {
+        var drawn = new float[w * h];
+        Array.Fill(drawn, float.NegativeInfinity);
+        var none = new byte[w * h];
+        var all = new Vector4(ox, oy, ox + w / GroundTexelsPerM, oy + h / GroundTexelsPerM);
+        Span<Vector3> tri = stackalloc Vector3[3];
+        for (int o = 0; o < SceneDb.MaxObjects; o++)
+        {
+            if (!SceneDb.Objects.LiveAt(o) || (SceneDb.ObjFlags[o] & ObjFlag.Tile) == 0 || SceneDb.ObjScene[o].Value != scene) continue;
+            int first = SceneDb.ObjPartFirst[o], n = SceneDb.ObjPartCount[o];
+            for (int p = first; p < first + n; p++)
+            {
+                ModelDef? m = SceneDb.PartModel[p];
+                int node = SceneDb.PartNode[p];
+                if (m == null || (uint)node >= (uint)m.Nodes.Length) continue;
+                NodeDef nd = m.Nodes[node];
+                if (nd.Kind != NodeKind.TriMesh || nd.Mesh is not { Render: true } mesh) continue;
+                Matrix4x4 world = SceneDb.PartWorld[p];
+                uint[] ix = mesh.Indices;
+                for (int k = 0; k + 2 < ix.Length; k += 3)
+                {
+                    if (ix[k] >= (uint)mesh.Positions.Length || ix[k + 1] >= (uint)mesh.Positions.Length || ix[k + 2] >= (uint)mesh.Positions.Length) continue;
+                    tri[0] = Vector3.Transform(mesh.Positions[ix[k]], world);
+                    tri[1] = Vector3.Transform(mesh.Positions[ix[k + 1]], world);
+                    tri[2] = Vector3.Transform(mesh.Positions[ix[k + 2]], world);
+                    Vector3 nrm = Vector3.Cross(tri[1] - tri[0], tri[2] - tri[0]);
+                    float len = nrm.Length();
+                    // either winding: a face's up-share, not its sign, says whether snow lies on it
+                    if (len < 1e-8f || MathF.Abs(nrm.Z) < TileUpMin * len) continue;
+                    Raster(drawn, none, w, h, ox, oy, GroundTexelsPerM, tri, false, all);
+                }
+            }
+        }
+        return Lift(height, drawn);
+    }
+
+    /// <summary>Take each drawn height that stands above the walkmesh by no more than <see cref="TileRiseM"/>.
+    /// Pure: the self-check drives it.</summary>
+    internal static int Lift(float[] height, float[] drawn)
+    {
+        int lifted = 0;
+        for (int i = 0; i < height.Length; i++)
+        {
+            float z = drawn[i], g = height[i];
+            if (float.IsNegativeInfinity(z) || float.IsNegativeInfinity(g) || z <= g || z - g > TileRiseM) continue;
+            height[i] = z;
+            lifted++;
+        }
+        return lifted;
     }
 
     /// <summary>Raster triangle <paramref name="tri"/> (world) into the map, clipped to its walkmesh cell
@@ -495,6 +557,11 @@ internal static unsafe class SnowLayer
         float at0 = pairs[Texel(20, 20)].Share, at1 = pairs[Texel(21, 20)].Share, at2 = pairs[Texel(22, 20)].Share, far = pairs[Texel(30, 20)].Share;
         check.Expect(at0 == 0f && at1 > 0f && at1 < at2 && at2 < 1f && far == 1f,
             $"the depth thins toward ground snow does not lie on ({at0:F2} {at1:F2} {at2:F2} {far:F2})");
+        float[] walk = { 1f, 1f, 1f, 1f, float.NegativeInfinity };
+        float[] shown = { 1.3f, 0.8f, 1f + TileRiseM + 0.1f, float.NegativeInfinity, 2f };
+        int raised = Lift(walk, shown);
+        check.Expect(raised == 1 && walk[0] == 1.3f && walk[1] == 1f && walk[2] == 1f && walk[3] == 1f && float.IsNegativeInfinity(walk[4]),
+            "drawn ground a little over the walkmesh lifts the snow; lower, far higher or unmapped ground does not");
         var at = new Vector2(103.3f, 51.7f);
         for (int k = 1; k < Rings; k++)
         {
