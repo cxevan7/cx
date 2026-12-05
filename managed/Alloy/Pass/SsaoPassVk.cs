@@ -19,11 +19,12 @@ internal static unsafe class SsaoPassVk
     private sealed class SsaoVkState
     {
         public VkBackend? Dev;
-        public PipelineId Prog, ProgBlur, ProgAccum;
+        public PipelineId Prog, ProgBlur, ProgAccum, ProgHalfDepth;
+        public ShaderId ProgVs, ProgFs, BlurVs, BlurFs, AccumVs, AccumFs;
         public BufferId Ubo;
-        /// <summary>The raw estimate and the blurred one; the raw stage writes <see cref="Out"/> itself when
-        /// there is no blur, so the next reader finds one name either way.</summary>
-        public ImageId Raw, Out;
+        /// <summary>The raw estimate, blurred estimate and half-resolution depth copy; the raw stage writes
+        /// <see cref="Out"/> itself when there is no blur, so the next reader finds one name either way.</summary>
+        public ImageId Raw, Out, HalfDepth;
         /// <summary>The accumulator's pair, Rg16F (visibility, view distance): <see cref="HistAt"/> names the one
         /// last frame wrote, and this frame writes the other. Neither is aliased -- a later frame reads them.</summary>
         public ImageId Hist0, Hist1;
@@ -48,6 +49,24 @@ internal static unsafe class SsaoPassVk
 
     private static SsaoVkState _s = new();
 
+    /// <summary>Drop compiled Vulkan SSAO pipelines and shader modules on <paramref name="vk"/> while preserving history targets, UBO and sampler.</summary>
+    internal static void DropPrograms(VkBackend vk)
+    {
+        SsaoVkState s = _s;
+        if (s.Dev != vk) return;
+        vk.Destroy(s.Prog); s.Prog = default;
+        vk.Destroy(s.ProgVs); s.ProgVs = default;
+        vk.Destroy(s.ProgFs); s.ProgFs = default;
+        vk.Destroy(s.ProgBlur); s.ProgBlur = default;
+        vk.Destroy(s.BlurVs); s.BlurVs = default;
+        vk.Destroy(s.BlurFs); s.BlurFs = default;
+        vk.Destroy(s.ProgAccum); s.ProgAccum = default;
+        vk.Destroy(s.AccumVs); s.AccumVs = default;
+        vk.Destroy(s.AccumFs); s.AccumFs = default;
+        vk.Destroy(s.ProgHalfDepth); s.ProgHalfDepth = default;
+        s.Failed = false;
+    }
+
     /// <summary>Did the device refuse this pass? The SSAO video option is then inert.</summary>
     internal static bool Failed => _s.Failed;
 
@@ -65,8 +84,9 @@ internal static unsafe class SsaoPassVk
     /// pass records, since a resize there destroys the target an earlier bind of this frame would hold.</summary>
     internal static bool Live => _s.LiveFrame == AlloyRenderer.FrameSeq;
 
-    /// <summary>...at half the frame's extent, which the lit stage upsamples depth-aware (<c>uSsaoHalf</c>).</summary>
-    internal static bool Half => Live && _s.Half;
+    /// <summary>...at half the frame's extent, which the lit stage upsamples depth-aware (<c>uSsaoHalf</c>) when
+    /// unaccumulated; the accumulated history pair is full resolution and reads with one fetch.</summary>
+    internal static bool Half => Live && _s.Half && !_s.Accumulated;
 
     /// <summary>The target the lit stage samples, null until the pass has run once: the history the accumulator
     /// just wrote (its red channel), or the blurred estimate on a frame that took the frame whole.</summary>
@@ -142,11 +162,22 @@ internal static unsafe class SsaoPassVk
         bool blur = Ao.Blur.V && !s.ProgBlur.IsNull;
         var rect = new Rect(half ? viewport[0] / 2 : viewport[0], half ? viewport[1] / 2 : viewport[1], s.W, s.H);
         ReadOnlySpan<BufferBinding> ubo = [new(UboSlots.Ssao, s.Ubo)];
-        RecordStages(cl, s.Prog, blur ? s.ProgBlur : default, s.Raw, s.Out, depth, rect, ubo);
+        ImageId stageDepth = depth;
+        if (half && !s.ProgHalfDepth.IsNull && !s.HalfDepth.IsNull)
+        {
+            cl.SetPipeline(s.ProgHalfDepth);
+            VkBindTally.Count(VkBindBy.Compute);
+            cl.BindSet(0, new BindSet(default, default, [new(SsaoPass.SlotDepth, depth)], [new(0, s.HalfDepth, default, 0)]));
+            cl.Dispatch((s.W + 7) / 8, (s.H + 7) / 8);
+            cl.ReadImages([s.HalfDepth]);
+            stageDepth = s.HalfDepth;
+        }
+        RecordStages(cl, s.Prog, blur ? s.ProgBlur : default, s.Raw, s.Out, stageDepth, rect, ubo);
         if (accum)
         {
+            var fullRect = new Rect(viewport[0], viewport[1], s.SrcW, s.SrcH);
             ImageId read = s.HistAt == 0 ? s.Hist0 : s.Hist1, write = s.HistAt == 0 ? s.Hist1 : s.Hist0;
-            RecordAccum(cl, s.ProgAccum, write, s.Out, read, depth, s.Linear, rect, ubo);
+            RecordAccum(cl, s.ProgAccum, write, s.Out, read, depth, s.Linear, fullRect, ubo);
             s.HistAt ^= 1;
             s.HistValid = true;
             s.Accumulated = true;
@@ -168,7 +199,7 @@ internal static unsafe class SsaoPassVk
             s.Said = true;
             log.Always($"SsaoPassVk: LIVE -- horizon visibility at {s.W}x{s.H}"
                      + (half ? $" (HALF of {s.SrcW}x{s.SrcH})" : "") + (blur ? ", blurred" : ", unblurred")
-                     + (accum ? $", accumulated over an Rg16F history pair at {SsaoPass.HistoryWeight:F2} "
+                     + (accum ? $", accumulated over a full-res {s.SrcW}x{s.SrcH} Rg16F history pair at {SsaoPass.HistoryWeight:F2} "
                               + "(reprojected through the camera; a mover's own occlusion lags where the depth test keeps it)"
                               : ", single-frame (the accumulator did not build)"));
         }
@@ -211,20 +242,23 @@ internal static unsafe class SsaoPassVk
     {
         SsaoVkState s = _s;
         if (!s.Prog.IsNull) return true;
-        s.Ubo = vk.CreateBuffer(new BufferDesc(Std140.BlockBytes<SsaoBlock>(), BufferUse.Uniform, MemoryKind.Upload, "vk ssao block"));
-        s.Prog = Pipeline(vk, SsaoPass.ShdSsaoFs, "vk SSAO visibility", log);
+        if (s.Ubo.IsNull) s.Ubo = vk.CreateBuffer(new BufferDesc(Std140.BlockBytes<SsaoBlock>(), BufferUse.Uniform, MemoryKind.Upload, "vk ssao block"));
+        s.Prog = Pipeline(vk, SsaoPass.ShdSsaoFs, "vk SSAO visibility", log, out s.ProgVs, out s.ProgFs);
         if (s.Prog.IsNull || s.Ubo.IsNull)
         {
+            vk.Destroy(s.Prog); vk.Destroy(s.ProgVs); vk.Destroy(s.ProgFs);
+            s.Prog = default; s.ProgVs = default; s.ProgFs = default;
             s.Failed = true;
             log.Always("SsaoPassVk: the visibility pipeline or its block was REFUSED (logged above) -- the pass stands "
                      + "down on this device; the ambient term keeps the material AO alone");
             return false;
         }
-        s.ProgBlur = Pipeline(vk, SsaoPass.ShdSsaoBlurFs, "vk SSAO blur", log);
+        s.ProgBlur = Pipeline(vk, SsaoPass.ShdSsaoBlurFs, "vk SSAO blur", log, out s.BlurVs, out s.BlurFs);
         if (s.ProgBlur.IsNull) log.Always("SsaoPassVk: the blur did not build -- visibility ships unblurred (the 4x4 pattern will show)");
+        s.ProgHalfDepth = vk.CreateCompute(HalfDepthCs(), "vk ssao half depth");
         // the reprojected history lands between texels; the depth test beside it fetches a whole one
-        s.Linear = vk.CreateSampler(new SamplerDesc(Filter.Linear, Filter.Linear, MipMode.None, Wrap.Clamp));
-        s.ProgAccum = s.Linear.IsNull ? default : AccumPipeline(vk, log);
+        if (s.Linear.IsNull) s.Linear = vk.CreateSampler(new SamplerDesc(Filter.Linear, Filter.Linear, MipMode.None, Wrap.Clamp));
+        s.ProgAccum = s.Linear.IsNull ? default : AccumPipeline(vk, log, out s.AccumVs, out s.AccumFs);
         if (s.ProgAccum.IsNull)
             log.Always("SsaoPassVk: the accumulator did not build -- visibility is single-frame, so one slice per "
                      + "frame shows its pattern (/ao dirs 3 steps 3 trades frame rate for density)");
@@ -235,6 +269,15 @@ internal static unsafe class SsaoPassVk
     /// target. A null id, logged, for a text the toolchain refused.</summary>
     internal static PipelineId AccumPipeline(VkBackend vk, ExtenderLog log)
     {
+        PipelineId pipe = AccumPipeline(vk, log, out ShaderId vs, out ShaderId fs);
+        vk.Destroy(vs);
+        vk.Destroy(fs);
+        return pipe;
+    }
+
+    private static PipelineId AccumPipeline(VkBackend vk, ExtenderLog log, out ShaderId vs, out ShaderId fs)
+    {
+        vs = default; fs = default;
         const string Label = "vk SSAO accumulate";
         VkProgramText x = VkGlsl.Translate(PostChain.FullscreenVs, SsaoPass.AccumFs, VkPrograms.Units);
         if (x.Error != null) { log.Always($"SsaoPassVk: {Label} did not translate -- {x.Error}"); return default; }
@@ -247,16 +290,19 @@ internal static unsafe class SsaoPassVk
         byte[]? v = VulkanToolchain.Compile(VkBackend.Translate(x.Vs), $"{Label} vs", ShaderKind.VertexShader, out string ve);
         byte[]? f = VulkanToolchain.Compile(VkBackend.Translate(x.Fs), $"{Label} fs", ShaderKind.FragmentShader, out string fe);
         if (v == null || f == null) { log.Always($"SsaoPassVk: {Label} did not compile -- {(v == null ? ve : fe)}"); return default; }
-        var d = new PipelineDesc
-        {
-            Vs = vk.CreateShader(ShaderStage.Vertex, v, $"{Label} vs"),
-            Fs = vk.CreateShader(ShaderStage.Fragment, f, $"{Label} fs"),
-            Label = Label,
-        };
+        vs = vk.CreateShader(ShaderStage.Vertex, v, $"{Label} vs");
+        fs = vk.CreateShader(ShaderStage.Fragment, f, $"{Label} fs");
+        var d = new PipelineDesc { Vs = vs, Fs = fs, Label = Label };
         d.Targets.Colors[0] = Format.Rg16F;
         d.Targets.ColorCount = 1;
         d.Targets.Samples = 1;
-        return d.Vs.IsNull || d.Fs.IsNull ? default : vk.CreatePipeline(in d);
+        PipelineId pipe = d.Vs.IsNull || d.Fs.IsNull ? default : vk.CreatePipeline(in d);
+        if (pipe.IsNull)
+        {
+            vk.Destroy(vs); vk.Destroy(fs);
+            vs = default; fs = default;
+        }
+        return pipe;
     }
 
     /// <summary>The stage pair <paramref name="fsRef"/> names, as GL compiles it (its own override and library
@@ -264,9 +310,34 @@ internal static unsafe class SsaoPassVk
     /// null id, logged, for a text the toolchain refused.</summary>
     internal static PipelineId Pipeline(VkBackend vk, string fsRef, string label, ExtenderLog log)
     {
-        ShaderTexts.Pair(PostChain.ShdPostVs, ShaderStages.Source(PostChain.ShdPostVs), fsRef, ShaderStages.Source(fsRef),
-                        log, label, out string vs, out string fs);
-        VkProgramText t = VkGlsl.Translate(vs, fs, VkPrograms.Units);
+        PipelineId pipe = Pipeline(vk, fsRef, label, log, out ShaderId vs, out ShaderId fs);
+        vk.Destroy(vs);
+        vk.Destroy(fs);
+        return pipe;
+    }
+
+    private static PipelineId Pipeline(VkBackend vk, string fsRef, string label, ExtenderLog log, out ShaderId vs, out ShaderId fs)
+    {
+        vs = default; fs = default;
+        string embVs = ShaderStages.Source(PostChain.ShdPostVs);
+        string embFs = ShaderStages.Source(fsRef);
+        bool stock = ShaderTexts.Pair(PostChain.ShdPostVs, embVs, fsRef, embFs, log, label, out string vsSrc, out string fsSrc);
+        PipelineId pipe = BuildPipeline(vk, fsRef, vsSrc, fsSrc, label, log, out vs, out fs);
+        if (pipe.IsNull && !stock)
+        {
+            AlloyRenderer.NotePassShaderFallback(label);
+            log.Always($"SsaoPassVk: {label}'s override did not build (logged above) -- falling back to the embedded stage");
+            pipe = BuildPipeline(vk, fsRef, embVs, embFs, label, log, out vs, out fs);
+        }
+        return pipe;
+    }
+
+    private static PipelineId BuildPipeline(
+        VkBackend vk, string fsRef, string vsSrc, string fsSrc, string label, ExtenderLog log,
+        out ShaderId vs, out ShaderId fs)
+    {
+        vs = default; fs = default;
+        VkProgramText t = VkGlsl.Translate(vsSrc, fsSrc, VkPrograms.Units);
         if (t.Error != null) { log.Always($"SsaoPassVk: {label} did not translate -- {t.Error}"); return default; }
         if (t.Loose.Count > 0)
         {
@@ -279,16 +350,19 @@ internal static unsafe class SsaoPassVk
         byte[]? f = ShaderBinary.Stage(fsRef, ShaderStage.Fragment, t.Opaques, VkBackend.Translate(t.Fs),
                                        $"{label} fs", log, out string fe);
         if (v == null || f == null) { log.Always($"SsaoPassVk: {label} did not compile -- {(v == null ? ve : fe)}"); return default; }
-        var d = new PipelineDesc
-        {
-            Vs = vk.CreateShader(ShaderStage.Vertex, v, $"{label} vs"),
-            Fs = vk.CreateShader(ShaderStage.Fragment, f, $"{label} fs"),
-            Label = label,
-        };
+        vs = vk.CreateShader(ShaderStage.Vertex, v, $"{label} vs");
+        fs = vk.CreateShader(ShaderStage.Fragment, f, $"{label} fs");
+        var d = new PipelineDesc { Vs = vs, Fs = fs, Label = label };
         d.Targets.Colors[0] = Format.R8;
         d.Targets.ColorCount = 1;
         d.Targets.Samples = 1;
-        return d.Vs.IsNull || d.Fs.IsNull ? default : vk.CreatePipeline(in d);
+        PipelineId pipe = d.Vs.IsNull || d.Fs.IsNull ? default : vk.CreatePipeline(in d);
+        if (pipe.IsNull)
+        {
+            vk.Destroy(vs); vk.Destroy(fs);
+            vs = default; fs = default;
+        }
+        return pipe;
     }
 
     /// <summary>The visibility targets at the extent this frame wants: the frame's, or half of it under
@@ -299,27 +373,31 @@ internal static unsafe class SsaoPassVk
     {
         SsaoVkState s = _s;
         int w = half ? (srcW + 1) / 2 : srcW, h = half ? (srcH + 1) / 2 : srcH;
-        if (!s.Out.IsNull && w == s.W && h == s.H) return true;
-        if (w <= 0 || h <= 0) return false;
+        if (!s.Out.IsNull && w == s.W && h == s.H && srcW == s.SrcW && srcH == s.SrcH && half == s.Half) return true;
+        if (w <= 0 || h <= 0 || srcW <= 0 || srcH <= 0) return false;
         s.SrcW = srcW; s.SrcH = srcH;
-        vk.Destroy(s.Raw); vk.Destroy(s.Out); vk.Destroy(s.Hist0); vk.Destroy(s.Hist1);
+        vk.Destroy(s.Raw); vk.Destroy(s.Out); vk.Destroy(s.HalfDepth); vk.Destroy(s.Hist0); vk.Destroy(s.Hist1);
         s.Raw = Target(vk, w, h, "vk ssao raw", AliasLanes.Small);
         s.Out = Target(vk, w, h, "vk ssao out");
-        // the history was accumulated on the other grid, and its pair is read a frame later: no alias lane
-        s.Hist0 = History(vk, w, h, "vk ssao history 0");
-        s.Hist1 = History(vk, w, h, "vk ssao history 1");
+        // half-res raw depth so both cx_ssao_f and cx_ssaoblur_f's textureSize(uDepth, 0) == sz fast path match
+        s.HalfDepth = half ? vk.CreateImage(new ImageDesc(ImageKind.Tex2D, Format.R32F, w, h, 1, 1, 1, 1,
+                                                          ImageUse.Sampled | ImageUse.Storage, "vk ssao half depth"))
+                           : default;
+        // the history is full-res (upsampled here rather than in every lit fragment) and read a frame later: no alias lane
+        s.Hist0 = History(vk, srcW, srcH, "vk ssao history 0");
+        s.Hist1 = History(vk, srcW, srcH, "vk ssao history 1");
         s.HistValid = false;
         s.Accumulated = false;
         if (s.Raw.IsNull || s.Out.IsNull || s.Hist0.IsNull || s.Hist1.IsNull)
         {
             s.Failed = true;
             s.Out = default;
-            log.Always($"SsaoPassVk: a {w}x{h} visibility target was REFUSED (logged above) -- the pass stands down on this device");
+            log.Always($"SsaoPassVk: a {w}x{h} visibility or {srcW}x{srcH} history target was REFUSED (logged above) -- the pass stands down on this device");
             return false;
         }
-        s.W = w; s.H = h;
-        log.Info($"SsaoPassVk: visibility targets {w}x{h} R8"
-               + (half ? $" -- HALF of the {srcW}x{srcH} frame (post.halfres), upsampled in the lit stage" : ""));
+        s.W = w; s.H = h; s.Half = half;
+        log.Info($"SsaoPassVk: visibility targets {w}x{h} R8, history {srcW}x{srcH} Rg16F"
+               + (half ? $" -- HALF of the {srcW}x{srcH} frame (post.halfres), accumulated bilaterally to full resolution" : ""));
         return true;
     }
 
@@ -332,4 +410,19 @@ internal static unsafe class SsaoPassVk
     private static ImageId History(VkBackend vk, int w, int h, string label)
         => vk.CreateImage(new ImageDesc(ImageKind.Tex2D, Format.Rg16F, w, h, 1, 1, 1, 1,
                                        ImageUse.Sampled | ImageUse.ColorTarget, label));
+
+    /// <summary>Downsamples full-resolution prepass depth into the half-resolution depth target so both the SSAO
+    /// horizon pass and the blur's <c>textureGather</c> fast path read aligned half-resolution depth.</summary>
+    private static string HalfDepthCs() =>
+        VkGlsl.Version
+      + "layout(local_size_x = 8, local_size_y = 8) in;\n"
+      + "layout(binding = 0) uniform sampler2D uDepth;\n"
+      + "layout(r32f, binding = 0) uniform writeonly image2D uHalf;\n"
+      + "void main()\n"
+      + "{\n"
+      + "    ivec2 p = ivec2(gl_GlobalInvocationID.xy), sz = imageSize(uHalf);\n"
+      + "    if (any(greaterThanEqual(p, sz))) return;\n"
+      + "    ivec2 q = min(p * 2 + 1, textureSize(uDepth, 0) - 1);\n"
+      + "    imageStore(uHalf, p, vec4(texelFetch(uDepth, q, 0).r, 0.0, 0.0, 0.0));\n"
+      + "}\n";
 }

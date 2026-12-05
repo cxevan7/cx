@@ -23,13 +23,22 @@ public sealed unsafe partial class AlloyRenderer
         public VkBackend? Dev;
         public VkProg? Prog;
         public bool Tried, Live;
-        public BufferId PrevBones, Dangly;
-        public long PrevCap, DanglyCap;
+        public BufferId Dangly;
+        public long DanglyCap;
         public CommandList? Side;
         public int PrevVp = -1, Jitter = -1, Size = -1, DanglyLoc = -1;
     }
 
     private static VkMvState _vkMv = new();
+
+    /// <summary>Drop the compiled mover velocity program on <paramref name="vk"/> while preserving snapshot buffers.</summary>
+    private static void VkMvDropPrograms(VkBackend vk)
+    {
+        VkMvState s = _vkMv;
+        if (s.Dev != vk) return;
+        VkProgFree(vk, s.Prog); s.Prog = null;
+        s.Tried = false;
+    }
 
     /// <summary>The movers into <paramref name="vel"/>, after the camera field painted it. Nothing when no record moved.</summary>
     internal static void VkMoverMotion(VkBackend vk, CommandList cl, ImageId vel, int w, int h, Matrix4x4* vp,
@@ -39,16 +48,9 @@ public sealed unsafe partial class AlloyRenderer
         int n = _mvN;
         if (n == 0 || _capturing || !VkMvEnsure(vk, s, log)) return;
         VkColourState c = _vkc;
-        if (_mvSkinned && _boneSlots > 0)
-        {
-            long bytes = (long)_boneSlots * BoneFloats * sizeof(float);
-            if (!HeldBuffer.Doubled(vk, ref s.PrevBones, ref s.PrevCap, bytes, BufferUse.Storage, MemoryKind.Upload, "vk bones prev")) return;
-            cl.UpdateBuffer(s.PrevBones, 0, MemoryMarshal.AsBytes(_bonePrevStage.Span[.._boneSlots]));
-        }
-        else if (!HeldBuffer.Doubled(vk, ref s.PrevBones, ref s.PrevCap, 64, BufferUse.Storage, MemoryKind.Upload, "vk bones prev")) return;
         if (!HeldBuffer.Doubled(vk, ref s.Dangly, ref s.DanglyCap, Math.Max((long)_dpUsed * sizeof(float), 64), BufferUse.Storage, MemoryKind.Upload, "vk dangly prev")) return;
         if (_mvDangly && _dpUsed > 0) cl.UpdateBuffer(s.Dangly, 0, MemoryMarshal.AsBytes(_dpStage.Span[.._dpUsed]));
-        ReadOnlySpan<BufferBinding> own = [new(BindBonesPrev, s.PrevBones), new(BindDanglyPrev, s.Dangly)];
+        ReadOnlySpan<BufferBinding> own = [new(BindBonesPrev, VkPrevBones), new(BindDanglyPrev, s.Dangly)];
         VkProg p = s.Prog!;
         CommandList side = s.Side!;
         side.Reset();
@@ -123,7 +125,7 @@ public sealed unsafe partial class AlloyRenderer
     {
         if (s.Tried) return s.Prog != null;
         s.Tried = true;
-        s.Side = new CommandList("vulkan mover motion", 1 << 16, log);
+        s.Side ??= new CommandList("vulkan mover motion", 1 << 16, log);
         s.Prog = VkBuild(vk, VkPrograms.Id.Motion, log);
         if (s.Prog != null)
             LooseBlock.Resolve(s.Prog.Names, () =>

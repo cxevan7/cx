@@ -24,10 +24,22 @@ public sealed unsafe partial class AlloyRenderer
         /// <summary>The composite's blend, and the plain one a <c>/alloy oitviz</c> view draws with.</summary>
         public PipelineId Blended, Plain;
         public int Viz = -1, BlendDepth = -1;
-        public bool Tried, Live;
+        public int FrontDepthMoves;
+        public bool Tried, Live, FrontDepthCleared;
     }
 
     private static VkOitState _vkOit = new();
+
+    /// <summary>Drop the compiled Vulkan OIT resolve program and pipelines on <paramref name="vk"/> while preserving OIT targets.</summary>
+    private static void VkOitDropPrograms(VkBackend vk)
+    {
+        VkOitState o = _vkOit;
+        if (o.Dev != vk) return;
+        vk.Destroy(o.Blended); o.Blended = default;
+        vk.Destroy(o.Plain); o.Plain = default;
+        o.Resolve?.Destroy(vk); o.Resolve = null;
+        o.Tried = false;
+    }
 
     /// <summary>Does the blended range go through the pair this frame? GL's gate -- something blended, no capture,
     /// <see cref="OitPass.OrderFree"/> -- and the pair and resolve made at the render size.</summary>
@@ -49,9 +61,11 @@ public sealed unsafe partial class AlloyRenderer
                 o.Blended = VkOitPipe(vk, o.Resolve, true);
                 o.Plain = VkOitPipe(vk, o.Resolve, false);
             }
-            if (o.Blended.IsNull || o.Plain.IsNull)
+            if (o.Resolve == null || o.Blended.IsNull || o.Plain.IsNull)
             {
-                o.Resolve = null;
+                vk.Destroy(o.Blended); o.Blended = default;
+                vk.Destroy(o.Plain); o.Plain = default;
+                o.Resolve?.Destroy(vk); o.Resolve = null;
                 log.Always("AlloyRenderer: the Vulkan OIT resolve was REFUSED (logged above) -- the blended class draws in "
                          + "its route's order on Vulkan this session, which is not back to front");
             }
@@ -68,6 +82,8 @@ public sealed unsafe partial class AlloyRenderer
                                                         ImageUse.Sampled | ImageUse.DepthTarget | ImageUse.CopyDst,
                                                         "vk oit front depth"));
             o.W = w; o.H = h;
+            o.FrontDepthCleared = false;
+            o.FrontDepthMoves = vk.MovesOf(o.FrontDepth);
         }
         return !o.Accum.IsNull && !o.Reveal.IsNull && !o.FrontDepth.IsNull;
     }
@@ -156,11 +172,10 @@ public sealed unsafe partial class AlloyRenderer
                                         in Matrix4x4 vp, int* viewport, float near, float far, bool indirect)
     {
         VkOitState o = _vkOit;
-        cl.CopyImage(new CopyImageCmd(s.Depth, new ImageRegion(0, 0, 0, 0), o.FrontDepth, new ImageRegion(0, 0, 0, 0), w, h, 1));
-        side.Reset();
+        if (s.Dev!.MovedBack(ref o.FrontDepthMoves, o.FrontDepth)) o.FrontDepthCleared = false;
         int arena0 = s.ArenaUsed;
         var b = new VkBound { Fmt = -1, Tex = -1 };
-        VkPassStart(side, w, h);
+        bool any = false;
         if (_prepassFeat)
         {
             VkProg p = s.Progs[(int)VkPrograms.Id.DepthFeat]!;
@@ -173,12 +188,26 @@ public sealed unsafe partial class AlloyRenderer
                 if (!BlendLaysDepth(g)) continue;
                 bool content = Issue.HostedBody(_gLit[g], _gFeat[g]);
                 if (Issue.SitsOitOut(content, _gSrc[g], _gDst[g])) continue;
+                if (!any)
+                {
+                    cl.CopyImage(new CopyImageCmd(s.Depth, new ImageRegion(0, 0, 0, 0), o.FrontDepth, new ImageRegion(0, 0, 0, 0), w, h, 1));
+                    side.Reset();
+                    VkPassStart(side, w, h);
+                    any = true;
+                }
                 push.Pull = WashPulls(_gWash[g]) ? pull : 0f;
                 VkBatch(side, ref b, p, g, VkTargets.OitDepth, 0, depth, VkRaster(g), slots, 0, ref push, vp, viewport,
                         near, far, CullPassVk.PhaseColour, indirect);
             }
         }
-        VkFlushPass(cl, side, arena0, new RenderPassDesc(default, new DepthAttachment(o.FrontDepth, 0, 0, LoadOp.Load, StoreOp.Store, WorldDepth.Clear)));
+        if (any)
+            VkFlushPass(cl, side, arena0, new RenderPassDesc(default, new DepthAttachment(o.FrontDepth, 0, 0, LoadOp.Load, StoreOp.Store, WorldDepth.Clear)));
+        else if (!o.FrontDepthCleared)
+        {
+            side.Reset();
+            VkFlushPass(cl, side, arena0, new RenderPassDesc(default, new DepthAttachment(o.FrontDepth, 0, 0, LoadOp.Clear, StoreOp.Store, WorldDepth.Clear)));
+        }
+        o.FrontDepthCleared = !any;
         ReadOnlySpan<ImageId> read = [o.FrontDepth];
         cl.ReadImages(read);
     }

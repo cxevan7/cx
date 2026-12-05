@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using CX.Framework;
@@ -38,13 +39,14 @@ public sealed unsafe partial class AlloyRenderer
         public PipelineId DustUpPipe;
         public bool DustFailed;
         public int AirWindDirLoc = -1, AirPlaceTintLoc = -1, DustLocalMediaLoc = -1;
-        public int AirHiddenLoc = -1, AirTilesLoc = -1;
+        public int AirHiddenLoc = -1, AirTilesLoc = -1, AirBoundsXYLoc = -1;
         public int AirWaveCountLoc = -1, AirWavePosLoc = -1, AirWaveParamLoc = -1, AirWaveTintLoc = -1;
         public int AirWaveReachALoc = -1, AirWaveReachBLoc = -1;
         public int AirWakeCountLoc = -1, AirWakeStartLoc = -1, AirWakeEndLoc = -1, AirWakeTintLoc = -1;
         public BufferId Air;
         public readonly byte[] AirBytes = new byte[GroundMist.PackedBytes];
-        public int AirGen = int.MinValue;
+        public int AirGen = int.MinValue, AirPlanesGen = int.MinValue;
+        public long AirLastPackTicks;
         public ImageId AirNoise;
         public SamplerId AirNoiseSamp;
 
@@ -70,6 +72,24 @@ public sealed unsafe partial class AlloyRenderer
     }
 
     private static VkAirState _vkAir = new();
+    private static readonly long AirPackIntervalTicks = Math.Max(Stopwatch.Frequency / 15, 1L);
+
+    /// <summary>Drop all compiled Vulkan air pass programs and pipelines on <paramref name="vk"/> while preserving buffers, noise and dust images.</summary>
+    private static void VkAirDropPrograms(VkBackend vk)
+    {
+        VkAirState s = _vkAir;
+        if (s.Dev != vk) return;
+        VkDefStageFree(vk, ref s.Dust);
+        vk.Destroy(s.DustUpPipe); s.DustUpPipe = default;
+        VkProgFree(vk, s.DustUpProg); s.DustUpProg = null;
+        s.DustFailed = false;
+        vk.Destroy(s.Parts.Pipe); s.Parts.Pipe = default;
+        VkProgFree(vk, s.Parts.Prog); s.Parts.Prog = null;
+        s.Parts.Failed = false;
+        vk.Destroy(s.Ribbons.Pipe); s.Ribbons.Pipe = default;
+        VkProgFree(vk, s.Ribbons.Prog); s.Ribbons.Prog = null;
+        s.Ribbons.Failed = false;
+    }
 
     /// <summary>The define giving both dust stages the block size the pass allocates the dust image at.</summary>
     private static readonly string VkAirDiv = $"CX_AIR_DIV {AirScene.DustDiv}";
@@ -143,8 +163,34 @@ public sealed unsafe partial class AlloyRenderer
             MemoryMarshal.Write(blkBytes, in blk);
             cl.UpdateBuffer(s.Def, 0, blkBytes);
 
-            int air = GroundMist.Pack(ref s.AirGen, s.AirBytes);
-            if (air > 0) cl.UpdateBuffer(s.Air, 0, s.AirBytes.AsSpan(0, air));
+            Span<GroundMist.AirSlice> cellSlices = stackalloc GroundMist.AirSlice[GroundMist.AirBandMax];
+            Span<GroundMist.AirSlice> planeSlices = stackalloc GroundMist.AirSlice[GroundMist.AirBandMax];
+            long nowTicks = Stopwatch.GetTimestamp();
+            bool throttle = s.AirLastPackTicks != 0 && (nowTicks - s.AirLastPackTicks) < AirPackIntervalTicks;
+            if (GroundMist.Pack(ref s.AirGen, ref s.AirPlanesGen, s.AirBytes, throttle,
+                                cellSlices, out int cellSliceN, planeSlices, out int planeSliceN))
+            {
+                s.AirLastPackTicks = nowTicks;
+                if (cellSliceN == 1 && planeSliceN == 1
+                    && cellSlices[0].Offset == GroundMist.Head && cellSlices[0].Length == GroundMist.PlanesAt - GroundMist.Head
+                    && planeSlices[0].Offset == GroundMist.PlanesAt && planeSlices[0].Length == GroundMist.PackedBytes - GroundMist.PlanesAt)
+                {
+                    cl.UpdateBuffer(s.Air, 0, s.AirBytes);
+                }
+                else if (cellSliceN == 1 && planeSliceN == 0
+                         && cellSlices[0].Offset == GroundMist.Head && cellSlices[0].Length == GroundMist.PlanesAt - GroundMist.Head)
+                {
+                    cl.UpdateBuffer(s.Air, 0, s.AirBytes.AsSpan(0, GroundMist.PlanesAt));
+                }
+                else
+                {
+                    cl.UpdateBuffer(s.Air, 0, s.AirBytes.AsSpan(0, GroundMist.Head));
+                    for (int k = 0; k < cellSliceN; k++)
+                        cl.UpdateBuffer(s.Air, cellSlices[k].Offset, s.AirBytes.AsSpan(cellSlices[k].Offset, cellSlices[k].Length));
+                    for (int k = 0; k < planeSliceN; k++)
+                        cl.UpdateBuffer(s.Air, planeSlices[k].Offset, s.AirBytes.AsSpan(planeSlices[k].Offset, planeSlices[k].Length));
+                }
+            }
             else
             {
                 GroundMist.PackWind(s.AirBytes);
@@ -243,6 +289,7 @@ public sealed unsafe partial class AlloyRenderer
                     s.DustLocalMediaLoc = LooseBlock.Loc("uLocalMedia");
                     s.AirHiddenLoc = LooseBlock.Loc("uAirHidden");
                     s.AirTilesLoc = LooseBlock.Loc("uAirTiles");
+                    s.AirBoundsXYLoc = LooseBlock.Loc("uAirBoundsXY");
                     s.AirWaveCountLoc = LooseBlock.Loc("uAirWaveCount");
                     s.AirWavePosLoc = LooseBlock.Loc("uAirWavePos");
                     s.AirWaveParamLoc = LooseBlock.Loc("uAirWaveParam");
@@ -255,11 +302,14 @@ public sealed unsafe partial class AlloyRenderer
                     s.AirWakeTintLoc = LooseBlock.Loc("uAirWakeTint");
                 });
             }
-            s.Air = vk.CreateBuffer(new BufferDesc(GroundMist.PackedBytes, BufferUse.Storage, MemoryKind.Device, "vk air field"));
-            s.AirNoise = vk.CreateImage(new ImageDesc(ImageKind.Tex3D, Format.Rg8, AirNoise.Side, AirNoise.Side, AirNoise.Side, 1, 1, 1,
-                                                      ImageUse.Sampled | ImageUse.CopyDst, "vk air noise"));
-            if (!s.AirNoise.IsNull) vk.Upload(s.AirNoise, 0, 0, AirNoise.RgBytes);
-            s.AirNoiseSamp = vk.CreateSampler(new SamplerDesc(Filter.Linear, Filter.Linear, MipMode.None, Wrap.Repeat));
+            if (s.Air.IsNull) s.Air = vk.CreateBuffer(new BufferDesc(GroundMist.PackedBytes, BufferUse.Storage, MemoryKind.Device, "vk air field"));
+            if (s.AirNoise.IsNull)
+            {
+                s.AirNoise = vk.CreateImage(new ImageDesc(ImageKind.Tex3D, Format.Rg8, AirNoise.Side, AirNoise.Side, AirNoise.Side, 1, 1, 1,
+                                                          ImageUse.Sampled | ImageUse.CopyDst, "vk air noise"));
+                if (!s.AirNoise.IsNull) vk.Upload(s.AirNoise, 0, 0, AirNoise.RgBytes);
+            }
+            if (s.AirNoiseSamp.IsNull) s.AirNoiseSamp = vk.CreateSampler(new SamplerDesc(Filter.Linear, Filter.Linear, MipMode.None, Wrap.Repeat));
         }
         int lw = (w + AirScene.DustDiv - 1) / AirScene.DustDiv, lh = (h + AirScene.DustDiv - 1) / AirScene.DustDiv;
         if (s.Dust != null && (s.DustLo.IsNull || s.DustW != lw || s.DustH != lh))
@@ -274,9 +324,9 @@ public sealed unsafe partial class AlloyRenderer
         }
         if (s.Dust != null && s.DustUpProg != null && !s.DustUpPipe.IsNull && !s.Air.IsNull
             && !s.DustLo.IsNull && !s.DustDepth.IsNull && !s.AirNoise.IsNull && !s.AirNoiseSamp.IsNull) return true;
-        s.Dust = null;
-        s.DustUpProg = null;
-        s.DustUpPipe = default;
+        VkDefStageFree(vk, ref s.Dust);
+        vk.Destroy(s.DustUpPipe); s.DustUpPipe = default;
+        VkProgFree(vk, s.DustUpProg); s.DustUpProg = null;
         s.DustFailed = true;
         log.Always("AlloyRenderer: the air's dust stages did NOT build (logged above) -- no dust shows on this device");
         return false;
@@ -320,6 +370,7 @@ public sealed unsafe partial class AlloyRenderer
             d.Blend[1] = ReactiveBlend(p);
             g.Pipe = vk.CreatePipeline(in d);
             if (!g.Pipe.IsNull) { g.Prog = p; return true; }
+            VkProgFree(vk, p);
         }
         g.Failed = true;
         log.Always($"AlloyRenderer: {label} did NOT build (logged above) -- skipped on this device");
@@ -396,6 +447,7 @@ public sealed unsafe partial class AlloyRenderer
             LooseBlock.Set(s.AirPlaceTintLoc, AirScene.GroundTint);
             LooseBlock.SetEach(s.AirHiddenLoc, AirScene.DarkRows);
             LooseBlock.Set(s.AirTilesLoc, AirScene.DarkW, AirScene.DarkH, AirScene.DarkOutside ? 1 : 0);
+            LooseBlock.Set(s.AirBoundsXYLoc, GroundMist.ActiveBoundsXY);
             int waveCount = AirScene.PackWaves(s.WavePos, s.WaveParam, s.WaveTint, s.WaveReachA, s.WaveReachB);
             LooseBlock.Set(s.AirWaveCountLoc, waveCount);
             if (waveCount > 0)

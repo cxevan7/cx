@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using CX.Engine;
@@ -27,12 +28,35 @@ public sealed unsafe partial class AlloyRenderer
         public int CoverSize, EsmSize, MapSize, ShelSize;
         /// <summary>The noise tile was written last frame and owes its mips, which an upload runs ahead of the next submit.</summary>
         public bool NoiseMips;
-        /// <summary>The move-backs as last seen of the snow field pair, the wetness map, the shelter cache and the noise tile.</summary>
-        public int EsmMoves, MapMoves, ShelMoves, NoiseMoves;
+        /// <summary>The move-backs as last seen of the snow field pair, the wetness map, the shelter cache, the noise tile and the ripple tile.</summary>
+        public int EsmMoves, MapMoves, ShelMoves, NoiseMoves, RipMoves;
+        /// <summary>Whether <see cref="RipTex"/> holds a computed tile, and the timestamp/accumulated interval throttling ripple updates (~30 Hz).</summary>
+        public bool RipValid;
+        public long RipTicks;
+        public float RipAccumDt;
         public SamplerId Clamp, NearClamp, Tile, Print;
     }
 
     private static VkWxSurfState _vkWxs = new();
+
+    /// <summary>Drop all compiled weather-surface compute stages on <paramref name="vk"/> while preserving cached surface maps and samplers.</summary>
+    private static void VkWxsDropPrograms(VkBackend vk)
+    {
+        VkWxSurfState s = _vkWxs;
+        if (s.Dev != vk) return;
+        VkDefStageFree(vk, ref s.Scat);
+        VkDefStageFree(vk, ref s.Int);
+        VkDefStageFree(vk, ref s.Shel);
+        VkDefStageFree(vk, ref s.Noise);
+        VkDefStageFree(vk, ref s.Rip);
+        VkDefStageFree(vk, ref s.SnowDn);
+        VkDefStageFree(vk, ref s.SnowBlur);
+        if (!s.NoiseTex.IsNull) { vk.Destroy(s.NoiseTex); s.NoiseTex = default; }
+        s.NoiseMips = false;
+        s.NoiseMoves = 0;
+        s.Tried = false;
+        s.Failed = false;
+    }
 
     /// <summary>Workgroup side of every surface stage's <c>local_size</c>.</summary>
     private const int VkWxGroup = 8;
@@ -65,6 +89,7 @@ public sealed unsafe partial class AlloyRenderer
         if (vk.MovedBack(ref s.EsmMoves, s.Esm0, s.Esm1)) Weather.CoverLostVk();
         if (vk.MovedBack(ref s.MapMoves, s.Map)) Weather.MapLostVk();
         if (vk.MovedBack(ref s.ShelMoves, s.ShelTex)) Weather.ShelterLostVk();
+        if (vk.MovedBack(ref s.RipMoves, s.RipTex)) { s.RipValid = false; s.RipTicks = 0; s.RipAccumDt = 0f; }
         if (!vk.MovedBack(ref s.NoiseMoves, s.NoiseTex)) return;
         vk.Destroy(s.NoiseTex);
         s.NoiseTex = default; s.NoiseMips = false; s.NoiseMoves = 0;
@@ -94,14 +119,20 @@ public sealed unsafe partial class AlloyRenderer
         s.Rip = VkDefBuild(vk, "cx_wx_ripl_c", null, "vk weather ripple tile", log);
         s.SnowDn = VkDefBuild(vk, "cx_wx_snowdn_c", null, "vk weather snow downsample", log);
         s.SnowBlur = VkDefBuild(vk, "cx_wx_snowblur_c", null, "vk weather snow blur", log);
-        s.Clamp = vk.CreateSampler(new SamplerDesc(Filter.Linear, Filter.Linear, MipMode.Nearest, Wrap.Clamp));
-        s.NearClamp = vk.CreateSampler(new SamplerDesc(Filter.Nearest, Filter.Nearest, MipMode.Nearest, Wrap.Clamp));
-        s.Tile = vk.CreateSampler(new SamplerDesc(Filter.Linear, Filter.Linear, MipMode.Linear, Wrap.Repeat));
-        s.Print = vk.CreateSampler(new SamplerDesc(Filter.Nearest, Filter.Nearest, MipMode.Nearest, Wrap.Repeat));
-        s.Failed = s.Scat == null || s.Int == null || s.Shel == null || s.Noise == null || s.Rip == null || s.SnowDn == null || s.SnowBlur == null;
+        if (s.Clamp.IsNull) s.Clamp = vk.CreateSampler(new SamplerDesc(Filter.Linear, Filter.Linear, MipMode.Nearest, Wrap.Clamp));
+        if (s.NearClamp.IsNull) s.NearClamp = vk.CreateSampler(new SamplerDesc(Filter.Nearest, Filter.Nearest, MipMode.Nearest, Wrap.Clamp));
+        if (s.Tile.IsNull) s.Tile = vk.CreateSampler(new SamplerDesc(Filter.Linear, Filter.Linear, MipMode.Linear, Wrap.Repeat));
+        if (s.Print.IsNull) s.Print = vk.CreateSampler(new SamplerDesc(Filter.Nearest, Filter.Nearest, MipMode.Nearest, Wrap.Repeat));
+        s.Failed = s.Scat == null || s.Int == null || s.Shel == null || s.Noise == null || s.Rip == null || s.SnowDn == null || s.SnowBlur == null
+                || s.Clamp.IsNull || s.NearClamp.IsNull || s.Tile.IsNull || s.Print.IsNull;
         if (s.Failed)
+        {
+            VkWxsDropPrograms(vk);
+            s.Tried = true;
+            s.Failed = true;
             log.Always("AlloyRenderer: a Vulkan weather surface stage was REFUSED (logged above) -- no snow field, wetness "
                      + "map, shelter cache or ripples on Vulkan this session; the lit stage keeps its per-fragment fallbacks");
+        }
         return !s.Failed;
     }
 
@@ -234,17 +265,41 @@ public sealed unsafe partial class AlloyRenderer
             }
         }
         float rate = Weather.RippleRateVk;
-        if (rate <= 0f) return;
+        if (rate <= 0f) { s.RipValid = false; s.RipTicks = 0; s.RipAccumDt = 0f; return; }
         int rs = Weather.RippleSizeVk;
-        if (s.RipTex.IsNull) s.RipTex = VkWxImage(vk, Format.Rg16F, rs, ImageUse.Storage, "vk weather ripple tile");
+        if (s.RipTex.IsNull)
+        {
+            s.RipTex = VkWxImage(vk, Format.Rg16F, rs, ImageUse.Storage, "vk weather ripple tile");
+            s.RipValid = false; s.RipTicks = 0; s.RipAccumDt = 0f;
+        }
         if (s.RipTex.IsNull) return;
+        long now = Stopwatch.GetTimestamp();
+        if (s.RipValid && s.RipTicks != 0)
+        {
+            float dt = (float)(now - s.RipTicks) / Stopwatch.Frequency;
+            s.RipTicks = now;
+            if (dt >= 0f && dt < 0.025f)
+            {
+                s.RipAccumDt += dt;
+                if (s.RipAccumDt < 0.025f) return;
+            }
+            s.RipAccumDt = 0f;
+        }
+        else
+        {
+            s.RipTicks = now;
+            s.RipAccumDt = 0f;
+        }
         VkDefStage rp = s.Rip!;
         int r;
         VkWxOpen(rp);
         try { Weather.WriteRippleVk(rp.Names, rate); }
         finally { r = VkWxClose(cl, rp); }
         if (r >= 0)
+        {
             VkWxDispatch(cl, rp, r, s.RipTex, default, rs / VkWxGroup, rs / VkWxGroup);
+            s.RipValid = true;
+        }
     }
 
     /// <summary>The print field: whole when the image is new, else only the rows a print touched since the last

@@ -221,7 +221,9 @@
     if (cxCoat > 0.0 && uCapture != 1 && uProbeMips > 0.0)
     {
         vec2 cab = CxEnvBrdf(NoV, sqrt(cxCoatRough));
-        vec3 cenv = CxProbeFetch(uProbe, vWorld, reflect(-V, N), sqrt(cxCoatRough) * (uProbeMips - 1.0));
+        vec3 cenv = uAreaAmbient;
+        if (vDepth < 25.0)
+            cenv = CxProbeFetch(uProbe, vWorld, reflect(-V, N), sqrt(cxCoatRough) * (uProbeMips - 1.0));
         // CX-188 split this out of the += so the twin can carry the factor as a transfer weight; it is the
         // same product, parenthesised
         vec3 cw = cenv * (cxCoat * (max(CX_DIELECTRIC_F0, cxFilmF0) * cab.x + cab.y)

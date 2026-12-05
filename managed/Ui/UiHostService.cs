@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Threading;
 using CX.Engine;
 using CX.Framework;
 using CX.Graphics;
@@ -41,9 +42,21 @@ public sealed unsafe class UiHostService : IExtenderService
             MenuGear.SelfCheck(log);
             UiDrawList.SelfCheck(log);
         });
-        TextRig.Init(log);   // the one glyph atlas every window draws from (null under run-demo: stbtt absent)
-        ApplyFont();         // ...baked at ui.font x GUI scale; declares the ui group
-        ApplyTypeface();     // the persisted ui.typeface, a no-op at default
+        TextRig.BeginBatch();
+        try
+        {
+            TextRig.Init(log);   // the one glyph atlas every window draws from (null under run-demo: stbtt absent)
+            ApplyFont();         // ...baked at ui.font x GUI scale; declares the ui group
+            ApplyTypeface();     // the persisted ui.typeface, a no-op at default
+        }
+        finally
+        {
+            if (!TextRig.EndBatch() && TextRig.BakedPx > 0f)
+            {
+                _appliedPx = TextRig.BakedPx;
+                Metrics.Scale = _appliedPx / Metrics.DesignFontPx;
+            }
+        }
         _getGuiScale = EngineFn.GetGuiScale;
         _resetStates = EngineFn.RiResetRenderStates;
         _bindBuffer = EngineFn.RiBindBuffer;
@@ -110,15 +123,22 @@ public sealed unsafe class UiHostService : IExtenderService
     private static readonly MenuGear _gear = new();
     private static Window? _gearWindow;
     private static VertexBatch? _gearBatch;
-    private static float _gearFacePx;
+    private static float _gearFacePx, _gearAskedPx;
     private static int _gearEpoch = -1;
     private static GlyphAtlas? _gearFace;
+    private static volatile bool _gearPending;
     private static long _gearLast;
     private static (int w, int h, float px) _gearAnchor;
 
     /// <summary>Where the gear lives: the main menu or the in-game Options panel (its follow-up) -- the two
     /// surfaces the settings panel has a door on.</summary>
     private static bool GearSurface => GameGate.AtMainMenu || GameGate.OptionsOpen;
+
+    /// <summary>True when the bottom-left settings gear is visible in the viewport.</summary>
+    internal static bool GearVisible => GearSurface && _gear.W > 0f && _gear.H > 0f;
+
+    /// <summary>Screen-space bounds of the bottom-left settings gear.</summary>
+    internal static (float X, float Y, float W, float H) GearRect => (_gear.X, _gear.Y, _gear.W, _gear.H);
 
     /// <summary>A press on the gear opens the panel (cold, input thread). Over the in-game Options panel its release then
     /// resumes the game, since some settings (the quickbar's hotkey editor) only work unpaused -- on the release, so the
@@ -138,7 +158,7 @@ public sealed unsafe class UiHostService : IExtenderService
     /// <summary>Close the in-game Options panel the way its Resume button does: the modal deactivate, whose close
     /// callback nulls <c>CGuiInGame</c>'s slot and clears the app's options-open flag. Re-walks the panel at the release;
     /// a no-op with no module loaded (the main menu's Options is a different panel, never this slot).</summary>
-    private static void ResumeFromOptions()
+    internal static void ResumeFromOptions()
     {
         CClientExoAppInternal intern = LiveInternal();
         CGuiInGame gui = intern.IsNull ? default : intern.InGameGui;
@@ -172,10 +192,31 @@ public sealed unsafe class UiHostService : IExtenderService
         if (!GearSurface) { _gear.Hovered = false; _gear.Bright = 0f; _gear.Spin = 0f; return; }
         if (_log == null || !(NullGl.Active || Gl.Init(_log)) || !TextRig.Ready) return;
         float px = MenuGear.FaceFor(Metrics.GameUiScale);
-        if (px != _gearFacePx || _gearEpoch != TextRig.AtlasEpoch)
+        int epoch = TextRig.AtlasEpoch;
+        if (_gearEpoch != epoch)
         {
-            _gearFace = TextRig.BakedIconFace(px) ?? TextRig.IconFace(px);
-            _gearFacePx = px; _gearEpoch = TextRig.AtlasEpoch;
+            _gearEpoch = epoch;
+            _gearFace = null;
+            _gearAskedPx = 0f;
+        }
+        if (_gearFace == null || px != _gearFacePx)
+        {
+            GlyphAtlas? baked = TextRig.BakedIconFace(px);
+            if (baked != null)
+            {
+                _gearFace = baked;
+                _gearFacePx = px;
+            }
+            else if (!_gearPending && px != _gearAskedPx)
+            {
+                _gearPending = true;
+                _gearAskedPx = px;
+                ThreadPool.QueueUserWorkItem(static p =>
+                {
+                    try { TextRig.IconFace(p); }
+                    finally { _gearPending = false; }
+                }, px, preferLocal: false);
+            }
         }
         if (_gearFace == null || !_gearFace.TryGet(MenuGear.Codepoint, out Glyph g) || g.W <= 0) return;
         int vw = TextRig.ViewportW, vh = TextRig.ViewportH;
@@ -333,7 +374,22 @@ public sealed unsafe class UiHostService : IExtenderService
         if (head)
         {
             RefreshGate();
-            SyncUiScale(); ApplyFont();   // every frame, not only in game -- the menu gear and panel honour the UI scale
+            SyncUiScale();
+            float want = WantFontPx();
+            if (want != _appliedPx && want != _fontSync.AttemptedPx)
+            {
+                float prevApplied = _appliedPx, prevScale = Metrics.Scale;
+                TextRig.BeginBatch();
+                try { ApplyFont(); }
+                finally
+                {
+                    if (!TextRig.EndBatch())
+                    {
+                        _appliedPx = TextRig.BakedPx > 0f ? TextRig.BakedPx : prevApplied;
+                        Metrics.Scale = _appliedPx > 0f ? _appliedPx / Metrics.DesignFontPx : prevScale;
+                    }
+                }
+            }
             TextRig.SampleViewport();     // every draw below reads the pair
         }
         long tUi = FrameZones.Now;
@@ -384,7 +440,7 @@ public sealed unsafe class UiHostService : IExtenderService
     private static void FrameStats()
     {
         long now = System.Diagnostics.Stopwatch.GetTimestamp();
-        MemorySettle.Frame(now, _log, CX.Alloy.AlloyRenderer.DropLoadCaches);
+        MemorySettle.Frame(now, _log, CX.Alloy.AlloyRenderer.DropLoadCaches, canCompact: CX.Alloy.LightmapBake.Held || !GameGate.InModule);
         if (_fsLast != 0 && GameGate.InModule)
         {
             long dt = now - _fsLast;
@@ -486,13 +542,18 @@ public sealed unsafe class UiHostService : IExtenderService
     private sealed class FontSyncState { public float AttemptedPx; }
     private static readonly FontSyncState _fontSync = new();
 
+    private static float WantFontPx()
+    {
+        float px = UiKnobs.Font.V * Metrics.GameUiScale;
+        return px < TextRig.MinFontPx ? TextRig.MinFontPx : px > TextRig.AtlasMaxPx ? TextRig.AtlasMaxPx : px;
+    }
+
     /// <summary>Bake the shared atlas at <c>ui.font × GUI scale</c> and publish <see cref="Metrics.Scale"/> from it.
     /// Runs on a <c>ui.font</c> set and once per in-game frame for the GUI-scale edge; reverts <see cref="Metrics.Scale"/>
     /// if the bake is refused so chrome and text stay aligned.</summary>
     internal static void ApplyFont()
     {
-        float px = UiKnobs.Font.V * Metrics.GameUiScale;
-        px = px < TextRig.MinFontPx ? TextRig.MinFontPx : px > TextRig.AtlasMaxPx ? TextRig.AtlasMaxPx : px;
+        float px = WantFontPx();
         if (px == _appliedPx || px == _fontSync.AttemptedPx) return;
         _fontSync.AttemptedPx = px;
         float prevScale = Metrics.Scale;
