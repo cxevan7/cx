@@ -14,7 +14,7 @@ public enum Op : byte
     BindIndexBuffer, Draw, DrawIndexed, DrawIndexedIndirect, Dispatch, CopyImage, BlitImage, UpdateBuffer, ZeroBuffer,
     PushConstants, BindVertexBuffer, DrawIndexedMulti, SetDepthState, SetRasterState, SetDepthRange, ReadImages,
     DrawIndirect, CopyImageToBuffer, ClearImage, GenerateMips, BeginLabel, EndLabel, Upscale, CopyBuffer,
-    DrawMeshTasks, DepthOfField, ClearDepthLayers, RayBuild,
+    DrawMeshTasks, DepthOfField, ClearDepthLayers,
 }
 
 /// <summary>An index element's width.</summary>
@@ -365,8 +365,6 @@ public sealed class CommandList : IDisposable
     public void ClearDepthLayers(in ClearDepthCmd c) { Head(Op.ClearDepthLayers); Put(c); Sent(); }
     /// <summary>One FSR 3.1 upscale; the device must have said <c>FsrReady</c> for these sizes first.</summary>
     public void Upscale(in UpscaleCmd c) { Head(Op.Upscale); Put(c); Sent(); }
-    /// <summary>The ray-traced scene's pending builds and this frame's top level (VkBackend.RtTlas); outside a render pass.</summary>
-    public void RayBuild() { Head(Op.RayBuild); Sent(); }
     /// <summary>One depth of field; the device must have said <c>DofReady</c> for this colour's size first.</summary>
     public void DepthOfField(in DofCmd c) { Head(Op.DepthOfField); Put(c); Sent(); }
     /// <summary><paramref name="i"/>'s mips past the base filled from it by linear blits, outside a pass; the image needs
