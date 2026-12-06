@@ -14,9 +14,18 @@ const float CX_SNOWL_SINK = 0.3;
 vec2 CxSnowGroundAt(vec2 p)
 {
     if (uSnowGroundXf.w < 0.5) return vec2(0.0);
-    vec2 uv = (p - uSnowGroundXf.xy) * uSnowGroundXf.z / vec2(textureSize(uSnowGround, 0));
+    vec2 size = vec2(textureSize(uSnowGround, 0));
+    vec2 uv = (p - uSnowGroundXf.xy) * uSnowGroundXf.z / size;
     if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return vec2(0.0);
-    return textureLod(uSnowGround, uv, 0.0).rg;
+    // a cubic B-spline in four bilinear taps: linear alone creased the surface at every 25 cm texel
+    vec2 t = uv * size - 0.5, i = floor(t), f = t - i;
+    vec2 f2 = f * f, f3 = f2 * f;
+    vec2 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0, w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+    vec2 w2 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0, w3 = f3 / 6.0;
+    vec2 g0 = w0 + w1, g1 = w2 + w3;
+    vec2 h0 = (i - 0.5 + w1 / g0) / size, h1 = (i + 1.5 + w3 / g1) / size;
+    return g0.y * (g0.x * textureLod(uSnowGround, vec2(h0.x, h0.y), 0.0).rg + g1.x * textureLod(uSnowGround, vec2(h1.x, h0.y), 0.0).rg)
+         + g1.y * (g0.x * textureLod(uSnowGround, vec2(h0.x, h1.y), 0.0).rg + g1.x * textureLod(uSnowGround, vec2(h1.x, h1.y), 0.0).rg);
 }
 
 /// How deep the print field is pressed at <c>p</c> (0..1), and the rim of snow pushed up beside it.
@@ -52,8 +61,8 @@ vec4 CxSnowSurface(vec2 p, float open, bool carve)
         packed = c.x;
         d = d * (1.0 - c.x * uSnowDepthP.y) + d * c.y * uSnowDepthP.z;
     }
-    // only snow too thin to draw sinks out of sight: a print's floor is packed snow, not a hole to the ground
-    float top = base >= uSnowDepthP.w ? g.x + d : g.x - CX_SNOWL_SINK;
+    // only snow too thin to draw sinks out of sight, on a ramp rather than a step: a print's floor is packed snow, not a hole to the ground
+    float top = mix(g.x - CX_SNOWL_SINK, g.x + d, smoothstep(0.0, uSnowDepthP.w, base));
     return vec4(top, d, packed, g.x);
 }
 #endif
