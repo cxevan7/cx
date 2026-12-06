@@ -47,7 +47,7 @@ internal static unsafe class SnowLayer
     private const float CarveShare = 0.85f;
     /// <summary>The bank a print or a furrow pushes up beside it, as a share of the depth, and how far out its near and
     /// far taps read: the near ring shapes a print's lip, the far one a wading body's banks.</summary>
-    private const float RimShare = 0.6f, RimM = 0.08f, BankM = 0.2f;
+    private const float RimShare = 1.0f, RimM = 0.08f, BankM = 0.26f;
     /// <summary>The thinnest layer drawn: under it the ground's own snow cover shading carries the look, and a layer
     /// this close to the ground would fight its mesh.</summary>
     private const float MinLayerM = 0.02f;
