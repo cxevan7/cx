@@ -17,13 +17,43 @@ const vec3 CX_SNOWL_DEEP_BLUE = vec3(0.70, 0.82, 1.0);
 /// How much light packed snow loses: a trodden print is a grey hollow, not a white one.
 const float CX_SNOWL_PACKED_DARK = 0.22;
 
+/// Snow grains per metre on fresh snow, and the chunkier clumps kicked up on a print's wall and bank.
+const float CX_SNOWL_GRAIN_CELLS = 90.0;
+const float CX_SNOWL_CLUMP_CELLS = 28.0;
+
 float CxSnowHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+
+/// Round lumps of snow, one per cell of <c>cells</c> a metre, each a dome about a quarter of its cell tall: x = how
+/// high on its dome p sits (0 in the gaps), yz = the dome's slope, w = the lump's own random brightness.
+vec4 CxSnowLumps(vec2 p, float cells)
+{
+    vec2 q = p * cells, i = floor(q), f = q - i;
+    float d1 = 8.0;
+    vec2 v1 = vec2(0.0), id = i;
+    for (int y = -1; y <= 1; y++)
+    for (int x = -1; x <= 1; x++)
+    {
+        vec2 o = vec2(x, y), at = i + o;
+        vec2 v = f - (o + 0.1 + 0.8 * vec2(CxSnowHash(at), CxSnowHash(at + 11.3)));
+        float d = dot(v, v);
+        if (d < d1) { d1 = d; v1 = v; id = at; }
+    }
+    const float R2 = 0.5625;   // the dome's radius (0.75 cells) squared: lumps touch, gaps stay between them
+    if (d1 >= R2) return vec4(0.0, 0.0, 0.0, CxSnowHash(id + 5.1));
+    // height 0.25/cells * (1 - d1/R2): its slope per metre doesn't depend on the lump's size
+    return vec4(1.0 - d1 / R2, -0.5 * v1 / R2, CxSnowHash(id + 5.1));
+}
+
+/// How much of a lump field to keep at this pixel: gone before a lump would be under two pixels across.
+float CxSnowLumpFade(float pxPerM, float cells) { return 1.0 - smoothstep(0.25, 0.5, cells / max(pxPerM, 1e-3)); }
 
 /// The fine relief at p: wind ripples (the noise's mound channel) over a finer grain.
 float CxSnowDetail(vec2 p, float lod) { vec4 n = CxWxNoise(p, lod); return n.w * 0.7 + n.y * 0.3; }
 
 void main()
 {
+    // pixels per metre, taken before any discard so the quad's derivatives stay whole
+    float pxPerM = 1.0 / max(max(fwidth(vWorld.x), fwidth(vWorld.y)), 1e-5);
     float kh = 1.0;
     if (uViz == 0)
     {
@@ -31,6 +61,17 @@ void main()
         if (kh < 0.0) discard;
     }
     vec3 N = normalize(vNrm);
+    // the prints' relief per pixel, smooth across the field's texels: the grid's own normal sawed a print's wall
+    float packed = vPacked, kicked = 0.0;
+    if (vCarve > 0.5 && vBase > 0.0)
+    {
+        vec4 c = CxSnowCarve(vWorld.xy);
+        packed = c.x;
+        // a print's wall and the bank thrown up beside it are broken snow, clumped -- its floor is pressed smooth
+        kicked = clamp(c.y * 4.0 + length(c.zw) * 0.04, 0.0, 1.0) * (1.0 - c.x * 0.6);
+        vec2 slope = -N.xy / max(N.z, 0.05) + vBase * c.zw;
+        N = normalize(vec3(-slope, 1.0));
+    }
     vec3 V = normalize(uEyePos - vWorld);
     float lod = CxWxNoiseLod(vDepth * 0.0015);
     vec4 nz = CxWxNoise(vWorld.xy, lod);
@@ -42,15 +83,34 @@ void main()
         const float de = 0.06;
         float h0 = CxSnowDetail(vWorld.xy, lod);
         vec2 grad = vec2(CxSnowDetail(vWorld.xy + vec2(de, 0.0), lod) - h0, CxSnowDetail(vWorld.xy + vec2(0.0, de), lod) - h0) / de;
-        float k = CX_SNOWL_DETAIL * near01 * (1.0 - vPacked) * 0.08;
+        float k = CX_SNOWL_DETAIL * near01 * (1.0 - packed) * 0.08;
         N = normalize(N - vec3(grad * k, 0.0));
         cavity = clamp(0.55 - h0, 0.0, 1.0) * near01;
     }
+    // the snow as many grains rather than one mush: fine grains everywhere, coarse clumps where it was kicked up,
+    // the gaps between them bluer and each lump its own shade
+    float grainK = CxSnowLumpFade(pxPerM, CX_SNOWL_GRAIN_CELLS) * (1.0 - packed * 0.7);
+    float clumpK = CxSnowLumpFade(pxPerM, CX_SNOWL_CLUMP_CELLS) * kicked;
+    float lumpShade = 1.0;
+    if (grainK > 0.0)
+    {
+        vec4 gr = CxSnowLumps(vWorld.xy, CX_SNOWL_GRAIN_CELLS);
+        N = normalize(N - vec3(gr.yz * 0.6 * grainK, 0.0));
+        cavity += (1.0 - gr.x) * 0.25 * grainK;
+        lumpShade += (gr.w - 0.5) * 0.06 * grainK;
+    }
+    if (clumpK > 0.0)
+    {
+        vec4 cl = CxSnowLumps(vWorld.xy, CX_SNOWL_CLUMP_CELLS);
+        N = normalize(N - vec3(cl.yz * 1.2 * clumpK, 0.0));
+        cavity += (1.0 - cl.x) * 0.45 * clumpK;
+        lumpShade += (cl.w - 0.5) * 0.1 * clumpK;
+    }
     // the snow's own albedo knob, broken a little by the ground variation noise, and greyed where pressed
     float vary = 1.0 - uSnowLight.w * (nz.z - 0.5) * 0.25;
-    vec3 albedo = vec3(0.93, 0.95, 1.0) * clamp(uWeatherLook.y, 0.0, 1.0) * vary * (1.0 - CX_SNOWL_PACKED_DARK * vPacked);
+    vec3 albedo = vec3(0.93, 0.95, 1.0) * clamp(uWeatherLook.y, 0.0, 1.0) * vary * lumpShade * (1.0 - CX_SNOWL_PACKED_DARK * packed);
     // light that travelled through snow comes out blue: deepest in a packed print, a little in a ripple's trough
-    albedo *= mix(vec3(1.0), CX_SNOWL_DEEP_BLUE, clamp(vPacked * 0.8 + cavity * 0.35, 0.0, 1.0));
+    albedo *= mix(vec3(1.0), CX_SNOWL_DEEP_BLUE, clamp(packed * 0.8 + cavity * 0.35, 0.0, 1.0));
     float ndlRaw = dot(N, uAreaDir);
     float ndl = max(ndlRaw, 0.0);
     bool near = vDepth <= uShade;
@@ -81,12 +141,12 @@ void main()
         float hue = CxSnowHash(cellId + 5.3);
         vec3 tint = hue < 0.45 ? vec3(1.0) : hue < 0.8 ? CX_SNOWL_GLINT_ICE : CX_SNOWL_GLINT_CYAN;
         float skyTwinkle = pow(clamp(dot(facet, V), 0.0, 1.0), CX_SNOWL_GLINT_POWER * 2.0) * 0.25;
-        lit += (uAreaDiffuse * sh * g * 6.0 + uFogSkyColor * skyView * skyTwinkle) * tint * uSnowLook.x * (1.0 - vPacked) * near01;
+        lit += (uAreaDiffuse * sh * g * 6.0 + uFogSkyColor * skyView * skyTwinkle) * tint * uSnowLook.x * (1.0 - packed) * near01;
     }
     // the probe at a rough snow's weight: a soft sheen at grazing angles, no mirror
     if (uProbeMips > 0.0)
     {
-        float rough = mix(0.75, 0.55, vPacked);
+        float rough = mix(0.75, 0.55, packed);
         vec3 R = reflect(-V, N);
         vec2 ab = CxEnvBrdf(max(dot(N, V), 1e-3), sqrt(rough));
         float w = min((CX_DIELECTRIC_F0 * ab.x + ab.y) * uProbeGain, 1.0);
