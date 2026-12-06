@@ -10,38 +10,53 @@ const float CX_SNOWL_GLINT_POWER = 90.0;
 const vec3 CX_SNOWL_GLINT_ICE = vec3(0.62, 0.82, 1.0);
 const vec3 CX_SNOWL_GLINT_CYAN = vec3(0.72, 1.0, 0.98);
 /// The fine relief's strength (wind ripples and grain), and the distance it fades out over, metres.
-const float CX_SNOWL_DETAIL = 0.55;
+const float CX_SNOWL_DETAIL = 0.8;
 const float CX_SNOWL_DETAIL_FADE_M = 30.0;
 /// The blue of light scattered deep in snow: what fills prints, troughs and the shade.
 const vec3 CX_SNOWL_DEEP_BLUE = vec3(0.70, 0.82, 1.0);
 /// How much light packed snow loses: a trodden print is a grey hollow, not a white one.
 const float CX_SNOWL_PACKED_DARK = 0.22;
 
-/// Snow grains per metre on fresh snow, and the chunkier clumps kicked up on a print's wall and bank.
-const float CX_SNOWL_GRAIN_CELLS = 90.0;
-const float CX_SNOWL_CLUMP_CELLS = 28.0;
+/// Lump fields as (per metre, share of cells holding one, slope strength): fine grains and soft drifted bumps on
+/// all snow, and coarse and middling clumps where a print's wall and bank were kicked up.
+const vec3 CX_SNOWL_GRAIN = vec3(90.0, 1.0, 0.6);
+const vec3 CX_SNOWL_BUMP = vec3(9.0, 0.45, 0.4);
+const vec3 CX_SNOWL_CLUMP = vec3(20.0, 0.8, 0.75);
+const vec3 CX_SNOWL_CRUMB = vec3(48.0, 0.85, 0.5);
 
 float CxSnowHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+vec4 CxSnowHash4(vec2 p)
+{
+    return fract(sin(vec4(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)), dot(p, vec2(419.2, 371.9)), dot(p, vec2(91.7, 47.3)))) * 43758.5453);
+}
 
-/// Round lumps of snow, one per cell of <c>cells</c> a metre, each a dome about a quarter of its cell tall: x = how
-/// high on its dome p sits (0 in the gaps), yz = the dome's slope, w = the lump's own random brightness.
-vec4 CxSnowLumps(vec2 p, float cells)
+/// Lumps of snow on a grid of <c>cells</c> a metre, <c>keep</c> of the cells holding one: each its own size, squashed
+/// and turned at random, overlapping where they meet (the highest wins). x = how high on its lump p sits (0 in the
+/// gaps, 1 on the biggest's crown), yz = the slope there, w = the lump's own random brightness.
+vec4 CxSnowLumps(vec2 p, float cells, float keep)
 {
     vec2 q = p * cells, i = floor(q), f = q - i;
-    float d1 = 8.0;
-    vec2 v1 = vec2(0.0), id = i;
+    vec4 best = vec4(0.0, 0.0, 0.0, 0.5);
     for (int y = -1; y <= 1; y++)
     for (int x = -1; x <= 1; x++)
     {
         vec2 o = vec2(x, y), at = i + o;
-        vec2 v = f - (o + 0.1 + 0.8 * vec2(CxSnowHash(at), CxSnowHash(at + 11.3)));
-        float d = dot(v, v);
-        if (d < d1) { d1 = d; v1 = v; id = at; }
+        vec4 a = CxSnowHash4(at), b = CxSnowHash4(at + 17.3);
+        if (b.y > keep) continue;
+        vec2 v = f - (o + 0.1 + 0.8 * a.xy);
+        float r = mix(0.45, 0.95, a.z * a.z);   // mostly small, a few big ones
+        float cs = cos(a.w * 6.2832), sn = sin(a.w * 6.2832), sq = mix(0.55, 1.0, b.x);
+        vec2 u = vec2(cs * v.x + sn * v.y, -sn * v.x + cs * v.y);
+        u.y /= sq;
+        float d = dot(u, u) / (r * r);
+        float h = r * (1.0 - d);
+        if (d >= 1.0 || h <= best.x * 0.95) continue;
+        // its height is 0.3/cells * h metres; the slope per metre then doesn't depend on the grid
+        vec2 m = vec2(u.x, u.y / sq);
+        best = vec4(h, -0.6 * vec2(cs * m.x - sn * m.y, sn * m.x + cs * m.y) / r, b.z);
     }
-    const float R2 = 0.5625;   // the dome's radius (0.75 cells) squared: lumps touch, gaps stay between them
-    if (d1 >= R2) return vec4(0.0, 0.0, 0.0, CxSnowHash(id + 5.1));
-    // height 0.25/cells * (1 - d1/R2): its slope per metre doesn't depend on the lump's size
-    return vec4(1.0 - d1 / R2, -0.5 * v1 / R2, CxSnowHash(id + 5.1));
+    best.x /= 0.95;
+    return best;
 }
 
 /// How much of a lump field to keep at this pixel: gone before a lump would be under two pixels across.
@@ -89,22 +104,18 @@ void main()
     }
     // the snow as many grains rather than one mush: fine grains everywhere, coarse clumps where it was kicked up,
     // the gaps between them bluer and each lump its own shade
-    float grainK = CxSnowLumpFade(pxPerM, CX_SNOWL_GRAIN_CELLS) * (1.0 - packed * 0.7);
-    float clumpK = CxSnowLumpFade(pxPerM, CX_SNOWL_CLUMP_CELLS) * kicked;
     float lumpShade = 1.0;
-    if (grainK > 0.0)
+    float fresh = 1.0 - packed * 0.7;
+    // per field: (cells, keep, slope strength, how blue its gaps go); grains and bumps on fresh snow, clumps where kicked
+    vec4 fields[4] = vec4[4](vec4(CX_SNOWL_GRAIN, 0.25), vec4(CX_SNOWL_BUMP, 0.1), vec4(CX_SNOWL_CLUMP, 0.45), vec4(CX_SNOWL_CRUMB, 0.3));
+    for (int k = 0; k < 4; k++)
     {
-        vec4 gr = CxSnowLumps(vWorld.xy, CX_SNOWL_GRAIN_CELLS);
-        N = normalize(N - vec3(gr.yz * 0.6 * grainK, 0.0));
-        cavity += (1.0 - gr.x) * 0.25 * grainK;
-        lumpShade += (gr.w - 0.5) * 0.06 * grainK;
-    }
-    if (clumpK > 0.0)
-    {
-        vec4 cl = CxSnowLumps(vWorld.xy, CX_SNOWL_CLUMP_CELLS);
-        N = normalize(N - vec3(cl.yz * 1.2 * clumpK, 0.0));
-        cavity += (1.0 - cl.x) * 0.45 * clumpK;
-        lumpShade += (cl.w - 0.5) * 0.1 * clumpK;
+        float w = CxSnowLumpFade(pxPerM, fields[k].x) * (k < 2 ? fresh : kicked);
+        if (w <= 0.0) continue;
+        vec4 l = CxSnowLumps(vWorld.xy, fields[k].x, fields[k].y);
+        N = normalize(N - vec3(l.yz * fields[k].z * w, 0.0));
+        cavity += (1.0 - l.x) * fields[k].w * w;
+        lumpShade += (l.w - 0.5) * 0.08 * w;
     }
     // the snow's own albedo knob, broken a little by the ground variation noise, and greyed where pressed
     float vary = 1.0 - uSnowLight.w * (nz.z - 0.5) * 0.25;
