@@ -49,6 +49,11 @@ internal static unsafe partial class NuiJsonRead
                 check.Expect(FindBind(tree, "pitch", abi) == IntPtr.Zero, abi.Name + ": a name no leaf has finds nothing");
             }
             check.Expect(Dump(Num(mem, 9, 0), StdAbi.Gcc) == null, "a value of an unknown type ends the dump");
+            byte[] dash = System.Text.Encoding.UTF8.GetBytes(new string('a', 199) + "\u2014tail");
+            int cut = CxEvent.Utf8Cut(dash, 200);
+            check.Expect(cut == 199 && System.Text.Encoding.UTF8.GetString(dash, 0, cut) == new string('a', 199),
+                         "a cut that would split a character stops before it: a server aborts on broken UTF-8");
+            check.Expect(CxEvent.Utf8Cut(new byte[] { 0x61, 0x62 }, 200) == 2, "text under the limit is kept whole");
         }
         finally { foreach (IntPtr p in mem) NativeMemory.Free((void*)p); }
         log.Info(check.Ok ? "NuiJsonRead.SelfCheck: passed" : "NuiJsonRead.SelfCheck: FAILED");

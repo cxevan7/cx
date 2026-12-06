@@ -18,7 +18,7 @@ internal static class VkPrograms
     internal enum Id
     {
         Fullbright, Lit, LitDeferred, LitBlended, Depth, DepthKey, DepthFeat, FullbrightGlow, LitGlow, SkyDome, Decal, Water, HighlightMask, Motion, Grass,
-        GrassBlade, GrassDepth, GrassBladeDepth, GrassMotion, GrassBladeMotion,
+        GrassBlade, GrassDepth, GrassBladeDepth, GrassMotion, GrassBladeMotion, SnowLayer,
     }
 
     /// <summary>The define a glow-layer twin compiles under.</summary>
@@ -77,6 +77,15 @@ internal static class VkPrograms
         return u;
     }
 
+    /// <summary>The snow layer's two stages: Alloy's own, not an override point.</summary>
+    private const string SnowLayerVs = "cx_snowl_vs.glsl", SnowLayerFs = "cx_snowl_fs.glsl";
+
+    /// <summary><see cref="Units"/> plus the snow layer's ground map.</summary>
+    internal static readonly IReadOnlyDictionary<string, uint> SnowUnits = new Dictionary<string, uint>(Units) { ["uSnowGround"] = SnowLayerGroundUnit };
+
+    /// <summary>The unit the snow layer's ground map sits on, as its library declares it.</summary>
+    internal const uint SnowLayerGroundUnit = 28;
+
     /// <summary>Is <paramref name="id"/> one of the grass pass's programs, which bind the grass sampler table?</summary>
     private static bool IsGrass(Id id) => id is Id.Grass or Id.GrassBlade or Id.GrassDepth or Id.GrassBladeDepth or Id.GrassMotion or Id.GrassBladeMotion;
 
@@ -130,6 +139,8 @@ internal static class VkPrograms
                 if (GrassField.VkDepthTexts(k, id is Id.GrassMotion or Id.GrassBladeMotion, log) is not { } t) return null;
                 return (Final(GrassField.VkInstanced(t.Vs), log, what, true), Final(t.Fs, log, what, true));
             }
+            case Id.SnowLayer:
+                return (Final(ShaderSource.Get(SnowLayerVs), log, what, true), Final(ShaderSource.Get(SnowLayerFs), log, what, true));
             case Id.Motion:
                 return (Final(AlloyRenderer.MotionVs, log, what, true), Final(AlloyRenderer.MotionFs, log, what, true));
             case Id.HighlightMask:
@@ -168,7 +179,7 @@ internal static class VkPrograms
         string fs = id is Id.Water or Id.Lit or Id.LitDeferred or Id.LitGlow or Id.Decal
                     && AlloyDevice.VulkanMade is { RayTracing: true } && Renderer.RayTrace.Boot
                     ? AlloyRenderer.RtVariant(t.Fs) : t.Fs;
-        return WorldDepth.Translate(t.Vs, fs, IsGrass(id) ? GrassField.VkUnits : Units, pull: Pulled(id));
+        return WorldDepth.Translate(t.Vs, fs, IsGrass(id) ? GrassField.VkUnits : id == Id.SnowLayer ? SnowUnits : Units, pull: Pulled(id));
     }
 
     /// <summary>Does program <paramref name="id"/> draw wash batches, and so take <see cref="WorldDepth.Pull"/>? The

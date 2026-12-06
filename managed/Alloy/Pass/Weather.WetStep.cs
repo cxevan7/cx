@@ -18,7 +18,7 @@ internal static unsafe partial class Weather
     /// <summary>surfacemat.2da rows that sound dry and lie open to the weather: Dirt 1, Grass 3, Stone 4, Wood 5,
     /// Metal 10, Leaves 14, Sand 20, StoneBridge 22. ponytail: stock row ids; a server that renumbers surfacemat.2da
     /// gets the dry sound on the moved rows, read the <c>Label</c> column if one ever does.</summary>
-    private const ulong DrySurfaces = (1UL << 1) | (1UL << 3) | (1UL << 4) | (1UL << 5) | (1UL << 10) | (1UL << 14) | (1UL << 20) | (1UL << 22);
+    internal const ulong DrySurfaces = (1UL << 1) | (1UL << 3) | (1UL << 4) | (1UL << 5) | (1UL << 10) | (1UL << 14) | (1UL << 20) | (1UL << 22);
     /// <summary>Wetness from which a step sounds wet: the ground reads wet well before it pools.</summary>
     private const float WetStepMin = 0.35f;
     /// <summary>Snow cover from which a step sounds of snow: the ground reads white well before it drifts.</summary>
