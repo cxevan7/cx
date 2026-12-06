@@ -1,4 +1,5 @@
 using System;
+using System.Numerics;
 using CX.Alloy.Mdl;
 
 namespace CX.Alloy.Db;
@@ -37,6 +38,7 @@ public static unsafe partial class DbAnim
 
     private static void GiveBlock(int i)
     {
+        _runN[i] = 0;
         int b = cxrs_anim_pool_give_block(_animPool, i);
         if (b >= 0) ClearBlock(b);
     }
@@ -51,6 +53,7 @@ public static unsafe partial class DbAnim
     {
         NativeRemoveOutcome r;
         if (cxrs_anim_pool_remove(_animPool, i, k, &r) == 0) return;
+        _runN[i] = r.NewN;
         int n = r.OldN;
         int b = r.Block * MaxRuns;
         for (int j = k; j < n - 1; j++)
@@ -79,6 +82,8 @@ public static unsafe partial class DbAnim
                            + "animate. Raise DbAnim.MaxBlocks; counted as REFUSED play(s) on [dbanim].");
             return false;
         }
+        _runN[i] = ins.NewN;
+        _runPool.EnsureBlocks(ins.Block + 1);
         if (ins.Overflowed != 0)
         {
             _queueFull++;
@@ -97,6 +102,7 @@ public static unsafe partial class DbAnim
             _rFlags[b + j] = _rFlags[b + j - 1]; _rDone[b + j] = _rDone[b + j - 1];
         }
         _flags[i] |= ObjAnim.PoseOwed;
+        ActiveAdd(i);
         return true;
     }
 
@@ -408,12 +414,11 @@ public static unsafe partial class DbAnim
 
             // The FIELD, not the rate cached at the top: an event fired above may have changed it.
             bool reverse = _rRate[s] < 0f;
-            Pose(obj, anim, s, Weight(i, w));
+            bool changed = Pose(obj, anim, s, Weight(i, w), out bool xform);
             float from = _rPrev[s], to = _rTime[s];
             if (!FireEvents(obj, anim, from, to, reverse)) return false;
             _runs++;
-            Moved(i);
-            SceneDb.Objects.Mark(i, Dirty.Anim);
+            if (changed && xform) SceneDb.Objects.Mark(i, Dirty.Anim);
             if (!SceneDb.Objects.Valid(obj)) return false;
         }
         return true;
@@ -492,5 +497,112 @@ public static unsafe partial class DbAnim
         if (m == null) return;
         _addIn[obj.Index] = null;
         ModelCache.Release(m);
+    }
+
+    /// <summary>Collect add-in animation model names whose supermodel chain intersects <paramref name="keys"/>.</summary>
+    internal static bool CollectAddInSuperDependents(HashSet<string> keys)
+    {
+        bool added = false;
+        int high = SceneDb.Objects.High;
+        for (int o = 1; o < high; o++)
+        {
+            if (!SceneDb.Objects.LiveAt(o)) continue;
+            ModelDef? m = _addIn[o];
+            if (m == null || keys.Contains(m.Name)) continue;
+            for (ModelDef? cur = m; cur != null; cur = cur.Super)
+            {
+                if ((!ReferenceEquals(cur, m) && keys.Contains(cur.Name))
+                    || (cur.SuperName.Length > 0 && keys.Contains(cur.SuperName)))
+                {
+                    if (keys.Add(m.Name)) added = true;
+                    break;
+                }
+            }
+        }
+        return added;
+    }
+
+    /// <summary>Collect every live <c>_addIn</c> model instance matching <paramref name="key"/>.</summary>
+    internal static void CollectLiveAddIns(string key, HashSet<ModelDef> into)
+    {
+        int high = SceneDb.Objects.High;
+        for (int o = 1; o < high; o++)
+        {
+            if (!SceneDb.Objects.LiveAt(o)) continue;
+            ModelDef? m = _addIn[o];
+            if (m != null && string.Equals(m.Name, key, StringComparison.OrdinalIgnoreCase))
+                into.Add(m);
+        }
+    }
+
+    /// <summary>Rebind every queued or add-in animation run on <paramref name="obj"/> against its current model
+    /// and add-in chain after a model hot-reload, updating clip lengths and clamping/wrapping active playheads.</summary>
+    internal static void RebindActiveRuns(DbId obj)
+    {
+        if (!SceneDb.Objects.Valid(obj)) return;
+        int i = obj.Index;
+        int n = _runN[i];
+        if (n <= 0) return;
+        for (int k = n - 1; k >= 0; k--)
+        {
+            int s = Slot(i, k);
+            AnimDef? oldAnim = _rAnim[s];
+            if (oldAnim == null) continue;
+            AnimDef? next = Find(i, oldAnim.Name, out _, out float scale);
+            if (next == null)
+            {
+                Remove(i, k, count: false);
+                continue;
+            }
+            _rAnim[s] = next;
+            _rPosScale[s] = scale;
+            bool loop = (_rFlags[s] & RunFlags.Loop) != 0;
+            if (next.Length <= 0f)
+            {
+                _rTime[s] = 0f;
+                _rPrev[s] = 0f;
+            }
+            else if (loop)
+            {
+                if (_rTime[s] < 0f)
+                {
+                    _rTime[s] = 0f;
+                    _rPrev[s] = 0f;
+                }
+                else
+                {
+                    float t = _rTime[s] % next.Length;
+                    _rTime[s] = t;
+                    _rPrev[s] = t;
+                }
+            }
+            else
+            {
+                _rTime[s] = Math.Clamp(_rTime[s], 0f, next.Length);
+                _rPrev[s] = Math.Clamp(_rPrev[s], 0f, next.Length);
+            }
+        }
+        _flags[i] |= ObjAnim.PoseOwed;
+    }
+
+    /// <summary>Replace every live <c>_addIn</c> holding <paramref name="oldDef"/> with <paramref name="newDef"/>
+    /// and rebind active animations.</summary>
+    internal static int ReloadAddIn(ModelDef oldDef, ModelDef newDef)
+    {
+        int high = SceneDb.Objects.High, n = 0;
+        for (int o = 1; o < high; o++)
+        {
+            if (!SceneDb.Objects.LiveAt(o) || !ReferenceEquals(_addIn[o], oldDef)) continue;
+            if (ModelCache.Holds(newDef) && !ModelCache.TryAddRef(newDef)) continue;
+            _addIn[o] = newDef;
+            if (ModelCache.Holds(oldDef)) ModelCache.Release(oldDef);
+            DbId id = SceneDb.Objects.IdAt(o);
+            TreeBumped(id);
+            RebindActiveRuns(id);
+            ScanTree(o);
+            Moved(o);
+            n++;
+        }
+        return n;
     }
 }

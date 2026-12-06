@@ -1635,6 +1635,7 @@ impl DbTable {
     }
 
     /// Allocate `count` contiguous live slots from a power-of-two chunk (size-class bin or `high`).
+    /// With its own bin empty and `high` at the cap, it takes the smallest free chunk of a bigger class whole.
     /// Returns `Some(first)` on success, or `None` when refused (count invalid, past max class, or full).
     #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(r =>
         requires
@@ -1646,9 +1647,10 @@ impl DbTable {
                 None => final(self).live == old(self).live && final(self).range_held == old(self).range_held,
                 Some(first) => {
                     let c = class_of_spec(count as int);
-                    let chunk_cap = spec_pow2(c);
+                    let chunk_cap = final(self).range_cap@[first as int] as int;
                     count > 0
                     && c < RANGE_CLASSES as int
+                    && (exists|k: int| c <= k < RANGE_CLASSES as int && chunk_cap == spec_pow2(k))
                     && 1 <= first as int
                     && (first as int) + chunk_cap <= final(self).high as int
                     && final(self).range_cap@[first as int] as int == chunk_cap
@@ -1673,18 +1675,39 @@ impl DbTable {
         if c >= RANGE_CLASSES {
             return None;
         }
-        let chunk_cap = pow2(c);
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_class_of_spec_eq(count as int, c as int);
         }
-        let first = if !self.range_free[c].is_empty() {
-            self.alloc_range_from_bin(c, chunk_cap)
-        } else {
-            if chunk_cap > self.cap - self.high {
+        // A long session strands free chunks in the bins of other classes while singles pin `high`
+        // near the cap; a bigger free chunk serves whole (its tail stays dead) rather than refusing.
+        let mut k = c;
+        if self.range_free[c].is_empty() && pow2(c) > self.cap - self.high {
+            k = c + 1;
+            while k < RANGE_CLASSES && self.range_free[k].is_empty() {
+                #[cfg(verus_keep_ghost)]
+                verus_builtin_macros::verus_proof_expr!({
+                    verus_builtin::invariant([
+                        c < k <= RANGE_CLASSES,
+                        self.range_free@.len() == RANGE_CLASSES as int,
+                    ]);
+                    verus_builtin::decreases(RANGE_CLASSES - k);
+                });
+                k += 1;
+            }
+            if k >= RANGE_CLASSES {
                 return None;
             }
-            self.alloc_range_from_high(c, chunk_cap)
+        }
+        let chunk_cap = pow2(k);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_pow2_mono(c as int, k as int);
+        }
+        let first = if !self.range_free[k].is_empty() {
+            self.alloc_range_from_bin(k, chunk_cap)
+        } else {
+            self.alloc_range_from_high(k, chunk_cap)
         };
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -1745,6 +1768,11 @@ impl DbTable {
             }
             self.mark(idx, DIRTY_CREATED);
             idx += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(c as int <= k as int && (k as int) < RANGE_CLASSES as int
+                && self.range_cap@[first as int] as int == spec_pow2(k as int));
         }
         Some(first)
     }
@@ -2402,6 +2430,31 @@ mod tests {
         assert_ne!(a2, a);
         assert!(t.valid(a2));
         assert!(!t.valid(a));
+    }
+
+    #[test]
+    fn full_table_borrows_a_bigger_free_chunk() {
+        // A long session: a size-8 chunk freed below a single that pins `high` at the cap.
+        let mut t = DbTable::new(17);
+        let big = t.alloc_range(8).unwrap();
+        let small = t.alloc_range(4).unwrap();
+        let pin = t.alloc();
+        while t.high < t.cap {
+            assert_ne!(t.alloc(), 0);
+        }
+        assert_ne!(pin, 0);
+        t.free_range(big);
+        // bin 2 (size 4) is empty and `high` is full: the size-8 chunk serves whole
+        let r = t.alloc_range(3).unwrap();
+        assert_eq!(r, big);
+        assert_eq!(t.range_cap[r], 8);
+        assert_eq!(t.range_held, 12);
+        // freed, it goes back to its own bin, not the size-4 one
+        t.free_range(r);
+        assert_eq!(t.alloc_range(8).unwrap(), big);
+        // nothing bigger is free: refused as before
+        assert!(t.alloc_range(2).is_none());
+        let _ = small;
     }
 
     #[test]

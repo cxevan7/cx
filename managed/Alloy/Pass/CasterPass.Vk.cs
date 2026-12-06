@@ -64,6 +64,7 @@ public sealed unsafe partial class CasterPass
         public VkCastProg? Plain, Mask;
         /// <summary>The three cut kinds' loose blocks, one after another at the device's alignment.</summary>
         public BufferId Cuts;
+        public long CutCap;
         public int CutStride;
         public readonly VertexLayoutId[] Layouts = new VertexLayoutId[MeshArena.Formats];
         /// <summary>Views this frame's flush rendered, and chunks it took.</summary>
@@ -101,7 +102,27 @@ public sealed unsafe partial class CasterPass
     {
         int n = _vk.Queued;
         _vk.Queued = 0;
-        if (!VkArmed) return true;
+        if (_vk.Plain == null && !_vk.Failed && _vk.Dev is VkBackend cVk && _log is ExtenderLog cLog)
+        {
+            if (!VkMakePrograms(cVk, cLog))
+            {
+                VkCastFree(cVk, ref _vk.Plain);
+                VkCastFree(cVk, ref _vk.Mask);
+                _vk.Failed = true;
+            }
+        }
+        if (!VkArmed)
+        {
+            _vk.GrassStatic = _vk.GrassDyn = 0;
+            VkHandOver(cl);
+            if (n > 0)
+            {
+                CascadeCount = 0; CubeCount = 0; SkyRelease();
+                Array.Clear(SunDynMask); Array.Clear(CubeDynPage);
+                _invalidate = true; _sunScanned = false; _cubeScanned = false;
+            }
+            return true;
+        }
         // the hand-over runs whatever the queue held: a frame that only CLEARED a layer (the static faces of a
         // roaming light) still left that array in its write layout
         bool ok = n == 0 || VkFlushLayered(cl, n);
@@ -238,22 +259,79 @@ public sealed unsafe partial class CasterPass
         return false;
     }
 
+    /// <summary>Rebuild or drop compiled Vulkan caster shader modules and pipelines on <paramref name="vk"/> while preserving depth arrays and vertex layouts.</summary>
+    internal static void VkDropPrograms(VkBackend vk, ExtenderLog? log = null)
+    {
+        CasterVkState s = _vk;
+        if (s.Dev != vk) return;
+        s.Failed = false;
+        // Caster stages are embedded-only (never splice content overrides), so intact pipelines stay live.
+        if (s.Plain != null && s.Mask != null && !s.Cuts.IsNull) return;
+        if (log != null && !s.Layouts[0].IsNull)
+        {
+            VkCastProg? nextPlain = VkCastBuild(vk, CastLayerVs, CastFs, "caster layered depth", log);
+            VkCastProg? nextMask = VkCastBuild(vk, CastLayerMaskVs, CastMaskFs, "caster layered masked depth", log);
+            if (nextPlain != null && nextMask != null)
+            {
+                VkCastFree(vk, ref s.Plain);
+                VkCastFree(vk, ref s.Mask);
+                s.Plain = nextPlain;
+                s.Mask = nextMask;
+                if (VkEnsureCuts(vk, s)) return;
+            }
+            else
+            {
+                VkCastFree(vk, ref nextPlain);
+                VkCastFree(vk, ref nextMask);
+                if (s.Plain != null && s.Mask != null && !s.Cuts.IsNull) return;
+            }
+        }
+        VkCastFree(vk, ref s.Plain);
+        VkCastFree(vk, ref s.Mask);
+    }
+
+    private static bool VkEnsureCuts(VkBackend vk, CasterVkState s)
+    {
+        int align = Math.Max(vk.UniformAlign, 16);
+        int stride = Math.Max(Math.Max(s.Plain?.Bytes ?? 0, s.Mask?.Bytes ?? 0), 16);
+        stride = (stride + align - 1) & ~(align - 1);
+        s.CutStride = stride;
+        long need = (long)stride * CutKinds;
+        if (s.Cuts.IsNull || need > s.CutCap)
+        {
+            vk.Destroy(s.Cuts);
+            s.Cuts = vk.CreateBuffer(new BufferDesc(need, BufferUse.Uniform, MemoryKind.Upload, "caster cut blocks"));
+            s.CutCap = s.Cuts.IsNull ? 0 : need;
+        }
+        return !s.Cuts.IsNull;
+    }
+
+    private static void VkCastFree(VkBackend vk, ref VkCastProg? p)
+    {
+        if (p == null) return;
+        foreach (PipelineId pipe in p.Pipes.Values) vk.Destroy(pipe);
+        p.Pipes.Clear();
+        vk.Destroy(p.Vs);
+        vk.Destroy(p.Fs);
+        p = null;
+    }
+
     /// <summary>The three plain depth programs, the vertex layouts and the cut blocks, once per device.</summary>
     private static bool VkMakePrograms(VkBackend vk, ExtenderLog log)
     {
         var s = _vk;
         for (int f = 0; f < MeshArena.Formats; f++)
         {
-            s.Layouts[f] = vk.CreateVertexLayout(MeshArena.VkLayout((MeshArena.Fmt)f));
+            if (s.Layouts[f].IsNull)
+                s.Layouts[f] = vk.CreateVertexLayout(MeshArena.VkLayout((MeshArena.Fmt)f));
             if (s.Layouts[f].IsNull) { log.Always($"CasterPass: the Vulkan device REFUSED arena layout {(MeshArena.Fmt)f}"); return false; }
         }
         s.Plain = VkCastBuild(vk, CastLayerVs, CastFs, "caster layered depth", log);
         s.Mask = VkCastBuild(vk, CastLayerMaskVs, CastMaskFs, "caster layered masked depth", log);
-        s.CutStride = Math.Max(Math.Max(s.Plain?.Bytes ?? 0, s.Mask?.Bytes ?? 0), 16);
-        s.CutStride = (s.CutStride + Math.Max(vk.UniformAlign, 16) - 1) & ~(Math.Max(vk.UniformAlign, 16) - 1);
-        s.Cuts = vk.CreateBuffer(new BufferDesc((long)s.CutStride * CutKinds, BufferUse.Uniform, MemoryKind.Upload, "caster cut blocks"));
-        if (s.Plain == null || s.Mask == null || s.Cuts.IsNull)
+        if (s.Plain == null || s.Mask == null || !VkEnsureCuts(vk, s))
         {
+            VkCastFree(vk, ref s.Plain);
+            VkCastFree(vk, ref s.Mask);
             log.Always("CasterPass: a Vulkan caster depth program or its cut block was REFUSED (logged above) -- no Alloy "
                      + "shadow is baked this session");
             return false;
@@ -280,7 +358,12 @@ public sealed unsafe partial class CasterPass
         var p = new VkCastProg { Label = label, Opaques = t.Opaques.ToArray() };
         p.Vs = vk.CreateShader(ShaderStage.Vertex, vb, $"vk {label} vs");
         p.Fs = vk.CreateShader(ShaderStage.Fragment, fb, $"vk {label} fs");
-        if (p.Vs.IsNull || p.Fs.IsNull) return null;
+        if (p.Vs.IsNull || p.Fs.IsNull)
+        {
+            vk.Destroy(p.Vs);
+            vk.Destroy(p.Fs);
+            return null;
+        }
         var names = new List<string>(t.Loose.Count);
         foreach (VkLoose u in t.Loose) names.Add(u.Name);
         uint at = VulkanToolchain.UniformBase + VkGlsl.LooseBinding;
@@ -419,6 +502,15 @@ public sealed unsafe partial class CasterPass
         return true;
     }
 
+    /// <summary>The live GPU texture name for masked batch <paramref name="g"/>: a DB batch re-reads its
+    /// registry slot so a reset, preview replacement or retirement cannot submit a dead GL name.</summary>
+    internal static int ResolveBatchTex(int g)
+    {
+        TexId id = _gTexId[g];
+        if (!id.IsNull) return TexRegistry.TryDrawable(id, out uint live, out _) ? (int)live : 0;
+        return _gTex[g];
+    }
+
     /// <summary>The layered pass's batch loop: the program, its cut block and the
     /// batch's mask bound only where they changed, then one indirect-count draw per batch for all the chunk's views.</summary>
     private static void VkDrawLayered(CommandList cl, int vn, int sets, bool clamp)
@@ -435,7 +527,7 @@ public sealed unsafe partial class CasterPass
             VkCastProg p = mode == 1 ? s.Mask! : s.Plain!;
             PipelineId want = VkCastPipeline(p, fmt, clamp);
             if (want.IsNull) { _mdiSkipped++; continue; }
-            int tex = mode == 1 ? _gTex[g] : 0;
+            int tex = mode == 1 ? ResolveBatchTex(g) : 0;
             int cut = mode == 0 ? 0 : (int)_gCut[g];
             if (mode != boundMode || cut != boundCut || tex != boundTex)
             {
@@ -463,7 +555,7 @@ public sealed unsafe partial class CasterPass
     /// <summary>Where the cut sits in the translated push block: every member of <c>VkGlsl.Push</c> is four bytes,
     /// so taking the offset from that table rather than restating it is what keeps the two from drifting. The cut is
     /// the only member a caster depth stage names; the rest stay at the zero no draw here writes.</summary>
-    private static int CutPushAt => Array.FindIndex(VkGlsl.Push, x => x.Name == "uAlphaCut") * sizeof(float);
+    private static readonly int CutPushAt = Array.FindIndex(VkGlsl.Push, static x => x.Name == "uAlphaCut") * sizeof(float);
 
     /// <summary>One program's set 0: the records, bones and handles the vertex stage reads, the chunk's view table,
     /// the cut kind's loose block and the batch's bound mask, each where the program declares it.</summary>

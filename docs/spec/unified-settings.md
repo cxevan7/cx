@@ -306,6 +306,21 @@ its own, and *no CX* is an uninstall."
 
 cx.log is always written: no setting turns it off, and a key an older CX wrote for that is dropped when cx.cfg is read.
 
+**Workshop** — group `workshop` (105), master `workshop.enabled` (on, Restart), `OwnSurface = true` (hidden from the main CX Settings panel; configured in the Mod & Asset Manager's dedicated Settings tab via `/mods` or the `❖` icon beside the settings gear). Per-profile enable toggles, custom titles, linked folders, and dual-tier load order persist alongside cx.cfg in `cx-mods.cfg` (migrating legacy `cx-workshop.cfg`).
+
+| key | label | kind | range · default | tier | eff | section | help |
+|---|---|---|---|---|---|---|---|
+| workshop.enabled | Enable CX Mod & Asset Manager | T | on | U | R | — | Mounts Steam Workshop, override/, mods/, development/ (.hak/.erf & folders), and linked git/dev repos with per-profile load order, dependency validation, and live dev hot-reload. Off, the stock client handles mounts. |
+| workshop.manage | Open Mod & Asset Manager... (/mods) | B | — | U | L | — | Opens the Mod & Asset Manager (also via /mods when general.commands is enabled) to manage Override and Development packages, switch profiles, resolve overlaps, link external folders, and monitor live hot-reloads. |
+| workshop.refresh | Refresh all mod sources | B | — | U | L | — | Re-scans Steam Workshop, override/, mods/, development/, and linked folders. Both Development and Override visual assets reload live even in-module; 2DA/TLK changes apply on next module load. |
+| workshop.priority | Workshop/Mods vs local override | D | Below local override / Above local override (stock) · Below local override | U | L | — | Controls whether loose files directly in local override/ win over Override-tier packages (default) or packages override loose files as in the stock client. |
+| workshop.dev_priority | Dev packages vs development/ root | D | Below development/ root / Above development/ root · Below development/ root | U | L | — | Controls whether loose files directly in development/ win over managed Dev packages (70M band) or managed Dev packages beat development/ (71M+ band). Both always outrank Override and server NWSync/HAKs. |
+| workshop.recursive | Scan nested asset subfolders | T | on | A | L | — | Indexes files placed inside nested subfolders of mod packages and git repositories while ignoring .git, node_modules, and editor swap files. |
+| workshop.dev_watch | Live hot-reload in development/ & linked Dev folders | T | off | U | L | — | Automatically detects edited textures, materials, shaders (.shd), models, fonts, and 2DAs in active Development-tier packages and reloads GPU/engine caches live. |
+| workshop.dev_reload_toast | Show HUD toast on asset hot-reload | T | on | U | L | — | Shows a brief HUD notice whenever Development assets are hot-reloaded. |
+| workshop.metadata | Fetch Steam Workshop names | T | off | A | L | — | Fetches mod titles and descriptions from the Steam Workshop web API for Workshop items not yet cached in cx-mods.cfg. |
+| workshop.path | Custom Steam Workshop folder | X | "" | A | R | — | Optional path to a Steam root, steamapps folder, or workshop content/704450 folder. Leave blank for automatic discovery. |
+
 **About** — group `about` (110), no master, no value row. `PanelStatus` (and `Status`) =
 `Product.About`: product name + version (`AssemblyInformationalVersion`), author, contact, from
 the one `CX.Framework.Product` const set that `HotkeyProtocol.AbuseContact` also reads. Bare
@@ -350,7 +365,7 @@ copy.
 | ui.style | Default style | D | Normal / Italic · Normal | U | L | — | Shown while the Typeface is an installed family. Upright or italic letters, for text that asks for no style of its own. A family with no italic draws upright. |
 | ui.look | Look | D | Game art / Flat colour · Game art | U | L | Look | Every CX window, chat included: Game art wears NWN's own GUI textures and colours (a server may re-skin them or hold this choice); Flat colour draws plain panels in the palette below. Server-holdable. |
 | ui.palette | Palette | D (open) | Slate / Ember / Moss / Wine / Ash / Custom / every `cxpal_<id>` found · Slate | U | L | Look | The colours of every CX window in the Flat colour look: a built-in set, Custom, or a palette file (the player's in override/, or the server's content). An id not found yet is kept and draws Slate. Server-holdable. |
-| ui.custom_&lt;role&gt; | the role's label (Window, Accent, Text, ...) | Sw | slate's colour per role | A | L | Custom palette | 28 rows, one per role; editable while Palette is Custom. |
+| ui.custom_&lt;role&gt; | the role's label (Window, Accent, Text, ...) | Sw | slate's colour per role (opaque `ff`) | A | L | Custom palette | 28 rows, one per role (RGBA, including alpha); editable while Palette is Custom. Saved/copied palettes emit `#rrggbb` when opaque and `#rrggbbaa` when translucent. |
 | ui.customfrom / customsave / customcopy / custompaste | Start from the previous palette / Save to override folder / Copy palette to clipboard / Paste palette from clipboard | B | | A | | Custom palette | Seed Custom from the last palette; write `override/cxpal_<customname>.txt`; the palette as file text to the clipboard; read that text into Custom. |
 | ui.customname | Palette file name | X | mine | A | L | Custom palette | The id Custom saves under: 1-10 of a-z, 0-9, _. |
 | ui.edgesnap | Snap to screen edges | T | on | U | L | — | Dragged windows stick to the screen edge and to each other. |
@@ -388,7 +403,7 @@ resref string is `"@item:" + ObjectToString(oItem)` draws that item's own invent
 (CX-155).
 
 **Chat** — groups `chat` (210), `snippets` (212, *Shortcuts*, parent `chat.enabled`). Chat's
-header: "Window animation, background shape and tabs are on each window's own gear." The chrome
+header: "Window animation, background opacity and shape, and tabs are on each window's own gear." The chrome
 colours are not chat's: every chat window reads the shared look (`ui.look` / `ui.palette`), so its
 background is `PanelBg`, a gradient runs to `NavOn`, the header band is `HeaderBg`, the accent
 `Accent`, the typing bar `Input`, the selection `Selected` and the outline `Border`, each at the
@@ -415,7 +430,7 @@ scrollbar, which the text width reserves and the thumb hit-test shares.
 | chat.undo | Undo and redo | T | on | A | L | Editing | Ctrl+Z takes back the last change to the line, Ctrl+Y (or Ctrl+Shift+Z) puts it back. |
 | chat.histsearch | Search history by what you typed | T | on | A | L | History | With text in the line, Up recalls only earlier lines that start with it. |
 | chat.emotecol / speechcol / ooccol | Emote / Speech / OOC colour | Sw | e0b872ff / f2f2e6ff / 8c96a0ff | A | L | Markup colours | alpha ignored (text draws opaque) |
-| `chat.w<N>.*` (rect, toggles, inputtop, sendch, anim, hold, fade, tau, outline, font, typeface, weight, style, tsfmt, tssrc, align, bgmode, bgangle, bgstart, bgend, autohide, autohideframe, locked, tellshere, clickthrough, abovenui, t<M>.*) | — | per-window state (`KnobBag "w"`) | | H | | — | edited on the window; a submenu reset leaves it alone. A per-window colour key from an older file is counted, logged once and dropped |
+| `chat.w<N>.*` (rect, toggles, inputtop, sendch, anim, hold, fade, tau, outline, font, typeface, weight, style, tsfmt, tssrc, align, bgmode, bgopacity, bgangle, bgstart, bgend, autohide, autohideframe, locked, tellshere, clickthrough, abovenui, t<M>.*) | — | per-window state (`KnobBag "w"`) | | H | | — | edited on the window; a submenu reset leaves it alone. A per-window colour key from an older file is counted, logged once and dropped |
 | snippets.enabled | Expand chat shortcuts | T | on | U | L | — | Type a shortcut, then a space (or Enter), and it turns into its text. Ctrl+Z right after takes it back. |
 | snippets.list | Shortcuts | L | empty, hint `;bow *bows deeply*` | U | L | — | Each entry is the word to type, a space, then what it becomes. Enter adds the next one; clear an entry or press × to remove it. |
 
@@ -431,7 +446,7 @@ editor: since CX-696 it *is* `KnobPanel` (a row `Source` + `Publish`, `SubFrac =
 with ONE category column -- *Window settings*, one entry per tab (ephemeral Tell tabs stay hidden), *Add new tab...* -- and
 the font rows are the window's own (`w<N>.font` / `w<N>.typeface`, absent = follow `ui.font` /
 `ui.typeface`; `w<N>.outline` off / thin / thick), drawn from a face of its own on the shared
-sheet. Its *Background* section holds only the fill's shape — `bgmode`, and for a gradient the
+sheet. Its *Background* section holds `bgopacity` and the fill's shape — `bgmode`, and for a gradient the
 direction and the two stops — since the colours it fills with come from the shared look.
 The tab bar keeps only the gear: a new window is the panel header's *Copy this window*,
 closing is the window category's *Close this window* (two presses; Main has no row). With more
@@ -756,7 +771,7 @@ so it adds no submenu content.
 | shadow.cubesize | Point-light shadow resolution | D | 128 / 256 / 512 / 1024 / 2048 · 512 | A | R | Point lights | Per-face size of each light's shadow cube. Ladders on `quality.shadows`. |
 | shadow.cubedist | Point-light shadow distance | S | 0–200 m step 5 · 30 | A | L | Point lights | A light farther than this casts no shadow, and no fragment farther than this reads one; shadows fade over the last quarter. 0 = every light in the budget. Ladders on `quality.shadows`. |
 | shadow.soft | Shadow softness | S | 0–16 step 0.25 · 4 | A | L | Point lights | Widest blur of point-light and sun shadows, in shadow-map texels; the blur narrows toward the caster's contact. 0 is hard-edged and cheapest. Ladders on `quality.shadows`. |
-| shadow.search | Blocker search taps | S | 1–16 step 1 · 16 | C | L | Point lights | How many taps look for what is casting the shadow, which is what lets the blur narrow toward the caster. Fewer is cheaper and guesses the width off less of the map. Ladders on `quality.shadows`. |
+| shadow.search | Blocker search taps | S | 1–16 step 1 · 8 | C | L | Point lights | How many taps look for what is casting the shadow, which is what lets the blur narrow toward the caster. Fewer is cheaper and guesses the width off less of the map. Ladders on `quality.shadows`. |
 | shadow.cascades / floor / dynsize / dyncount / dynmin / sundyn / discpx / taps / cap / perpixel / deferredres / near / csmbias / fade / fadeslots / mask / maskholes / maskgraded / maskdither / focusdist / staticcap / dynhold / dynfull / sunfull / sunlatch / dynranks / casters / stage / gather / receiver / rebake / split / refreshall / dynsrc / dynevents / flipcollect / trace / detail | — | T, S, D | as declared | C | casters / stage / dynsize / dyncount / sundyn R, rest L | — | cascade count, the per-pixel and mover budgets, the cut-out masks, the bake cadence, the bisects |
 | shadow.movers | — | B | — | C | — | — | dump the mover list next frame |
 | ao.radius | Radius | S | 0.1–2 m step 0.05 · 0.6 | U | L | — | How far occlusion reaches: 0.6 darkens corners and feet; larger is a room-wide gloom. Ladders on `quality.ao`. |
@@ -809,10 +824,10 @@ empty unless the device refused the effect, then "Depth of field is off for this
 | grass.density | Density | S | 0–4 step 0.25 · 2 | U | L | Field | Blades per patch relative to the stock game. Ladders on `quality.grass`. |
 | grass.far | Distance | S | 0–1000 m step 10 · 0 | U | L | Field | How far grass draws. 0 follows the game's Grass Distance option (which stops at 173). |
 | grass.push | Parts around characters | S | 0–1 step 0.05 · 0.15 | U | L | Field | Blades bend away from creatures walking through them. 0 is off. |
-| grass.wind | Wind strength | S | 0–4 step 0.1 · 1 | U | L | Wind | How far the blades sway. 0 stands them still. |
+| grass.wind | Wind strength | S | 0–4 step 0.1 · 1 | A | L | Wind | How far the blades sway. 0 stands them still. |
 | grass.bladedensity | Blade density | S | 1–32 · 8 | A | L | Detail | Procedural blades per stock grass tuft, on top of Density. Ladders on `quality.grass`. |
 | grass.lod | Full-density radius | S | 5–200 m · 40 | A | L | Detail | Every blade draws inside this. Ladders on `quality.grass`. |
-| grass.bladelod | Full-detail blade radius | S | 5–200 m · 30 | A | L | Detail | Procedural blades inside this are smooth curves; past it each is a single triangle. Ladders on `quality.grass`. |
+| grass.bladelod | Full-detail blade radius | S | 5–200 m · 18 | A | L | Detail | Procedural blades inside this are smooth curves; past it each is a single triangle. Ladders on `quality.grass`. |
 | grass.shade | Full-shading radius | S | 5–200 m · 40 | A | L | Detail | Past this blades skip light and shadow taps. Ladders on `quality.grass`. |
 | grass.snowthin / snowfall / snowlook / windspeed / lodmin / lodwidth / lodheight / castwidth / pushradius / pushextent / cull / cullshrink / cullmax / tuft / edge / rootao / gtint / width / clump / backlight / sheen / vlight / gviz | — | T, S | as declared | C | L | — | the winter look, the far-field ramp, the push field, the object cull, the blade shape and shading (`vlight` ladders on `quality.grass`) |
 | weather.enabled | Weather | T | on | U | L | — | Rain and snow drawn by CX: wind-leaning drops and flakes that stop under cover, and ground that wets, puddles and snows over. Off, the game's own rain and snow sheets fall instead. |
@@ -844,7 +859,7 @@ empty unless the device refused the effect, then "Depth of field is off for this
 | fog.height | Height falloff | S | 0–1 step 0.005 · 0 | A | L | Density | Fog thins with height above the floor; 0 = off. |
 | fog.floor | Layer floor | S | 0–50 m step 1 · 0 | A | L | Density | Offset above your feet where thinning starts. |
 | fog.origin / cull / cullz | — | T, S | as declared | C | L | — | player-origin fog, the fully-fogged geometry cull and its depth |
-| vfog.enabled | Volumetric fog | T | off | U | L | — | Fog as a lit volume: sunlight falls through it in shafts, lamps glow in it and it drifts on the wind, built from the area's own fog colour and distance. Replaces the fog above; costs GPU time. |
+| vfog.enabled | Volumetric fog | T | off | U | L | — | Fog as a lit volume: sunlight falls through it in shafts, lamps glow in it and it drifts on the wind, built from the area's own fog colour and distance. Replaces the fog above; costs GPU time. Off, the same volume still carries far rain while it rains, and nothing else. |
 | vfog.quality | Fog detail | D | Low / Medium / High / Ultra · Medium | A | L | — | How finely the fog volume is divided. Higher shows sharper light shafts and costs more. Ladders on `quality.effects`, a step below it. |
 | vfog.haze | Haze in the air | S | 0–0.9 step 0.01 · 0 | A | L | Look | How much of the area's fog hangs in the air close by. More shows stronger shafts and glows; 0 keeps the near air clear. |
 | vfog.sun | Sun shafts | S | 0–1 step 0.05 · 0.5 | A | L | Look | How much of the fog's light falls as sunbeams: more is brighter shafts and darker shade between them. 0 is even fog. |
@@ -857,8 +872,12 @@ empty unless the device refused the effect, then "Depth of field is off for this
 | vfog.noise | Patchiness | S | 0–1 step 0.05 · 0.6 | A | L | Shape | How uneven the haze is; 0 is even haze. |
 | vfog.noisesize | Patch size | S | 2–64 m step 1 · 16 | A | L | Shape | Size of the haze's patches. |
 | vfog.wind | Drift speed | S | 0–8 m/s step 0.1 · 1.5 | A | L | Shape | How fast the patches drift, along the area's wind. |
-| vfog.top | Fog bank height | S | 2–100 m step 1 · 15 | A | L | Shape | How far above the camera the fog reaches before it thins away: the sky shows above it, and tall things rise out of it. |
-| vfog.temporal / lightshadows | — | S, T | as declared | C | L | — | the share of past frames the volume keeps, and lamps' shadows in the fog |
+| vfog.top | Fog bank height | S | 2–100 m step 1 · 15 | A | L | Shape | How far above the ground the fog reaches before it thins away: the sky shows above it, and tall things rise out of it. |
+| vfog.temporal / lightshadows / async | — | S, T | as declared | C | L | — | the share of past frames the volume keeps, lamps' shadows in the fog, and async-compute queue scheduling |
+| air.enabled | Air | T | off | U | L | — | What hangs in an area's air and how it moves: dust in crypts, mist by night water, motes in lamplight, pollen and leaves outdoors. It drifts on the wind, gusts when the wind changes and parts around walkers and blasts. Draws with Volumetric fog on or off. An area or server hold takes effect at the next area entry; the player's own switch is live. |
+| air.quality | Air detail | D | Low / Medium / High · Medium | A | L | — | How much of the air moves. At Low it drifts slowly, and gusts, blasts and walkers no longer stir it. Ladders on `quality.effects`; the one `air` key an area does not hold unless it names it. |
+| air.dust | Dust | S | 0–2 step 0.05 · 1 | A | L | — | How much dust lies on the floor where an area lays it. 0 lays none. A hold outside 0–2 is refused. |
+| air.place | — | D | auto / none / crypt / city / forest / meadow / desert / frost / ash / swamp / coastal · auto | C | L | — | which place's air the area takes; `auto` reads its tileset and tiles. Only a hold (`cx.air.place` on an area, or a server's `PolicySet`) picks a place: the player's own value reads the area. |
 | silhouette.enabled | Silhouettes for creatures out of sight | T | **off** | U | L | — | A creature your character hears but does not see draws as a solid dark shape, so it reads apart from one under Invisibility. Off, the default, draws them see-through as the stock client does. |
 | water.enabled | Water | T | on | **C** | L | — | cfg-only: draw water (the stock water shader, reflecting the finished frame). Off, no water is drawn at all -- there is no stock water pass left behind it. |
 | water.surfaces | Water on painted water | S | 0–1 step 0.05 · 1 | A | L | — | Ponds and streams that the game draws as a flat painted texture -- a rippling water texture, or one named as water -- get a water surface over the paint: moving ripples, reflections and the rain's rings. 0 leaves them as painted. |
@@ -969,11 +988,12 @@ post-Control Adjust/SettleCollision; FOV `Camera+0x4c4` has no engine restorer, 
 `_fovFirst`, then `_welded = true` + `CameraCut()`. The layer writes the slider whenever the
 mode's master is on. Mouse-look is a per-mode toggle, not a group of its own.
 
-**Camera** — group `free` (512, *Free camera*). It has no master;
-`free`'s header: "No master: the free camera is entered from the button and left with Escape."
+**Camera** — group `free` (512, *Free camera*). Master `free.enabled` (default on) allows entering the free camera;
+`free`'s header: "Entered from the button below (or /free enter) and left with Escape."
 
 | key | label | kind | range · default | tier | eff | section | help |
 |---|---|---|---|---|---|---|---|
+| free.enabled | Enable free camera | T | **on** | U | L | — | Allows entering the detached free camera from the button below or /free enter. Off, the free camera cannot be entered (a server may also disable it via policy). |
 | free.enter | Enter the free camera | B | — | U | — | — | Fly the camera freely: move keys fly, Space/C up and down, Z/X roll, Shift is fast, the wheel sets speed, right-drag looks. Escape returns. Closes this panel. |
 | free.speed | Fly speed | S | 0.1–200 m/s step 0.5 · 8 | U | L | Feel | How fast the move keys fly the camera; Shift is four times this. |
 | free.leash | Range from your character | S | 1–25 m step 1 · 25 | U | L | Feel | The camera stops this far from your character. A server that sets its own camera limit overrides it. |
@@ -1050,16 +1070,17 @@ key row: a press waits for a key or a thumb button, Backspace unbinds, a key in 
 | interact.transitionkey | Transition | K | Unbound | U | L | Keys | Takes an area transition within 2m. |
 | interact.lootkey | Loot | K | Unbound | U | L | Keys | Opens the nearest corpse or body bag within range. |
 | interact.pickupkey | Pick up | K | Unbound | U | L | Keys | Picks up the nearest item on the ground within range. |
-| interact.doorkey | Door | K | Unbound | U | L | Keys | Opens the nearest closed door within range. |
+| interact.doorkey | Door | K | Unbound | U | L | Keys | Opens or closes the nearest door within range. |
 | interact.talkkey | Talk | K | Unbound | U | L | Keys | Talks to the nearest friendly or neutral creature within range. |
 | interact.activatablekey | Activatable | K | Unbound | U | L | Keys | Activates the nearest usable placeable within range. |
 | interact.transition | Area transitions | T | on | U | L | The Interact key runs | An exit within 2m comes before everything else. |
 | interact.loot | Loot | T | on | U | L | The Interact key runs | A corpse or body bag you can loot, within range. |
 | interact.pickup | Pick up | T | on | U | L | The Interact key runs | An item on the ground, within range. |
-| interact.door | Doors | T | on | U | L | The Interact key runs | A closed door, within range. |
+| interact.door | Doors | T | on | U | L | The Interact key runs | A door to open or close, within range. |
 | interact.talk | Talk | T | on | U | L | The Interact key runs | A friendly or neutral creature outside your party, within range. |
 | interact.activatable | Activatables | T | on | U | L | The Interact key runs | A usable, unlocked, untrapped placeable, within range. |
 | interact.range | Range | S | 0–10 m step 0.5 · 10 | U | L | The Interact key runs | How far Interact and its single-rule keys reach, except Transition (always 2m). |
+| interact.cycle | Cycle through nearby targets | T | off | A | L | The Interact key runs | Skips objects you already interacted with so repeated presses move through nearby loot or placeables. Off, always acts on the nearest qualifying target. |
 | interact.feedbacktext | Show a line | T | on | U | L | When nothing qualifies | A short line at the top of the screen says why nothing happened. |
 | interact.feedbacksound | Play a sound | T | on | U | L | When nothing qualifies | A quiet sound plays. |
 | interact.sound | Sound | X | gui_nowalk | U | L | When nothing qualifies | The sound's resref. The default is the one the game plays when it refuses a move. The row shows only while `interact.feedbacksound` is on (`Knob.ShowIf`); chat reaches it either way. |
@@ -1073,9 +1094,9 @@ the preset. Rungs, low / medium / high / ultra:
 **quality.shadows** → `shadow.dist` 60 / 90 / 120 / 200 m · `shadow.size` 512 / 1024 / 2048 /
 4096 · `shadow.cascades` 2 / 3 / 4 / 4 · `shadow.cubes` 8 / 16 / 32 / 48 · `shadow.cubesize`
 128 / 256 / 512 / 1024 · `shadow.cubedist` 15 / 20 / 30 / 50 m · `shadow.soft` 0 / 2 / 4 / 6 ·
-`shadow.sunangle` 0 / 0 / 0.53 / 0.53 deg · `shadow.search` 4 / 8 / 16 / 16.
+`shadow.sunangle` 0 / 0 / 0.53 / 0.53 deg · `shadow.search` 4 / 8 / 8 / 16.
 
-**quality.lighting** → `light.binreach` 0.5 / 0.65 / 0.8 / 1 · `light.bincap` 16 / 24 / 0 / 0
+**quality.lighting** → `light.binreach` 0.5 / 0.6 / 0.65 / 1 · `light.bincap` 16 / 24 / 0 / 0
 (0 = no cap) · `light.relevance` 0.03 / 0.02 / 0.01 / 0.005 · `light.floor` 0.001 / 0.0005 /
 0.0003 / 0.0003.
 
@@ -1091,7 +1112,7 @@ quarter.
 `alloy.lod` 2 / 1.5 / 1 / 0.5 px.
 
 **quality.grass** → `grass.density` 0.75 / 1.25 / 2 / 3 · `grass.bladedensity` 3 / 5 / 8 / 12 ·
-`grass.lod` 15 / 25 / 40 / 60 m · `grass.bladelod` 10 / 20 / 30 / 45 m · `grass.shade` 15 / 25 /
+`grass.lod` 15 / 25 / 40 / 60 m · `grass.bladelod` 8 / 14 / 18 / 28 m · `grass.shade` 15 / 25 /
 40 / 60 m · `grass.vlight` on / on / on / off.
 
 **quality.weather** → `weather.density` 0.5 / 0.8 / 1 / 1.5 ·
@@ -1101,7 +1122,8 @@ quarter.
 · `weather.filmlights` off / on / on / on.
 
 **quality.effects** → `particles.soft` off / on / on / on · `particles.lit` off / on / on / on ·
-`particles.shadows` off / off / on / on · `effects.halos` 0 / 1 / 1 / 1.
+`particles.shadows` off / off / on / on · `effects.halos` 0 / 1 / 1 / 1 · `air.quality` low / low / medium /
+high.
 
 The Low/Medium/Ultra rungs are reasoned from the perf notes and owe an `/alloy bench` pass on
 real hardware (ADR 0030).

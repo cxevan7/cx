@@ -13,7 +13,7 @@ internal static unsafe partial class GuiPassVk
     /// <summary>Program <paramref name="p"/>'s set 0 for one draw: its loose block out of the arena, the records
     /// storage buffer, and each sampler it declares bound to the image that name means -- the draw's texture, the
     /// environment map it reflects, the master palette -- or the stand-in texel.</summary>
-    private static void BindSet(CommandList side, GuiVkProg p, int loose, in GuiCapture.Draw d)
+    private static void BindSet(CommandList side, GuiVkProg p, int loose, in GuiCapture.Draw d, bool bindlessTex, bool bindlessEnv)
     {
         GuiVkState s = _s;
         Span<BufferBinding> ubo = stackalloc BufferBinding[4];
@@ -35,10 +35,10 @@ internal static unsafe partial class GuiPassVk
                     ssbo[ns++] = new BufferBinding(o.Binding, s.Recs);
                     break;
                 case VkBindKind.StorageBlock when o.Binding == SsboSlots.Content && ns < ssbo.Length:
-                    ssbo[ns++] = new BufferBinding(o.Binding, s.ConRows);
+                    ssbo[ns++] = new BufferBinding(o.Binding, s.ConRows, 0, s.ConSentN);
                     break;
                 case VkBindKind.Sampled when nt < sampled.Length:
-                    sampled[nt++] = Sampled(o, s, in d);
+                    sampled[nt++] = Sampled(o, s, in d, bindlessTex, bindlessEnv);
                     break;
             }
         }
@@ -48,10 +48,12 @@ internal static unsafe partial class GuiPassVk
 
     /// <summary>One sampler declaration's image: the draw's own texture for the GUI program's <c>uTex</c> and a
     /// content stage's <c>texUnit0</c>, the part's environment map, the master palette, else the stand-in.</summary>
-    private static ImageBinding Sampled(in VkOpaque o, GuiVkState s, in GuiCapture.Draw d)
+    private static ImageBinding Sampled(in VkOpaque o, GuiVkState s, in GuiCapture.Draw d, bool bindlessTex, bool bindlessEnv)
         => o.Name switch
         {
+            "uTex" when bindlessTex => new ImageBinding(o.Binding, s.StandIn, s.Nearest),
             "uTex" or "texUnit0" => Texture(s, d.Tex),
+            "uEnvMap" when bindlessEnv => new ImageBinding(o.Binding, s.StandIn, s.Nearest),
             "uEnvMap" => Texture(s, d.EnvTex),
             "uPltPal" when !s.Palette.IsNull => new ImageBinding(o.Binding, s.Palette, s.Nearest),
             "uProbe" => new ImageBinding(o.Binding, s.StandInCube, s.Nearest),
@@ -155,6 +157,7 @@ internal static unsafe partial class GuiPassVk
         int n = Db.ContentTable.Snapshot(ref s.ConStage);
         if (!Grow(vk, ref s.ConRows, ref s.ConCap, n, BufferUse.Storage, "vk gui content table", log)) return;
         cl.UpdateBuffer(s.ConRows, 0, s.ConStage.AsSpan(0, n));
+        s.ConSentN = n;
         s.ConVersion = version;
     }
 
@@ -171,15 +174,16 @@ internal static unsafe partial class GuiPassVk
     }
 
     /// <summary>Append <paramref name="bytes"/> to the flush's arena at the device's uniform alignment; its offset,
-    /// or -1 (logged) when it is full.</summary>
+    /// or -1 (logged) if this flush outgrew the buffer (requests growth for the next flush).</summary>
     private static int Arena(ReadOnlySpan<byte> bytes, ExtenderLog log)
     {
         GuiVkState s = _s;
         int align = Math.Max(s.Dev!.UniformAlign, 16);
         int at = (s.ArenaUsed + align - 1) & ~(align - 1);
-        if (at + bytes.Length > LooseCap)
+        if (at + bytes.Length > s.Arena.Length)
         {
-            log.Always($"GuiPassVk: the GUI's loose arena is full at {LooseCap} bytes -- this frame's GUI is NOT DRAWN");
+            s.ArenaNeed = Math.Min(Math.Max(s.ArenaNeed, s.Arena.Length * 2), LooseMax);
+            log.Always($"GuiPassVk: the GUI's loose arena is full at {s.Arena.Length} bytes -- growing next flush (up to {LooseMax} bytes); this frame's GUI is NOT DRAWN");
             return -1;
         }
         bytes.CopyTo(s.Arena.AsSpan(at));

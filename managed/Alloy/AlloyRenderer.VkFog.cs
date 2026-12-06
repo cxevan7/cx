@@ -40,6 +40,16 @@ public sealed unsafe partial class AlloyRenderer
 
     private static VkFogState _vkFog = new();
 
+    /// <summary>Drop compiled volumetric fog compute stages on <paramref name="vk"/> while preserving 3D volumes.</summary>
+    private static void VkFogDropPrograms(VkBackend vk)
+    {
+        VkFogState s = _vkFog;
+        if (s.Dev != vk) return;
+        VkDefStageFree(vk, ref s.Light);
+        VkDefStageFree(vk, ref s.Sum);
+        s.Tried = false;
+    }
+
     /// <summary>This frame's summed volume, or the null id where none was built.</summary>
     internal static ImageId VkFogVolume => _vkFog.Built ? _vkFog.Total : default;
 
@@ -60,6 +70,7 @@ public sealed unsafe partial class AlloyRenderer
         VkFogFollow(vk, s);
         if (!FogVolume.Prepare(view, vpClean, viewport, far, main && !_capturing, lightingOn, rain, out FogVolume.Terms t)) return;
         if (!VkFogVolumes(vk, s, t.W, t.H, t.D, log)) return;
+        if (!FogVolume.HasHistory) t.PrevZ.W = 0f;
         bool a = FogVolume.CurrentIsA;
         ImageId cur = a ? s.MedA : s.MedB, prev = a ? s.MedB : s.MedA;
         s.Total = a ? s.SumA : s.SumB;
@@ -119,6 +130,8 @@ public sealed unsafe partial class AlloyRenderer
         s.Sum = VkDefBuild(vk, FogVolume.ShdSumCs, null, "vk vfog integrate", log);
         if (s.Light == null || s.Sum == null)
         {
+            VkFogDropPrograms(vk);
+            s.Tried = true;
             log.Always("AlloyRenderer: a Vulkan volumetric fog stage was REFUSED (logged above) -- the fog stays the ramp this session");
             return false;
         }

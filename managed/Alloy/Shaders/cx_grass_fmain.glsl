@@ -51,11 +51,13 @@ void main()
     }
     if (uSnow.y > 0.0)
     {
-        // winter: the green drains to straw (luminance under a warm tint), and the upper blade takes
-        // snow -- the same albedo the ground cover uses, so a field reads as one surface
+        float gSnowOpen = CxSnowOpen(vWorld, vec3(0.0, 0.0, 1.0), 1.0, uCoverEsmP.z > 0.5);
+        float gSnow = uSnow.y * gSnowOpen;
+        // winter: the green drains to straw (luminance under a warm tint), and exposed upper blades take
+        // crisp cool snow matching the bimodal ground cover boundary
         float lum = dot(albedo, vec3(0.3, 0.59, 0.11));
-        albedo = mix(albedo, lum * vec3(1.15, 0.95, 0.6), uSnow.y * 0.8);
-        albedo = mix(albedo, vec3(0.85), uSnow.y * smoothstep(0.45, 0.9, vRoot) * 0.85);
+        albedo = mix(albedo, lum * vec3(1.15, 0.95, 0.6), uSnow.y * mix(0.35, 1.0, gSnowOpen) * 0.8);
+        albedo = mix(albedo, vec3(0.88, 0.91, 0.96), gSnow * smoothstep(0.45, 0.9, vRoot) * 0.85);
     }
     float ndlRaw = dot(N, uAreaDir);
     float ndl = clamp(ndlRaw, 0.0, 1.0);
@@ -115,13 +117,14 @@ void main()
     if (uGroundViz != 0)
     {
         ivec2 gs = textureSize(uGround, 0);
-        if (uGroundViz == 1) frag = vec4(texelFetch(uGround, ivec2(gl_FragCoord.xy), 0).rgb, 1.0);
+        vec2 guv = gl_FragCoord.xy * uPixel.xy;
+        if (uGroundViz == 1) frag = vec4(texture(uGround, guv).rgb, 1.0);
         else if (uGroundViz == 2) frag = vec4(texelFetch(uGround, gs / 2, 0).rgb, 1.0);
-        else if (uGroundViz == 3) frag = vec4(gl_FragCoord.xy / vec2(gs), 0.0, 1.0);
-        else frag = vec4(texture(uGround, gl_FragCoord.xy / vec2(gs)).rgb, 1.0);
+        else if (uGroundViz == 3) frag = vec4(guv, 0.0, 1.0);
+        else frag = vec4(texture(uGround, guv).rgb, 1.0);
         return;
     }
     if (uGroundOn != 0 && uGroundTint > 0.0)
-        col = mix(texelFetch(uGround, ivec2(gl_FragCoord.xy), 0).rgb, col, max(smoothstep(0.0, uGroundTint, vRoot), 1.0 - vLookDown));
+        col = mix(texture(uGround, gl_FragCoord.xy * uPixel.xy).rgb, col, max(smoothstep(0.0, uGroundTint, vRoot), 1.0 - vLookDown));
     frag = vec4(CxDisplayOverlays(col), uSoftEdge != 0 ? min(cov * 2.0, 1.0) : (uMsaa != 0 ? cov : 1.0));
 }

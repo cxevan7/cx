@@ -36,6 +36,7 @@ public static unsafe partial class DbFeed
         LastSeated = 0; LastReleased = 0; LastRewritten = 0;
         FoldObjects();
         FoldParts();
+        AlloyRenderer.DbRetrySpilledContent();
         return LastSeated + LastReleased + LastRewritten;
     }
 
@@ -71,11 +72,13 @@ public static unsafe partial class DbFeed
             }
             // R1-13: a re-parented object leaves its old panel's list and joins the new one. Nothing else
             // notices a scene change, and a control left in the old list paints in the wrong panel.
-            else if (_seatedScene[o].Value != SceneDb.ObjScene[o].Value)
+            bool sceneChanged = false;
+            if ((d & Dirty.Created) == 0 && _seatedScene[o].Value != SceneDb.ObjScene[o].Value)
             {
                 DbGui.Left(o, _seatedScene[o]);
                 _seatedScene[o] = SceneDb.ObjScene[o];
                 DbGui.Joined(o, SceneDb.ObjScene[o]);
+                sceneChanged = true;
             }
             // R1-16: an object created before its transform step has run has a ZERO sphere, which files it
             // unbounded -- and a static never moves again, so it would stay unbounded for the session. The
@@ -87,14 +90,18 @@ public static unsafe partial class DbFeed
             // R1-37: Visible is NOT passed down. The visible-set query reads ObjVisible directly, so a
             // visibility flip changes which records are DRAWN and none of what any record SAYS; marking the
             // parts would rewrite a creature's forty records to change nothing in them.
-            // A static object's anim mark is not passed down: its compose marks the parts whose world moved and
-            // its pose the ones whose material did (DbXform, DbAnim.Pose), and an animated tile replaying a still
-            // pose restaged its whole range every frame.
-            // ...nor its Xform: a posed static tile marks its object Xform every frame (DbAnim.Moved), and the
-            // compose already marked exactly the parts whose world changed -- fanning it out restaged 52 animated
-            // tiles' 2054 records a frame in a settled area.
+            // Anim is NOT passed down either: PoseTree/PoseComposition/LookAtStep already mark the exact parts
+            // whose poses changed, so fanning Dirty.Anim from PlayAnimation/LookAt/Advance would force every
+            // part of an animated creature or object through FoldOnePart even when only one node moved.
+            // Static objects also omit Xform because compose marks only parts whose world matrix moved.
             Dirty pass = d & (Dirty.Created | Dirty.Material | Dirty.Texture | Dirty.Tree
-                              | ((SceneDb.ObjFlags[o] & ObjFlag.Static) != 0 ? Dirty.None : Dirty.Anim | Dirty.Xform));
+                              | ((SceneDb.ObjFlags[o] & ObjFlag.Static) != 0 ? Dirty.None : Dirty.Xform));
+            if (sceneChanged && !_inSelfCheck && count > 0
+                && SceneDb.Scenes.Valid(_seatedScene[o]) && SceneDb.SceneIsWorld[_seatedScene[o].Index]
+                && SceneDb.PartSlot[first] < 0)
+                pass |= Dirty.Tree;
+            if ((sceneChanged || (d & Dirty.Visible) != 0) && pass == Dirty.None)
+                AlloyRenderer.DbRefreshObjectCast(o, first, count);
             if (pass == Dirty.None) continue;
             // CX-116: a STATIC object never moves once placed, so after its first frame it has no business
             // being folded again. Anything that does is a per-frame mark on something change-driven, and the
@@ -149,6 +156,10 @@ public static unsafe partial class DbFeed
                     Recycled++;
                 }
                 if (!t.LiveAt(p)) continue;
+                // GPU dynamic-vertex / bone-palette deform alone changes no local TRS, PartWorld, world box, or
+                // recipe; already-seated non-retrying parts need no DbStage restage or DbWriteWorldBox.
+                if ((d & ~Dirty.Deform) == Dirty.None && SceneDb.PartRecipe[p] >= 0 && SceneDb.PartSlot[p] >= 0 && !_retrying[p])
+                    continue;
                 // CX-116: a part of a STATIC object, rewritten after its first frame. The object fold's
                 // tally cannot see a part marked directly (TouchPart), which is how a per-frame mark on a
                 // tile reaches a record without its object ever being dirty.
@@ -180,6 +191,9 @@ public static unsafe partial class DbFeed
         if ((d & Dirty.Created) != 0) DbInputs.PartCreated(p);
         int recipe = RecipeOf(p);
         if (recipe < 0) { AlloyRenderer.DbRelease(p); return; }
+        // GUI panel parts are drawn directly by DbGui from SceneDb columns and PartRecipe; keep them out of
+        // world render slots so panel updates do not populate world buckets or bump StaticBoxGen/casters.
+        if (!_inSelfCheck && IsNonWorldPart(p)) { AlloyRenderer.DbRelease(p); return; }
         bool fresh = SceneDb.PartSlot[p] < 0;
         int slot = AlloyRenderer.DbSeat(p, recipe);
         if (slot < 0) return;
@@ -195,6 +209,14 @@ public static unsafe partial class DbFeed
         if (!fresh && (d & Dirty.Material) != 0) AlloyRenderer.DbObjectValuesChanged(slot);
         if (fresh) LastSeated++; else LastRewritten++;
         if (!AlloyRenderer.DbStage(slot)) Retry(p);
+    }
+
+    private static bool IsNonWorldPart(int p)
+    {
+        DbId po = SceneDb.PartObj[p];
+        if (!SceneDb.Objects.Valid(po)) return true;
+        DbId sc = SceneDb.ObjScene[po.Index];
+        return !SceneDb.Scenes.Valid(sc) || !SceneDb.SceneIsWorld[sc.Index];
     }
 
     /// <summary>R1-10: parts whose last stage could not resolve geometry or a texture. A bounded set, drained
@@ -265,7 +287,9 @@ public static unsafe partial class DbFeed
         // a part draws plan geometry when the merge swallowed it or handed it the merged mesh in place of its own
         bool plan = SceneDb.PartMerged[p] || (SceneDb.PartMeshDef[p] is MeshDef pm && (uint)node < (uint)m.Nodes.Length
                                               && !ReferenceEquals(pm, m.Nodes[node].Mesh));
-        r = DrawRecipe.Intern(m, node, plan);
+        r = SceneDb.PartMtrOverride[p]
+            ? DrawRecipe.InternOverride(m, node, SceneDb.PartMtr[p], plan)
+            : DrawRecipe.Intern(m, node, plan);
         DrawRecipe.Assign(p, r);
         return r;
     }
@@ -370,7 +394,11 @@ public static unsafe partial class DbFeed
         if (SceneDb.PartSlot[p] >= 0) { AlloyRenderer.DbRelease(p); LeakedJoins++; }
         DbInputs.PartDestroyed(p);
         SceneDb.PartSlot[p] = -1;
+        DbAnim.UnskinPart(p);
+        DbAnim.StitchDropPart(p);
+        SceneDb.PartPoseClock[p] = 0;
         DrawRecipe.Assign(p, -1);
+        SceneDb.PartMtrOverride[p] = false;
         SceneDb.PartFade[p] = 1f;
         SceneDb.PartDissolve[p] = 1f;
         DbAnim.DanglyPartRecycled(p);
@@ -403,6 +431,7 @@ public static unsafe partial class DbFeed
         SceneDb.ObjPartFirst[o] = 0;
         SceneDb.ObjPartCount[o] = 0;
         SceneDb.ObjFlags[o] = ObjFlag.None;
+        SceneDb.ObjMistPrev[o] = new Vector3(SceneDb.NoPrevPos);
         // ...and the scene: a record whose join is skipped otherwise points at the last tenant's scene.
         SceneDb.ObjScene[o] = default;
         SceneDb.ObjCrossScene[o] = default;

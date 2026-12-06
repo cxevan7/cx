@@ -9,6 +9,7 @@ pub const EMBEDDED_BUILDS: &[(&str, &str)] = &[
 pub enum ProbeKind {
     None,
     Byte01,
+    Bool8,
     VtblSlot,
 }
 
@@ -137,6 +138,10 @@ pub enum LayoutId {
     MultiInvboxRows,
     ButtonNormalAnim,
     CreatureCarriedWeight,
+    StatsArmorClass,
+    StatsStrength,
+    CreatureExpertise,
+    CreatureImprovedExpertise,
     ItemBaseItem,
     ItemGhost,
     ItemEquipSlot,
@@ -153,12 +158,21 @@ pub enum LayoutId {
     ItemActiveProperties,
     ItemPropertyStride,
     ItemPropertyType,
+    ItemPropertySubType,
     BaseItemEquipSlots,
     BaseItemInvSlotWidth,
     BaseItemInvSlotHeight,
     BaseItemStacking,
     BaseItemContainer,
     RulesBaseItems,
+    RulesSpellArray,
+    TwoDimItemPropCastSpell,
+    SpellArrayCount,
+    SpellArraySpells,
+    SpellStride,
+    SpellIconResRef,
+    SpellSubRadialSpells,
+    SpellSubRadialSpellCount,
     InvContainerMode,
     InvShownOid,
     InvEquipPanel,
@@ -221,6 +235,9 @@ pub enum LayoutId {
     NuiWinName,
     NuiWinJson,
     NuiWinIngest,
+    NuiWinInitialized,
+    NuiWinPendingOpen,
+    NuiWinClosed,
     NuiBindUpdateName,
     NuiBindUpdateJson,
     NuiBindUpdateStride,
@@ -392,6 +409,12 @@ pub enum LayoutId {
     QuickCatChildren,
     QuickCatChildCount,
     StreamThreadStop,
+    AreaTileSet,
+    AreaTiles,
+    TileStride,
+    TileId,
+    TileDataCorners,
+    TileDataEdges,
     EffectTransform,
     TreeHead,
     TreeCount,
@@ -729,6 +752,14 @@ pub enum LayoutId {
     ResFileEntries,
     EncapFileName,
     EncapFileEntries,
+    InstalledModStride,
+    InstalledModId,
+    InstalledModPath,
+    InstalledModTitle,
+    InstalledModDesc,
+    InstalledModState,
+    InstalledModTimeUpdated,
+    InstalledModSize,
     BifEntryStride,
     BifEntryOffset,
     BifEntryStored,
@@ -911,7 +942,7 @@ pub enum LayoutId {
     MdlcModelAnimScale,
 }
 
-pub const LAYOUT_META: [LayoutMeta; 884] = [
+pub const LAYOUT_META: [LayoutMeta; 914] = [
     LayoutMeta { row: "ModulePredictYawImpulse", class_name: "CNWCModule", field_name: "predictYawImpulse", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ModulePredictPitchImpulse", class_name: "CNWCModule", field_name: "predictPitchImpulse", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "RtModuleMinutesPerHour", class_name: "ShaderExposedRuntimeData", field_name: "moduleMinutesPerHour", probe: ProbeKind::None, embedded: false, count: 0 },
@@ -1024,6 +1055,10 @@ pub const LAYOUT_META: [LayoutMeta; 884] = [
     LayoutMeta { row: "MultiInvboxRows", class_name: "CGuiMultiInvbox", field_name: "rows", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ButtonNormalAnim", class_name: "CGuiButton", field_name: "normalAnim", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "CreatureCarriedWeight", class_name: "CNWCCreature", field_name: "carriedWeight", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "StatsArmorClass", class_name: "CNWCCreatureStats", field_name: "armorClass", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "StatsStrength", class_name: "CNWCCreatureStats", field_name: "strength", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "CreatureExpertise", class_name: "CNWCCreature", field_name: "expertise", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "CreatureImprovedExpertise", class_name: "CNWCCreature", field_name: "improvedExpertise", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ItemBaseItem", class_name: "CNWCItem", field_name: "baseItem", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ItemGhost", class_name: "CNWCItem", field_name: "ghost", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ItemEquipSlot", class_name: "CNWCItem", field_name: "equipSlot", probe: ProbeKind::None, embedded: false, count: 0 },
@@ -1040,12 +1075,21 @@ pub const LAYOUT_META: [LayoutMeta; 884] = [
     LayoutMeta { row: "ItemActiveProperties", class_name: "CNWCItem", field_name: "activeProperties", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ItemPropertyStride", class_name: "CNWItemProperty", field_name: "stride", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ItemPropertyType", class_name: "CNWItemProperty", field_name: "propertyName", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "ItemPropertySubType", class_name: "CNWItemProperty", field_name: "subType", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "BaseItemEquipSlots", class_name: "CNWBaseItem", field_name: "equipSlots", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "BaseItemInvSlotWidth", class_name: "CNWBaseItem", field_name: "invSlotWidth", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "BaseItemInvSlotHeight", class_name: "CNWBaseItem", field_name: "invSlotHeight", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "BaseItemStacking", class_name: "CNWBaseItem", field_name: "stacking", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "BaseItemContainer", class_name: "CNWBaseItem", field_name: "container", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "RulesBaseItems", class_name: "CNWRules", field_name: "baseItems", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "RulesSpellArray", class_name: "CNWRules", field_name: "spellArray", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "TwoDimItemPropCastSpell", class_name: "CTwoDimArrays", field_name: "itemPropCastSpell", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "SpellArrayCount", class_name: "CNWSpellArray", field_name: "count", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "SpellArraySpells", class_name: "CNWSpellArray", field_name: "spells", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "SpellStride", class_name: "CNWSpell", field_name: "stride", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "SpellIconResRef", class_name: "CNWSpell", field_name: "iconResRef", probe: ProbeKind::None, embedded: false, count: 16 },
+    LayoutMeta { row: "SpellSubRadialSpells", class_name: "CNWSpell", field_name: "subRadialSpells", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "SpellSubRadialSpellCount", class_name: "CNWSpell", field_name: "subRadialSpellCount", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "InvContainerMode", class_name: "CPanelInventory", field_name: "containerMode", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "InvShownOid", class_name: "CPanelInventory", field_name: "shownOid", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "InvEquipPanel", class_name: "CPanelInventory", field_name: "equipPanel", probe: ProbeKind::None, embedded: true, count: 0 },
@@ -1108,6 +1152,9 @@ pub const LAYOUT_META: [LayoutMeta; 884] = [
     LayoutMeta { row: "NuiWinName", class_name: "Nui::JSON::JsonWindow", field_name: "windowName", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "NuiWinJson", class_name: "Nui::JSON::JsonWindow", field_name: "windowJson", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "NuiWinIngest", class_name: "Nui::JSON::JsonWindow", field_name: "bindIngest", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "NuiWinInitialized", class_name: "Nui::JSON::JsonWindow", field_name: "initialized", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "NuiWinPendingOpen", class_name: "Nui::JSON::JsonWindow", field_name: "pendingOpen", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "NuiWinClosed", class_name: "Nui::JSON::JsonWindow", field_name: "closed", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "NuiBindUpdateName", class_name: "Nui::JSON::BindUpdate", field_name: "name", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "NuiBindUpdateJson", class_name: "Nui::JSON::BindUpdate", field_name: "json", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "NuiBindUpdateStride", class_name: "Nui::JSON::BindUpdate", field_name: "stride", probe: ProbeKind::None, embedded: false, count: 0 },
@@ -1279,6 +1326,12 @@ pub const LAYOUT_META: [LayoutMeta; 884] = [
     LayoutMeta { row: "QuickCatChildren", class_name: "CQuickChat_Category", field_name: "children", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "QuickCatChildCount", class_name: "CQuickChat_Category", field_name: "childCount", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "StreamThreadStop", class_name: "CExoSoundStreamThread", field_name: "stop", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "AreaTileSet", class_name: "CNWCArea", field_name: "tileSet", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "AreaTiles", class_name: "CNWCArea", field_name: "tiles", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "TileStride", class_name: "CNWTile", field_name: "stride", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "TileId", class_name: "CNWTile", field_name: "id", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "TileDataCorners", class_name: "CNWTileData", field_name: "corners", probe: ProbeKind::None, embedded: false, count: 4 },
+    LayoutMeta { row: "TileDataEdges", class_name: "CNWTileData", field_name: "edges", probe: ProbeKind::None, embedded: false, count: 4 },
     LayoutMeta { row: "EffectTransform", class_name: "CNWCVisualEffectOnObject", field_name: "transform", probe: ProbeKind::None, embedded: true, count: 0 },
     LayoutMeta { row: "TreeHead", class_name: "(abi)", field_name: "tree.head", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "TreeCount", class_name: "(abi)", field_name: "tree.count", probe: ProbeKind::None, embedded: false, count: 0 },
@@ -1616,6 +1669,14 @@ pub const LAYOUT_META: [LayoutMeta; 884] = [
     LayoutMeta { row: "ResFileEntries", class_name: "CExoResFile", field_name: "entries", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "EncapFileName", class_name: "CExoEncapsulatedFile", field_name: "name", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "EncapFileEntries", class_name: "CExoEncapsulatedFile", field_name: "entries", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "InstalledModStride", class_name: "CSteamInstalledMod", field_name: "stride", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "InstalledModId", class_name: "CSteamInstalledMod", field_name: "id", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "InstalledModPath", class_name: "CSteamInstalledMod", field_name: "path", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "InstalledModTitle", class_name: "CSteamInstalledMod", field_name: "title", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "InstalledModDesc", class_name: "CSteamInstalledMod", field_name: "desc", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "InstalledModState", class_name: "CSteamInstalledMod", field_name: "state", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "InstalledModTimeUpdated", class_name: "CSteamInstalledMod", field_name: "timeUpdated", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "InstalledModSize", class_name: "CSteamInstalledMod", field_name: "size", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "BifEntryStride", class_name: "BiffVarResEntry", field_name: "stride", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "BifEntryOffset", class_name: "BiffVarResEntry", field_name: "offset", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "BifEntryStored", class_name: "BiffVarResEntry", field_name: "storedSize", probe: ProbeKind::None, embedded: false, count: 0 },
@@ -1710,7 +1771,7 @@ pub const LAYOUT_META: [LayoutMeta; 884] = [
     LayoutMeta { row: "GuiInGameToggledOff", class_name: "CGuiInGame", field_name: "toggledOff", probe: ProbeKind::Byte01, embedded: false, count: 0 },
     LayoutMeta { row: "CreatureGetModelSlot", class_name: "CNWCCreature", field_name: "vtbl.GetModel", probe: ProbeKind::VtblSlot, embedded: false, count: 0 },
     LayoutMeta { row: "LookAtFinished", class_name: "LookAtAnimation", field_name: "finished", probe: ProbeKind::None, embedded: false, count: 0 },
-    LayoutMeta { row: "GobWindSource", class_name: "Gob", field_name: "windSource", probe: ProbeKind::Byte01, embedded: false, count: 0 },
+    LayoutMeta { row: "GobWindSource", class_name: "Gob", field_name: "windSource", probe: ProbeKind::Bool8, embedded: false, count: 0 },
     LayoutMeta { row: "GobWindStrength", class_name: "Gob", field_name: "windStrength", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "GobSafePointers", class_name: "Gob", field_name: "safePointers", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "GobCallbacks", class_name: "Gob", field_name: "callbacks", probe: ProbeKind::None, embedded: false, count: 0 },
@@ -1799,7 +1860,7 @@ pub const LAYOUT_META: [LayoutMeta; 884] = [
 ];
 
 impl LayoutId {
-    pub const COUNT: usize = 884;
+    pub const COUNT: usize = 914;
     #[inline]
     pub const fn meta(self) -> &'static LayoutMeta {
         &LAYOUT_META[self as usize]
@@ -1918,6 +1979,10 @@ impl LayoutId {
             "MultiInvboxRows" => Some(Self::MultiInvboxRows),
             "ButtonNormalAnim" => Some(Self::ButtonNormalAnim),
             "CreatureCarriedWeight" => Some(Self::CreatureCarriedWeight),
+            "StatsArmorClass" => Some(Self::StatsArmorClass),
+            "StatsStrength" => Some(Self::StatsStrength),
+            "CreatureExpertise" => Some(Self::CreatureExpertise),
+            "CreatureImprovedExpertise" => Some(Self::CreatureImprovedExpertise),
             "ItemBaseItem" => Some(Self::ItemBaseItem),
             "ItemGhost" => Some(Self::ItemGhost),
             "ItemEquipSlot" => Some(Self::ItemEquipSlot),
@@ -1934,12 +1999,21 @@ impl LayoutId {
             "ItemActiveProperties" => Some(Self::ItemActiveProperties),
             "ItemPropertyStride" => Some(Self::ItemPropertyStride),
             "ItemPropertyType" => Some(Self::ItemPropertyType),
+            "ItemPropertySubType" => Some(Self::ItemPropertySubType),
             "BaseItemEquipSlots" => Some(Self::BaseItemEquipSlots),
             "BaseItemInvSlotWidth" => Some(Self::BaseItemInvSlotWidth),
             "BaseItemInvSlotHeight" => Some(Self::BaseItemInvSlotHeight),
             "BaseItemStacking" => Some(Self::BaseItemStacking),
             "BaseItemContainer" => Some(Self::BaseItemContainer),
             "RulesBaseItems" => Some(Self::RulesBaseItems),
+            "RulesSpellArray" => Some(Self::RulesSpellArray),
+            "TwoDimItemPropCastSpell" => Some(Self::TwoDimItemPropCastSpell),
+            "SpellArrayCount" => Some(Self::SpellArrayCount),
+            "SpellArraySpells" => Some(Self::SpellArraySpells),
+            "SpellStride" => Some(Self::SpellStride),
+            "SpellIconResRef" => Some(Self::SpellIconResRef),
+            "SpellSubRadialSpells" => Some(Self::SpellSubRadialSpells),
+            "SpellSubRadialSpellCount" => Some(Self::SpellSubRadialSpellCount),
             "InvContainerMode" => Some(Self::InvContainerMode),
             "InvShownOid" => Some(Self::InvShownOid),
             "InvEquipPanel" => Some(Self::InvEquipPanel),
@@ -2002,6 +2076,9 @@ impl LayoutId {
             "NuiWinName" => Some(Self::NuiWinName),
             "NuiWinJson" => Some(Self::NuiWinJson),
             "NuiWinIngest" => Some(Self::NuiWinIngest),
+            "NuiWinInitialized" => Some(Self::NuiWinInitialized),
+            "NuiWinPendingOpen" => Some(Self::NuiWinPendingOpen),
+            "NuiWinClosed" => Some(Self::NuiWinClosed),
             "NuiBindUpdateName" => Some(Self::NuiBindUpdateName),
             "NuiBindUpdateJson" => Some(Self::NuiBindUpdateJson),
             "NuiBindUpdateStride" => Some(Self::NuiBindUpdateStride),
@@ -2173,6 +2250,12 @@ impl LayoutId {
             "QuickCatChildren" => Some(Self::QuickCatChildren),
             "QuickCatChildCount" => Some(Self::QuickCatChildCount),
             "StreamThreadStop" => Some(Self::StreamThreadStop),
+            "AreaTileSet" => Some(Self::AreaTileSet),
+            "AreaTiles" => Some(Self::AreaTiles),
+            "TileStride" => Some(Self::TileStride),
+            "TileId" => Some(Self::TileId),
+            "TileDataCorners" => Some(Self::TileDataCorners),
+            "TileDataEdges" => Some(Self::TileDataEdges),
             "EffectTransform" => Some(Self::EffectTransform),
             "TreeHead" => Some(Self::TreeHead),
             "TreeCount" => Some(Self::TreeCount),
@@ -2510,6 +2593,14 @@ impl LayoutId {
             "ResFileEntries" => Some(Self::ResFileEntries),
             "EncapFileName" => Some(Self::EncapFileName),
             "EncapFileEntries" => Some(Self::EncapFileEntries),
+            "InstalledModStride" => Some(Self::InstalledModStride),
+            "InstalledModId" => Some(Self::InstalledModId),
+            "InstalledModPath" => Some(Self::InstalledModPath),
+            "InstalledModTitle" => Some(Self::InstalledModTitle),
+            "InstalledModDesc" => Some(Self::InstalledModDesc),
+            "InstalledModState" => Some(Self::InstalledModState),
+            "InstalledModTimeUpdated" => Some(Self::InstalledModTimeUpdated),
+            "InstalledModSize" => Some(Self::InstalledModSize),
             "BifEntryStride" => Some(Self::BifEntryStride),
             "BifEntryOffset" => Some(Self::BifEntryOffset),
             "BifEntryStored" => Some(Self::BifEntryStored),
@@ -3084,6 +3175,25 @@ pub enum SymId {
     ExoStringListDtor,
     AliasResolveFileName,
     AliasGetPath,
+    ExoSteam,
+    AliasAdd,
+    AliasDelete,
+    ExoBaseGetDirAndWorkshopList,
+    ExoBaseGetResourceExtension,
+    ResManAddResourceDirectory,
+    ResManRemoveResourceDirectory,
+    ResManUpdateResourceDirectory,
+    ResManAddEncapsulatedResourceFile,
+    ResManAddKeyTable,
+    ResManRemoveEncapsulatedResourceFile,
+    ResManUpdateEncapsulatedResourceFile,
+    ResManSetupDefaultSearchPath,
+    ExoStringListAdd,
+    InstalledModListSetSize,
+    SteamUgcLoad,
+    SteamResolveWorkshopFilename,
+    SteamGetWorkshopPathsForAlias,
+    SteamGetSubscribedWorkshopItems,
     AurGetCompressedImage,
     AurReleaseRaster,
     AurGetRaster,
@@ -3161,6 +3271,7 @@ pub enum SymId {
     AurResGetData,
     AurResFree,
     CResCtor,
+    CResDump,
     FindModel,
     IoReadSync,
     AuroraGetResource,
@@ -3342,7 +3453,7 @@ pub enum SymId {
     ListAddCAurPart,
 }
 
-pub const SYM_META: [SymMeta; 625] = [
+pub const SYM_META: [SymMeta; 645] = [
     SymMeta { const_name: "HandleWMKeyDown", linux_name: "_Z22HandleWMKeyDownMessagejj", win: WinSpec::Nm("?HandleWMKeyDownMessage@@YAHII@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "WinMessageHandler", linux_name: "_Z17WinMessageHandlerP9SDL_Event", win: WinSpec::Nm("?WinMessageHandler@@YAHPEATSDL_Event@@@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SwapBuffers", linux_name: "_ZN8GLRender11SwapBuffersEP10SDL_Window", win: WinSpec::Nm("?SwapBuffers@GLRender@@CAXPEAUSDL_Window@@@Z"), linux_anchored: false, unique_key: true },
@@ -3712,6 +3823,25 @@ pub const SYM_META: [SymMeta; 625] = [
     SymMeta { const_name: "ExoStringListDtor", linux_name: "_ZN14CExoStringListD2Ev", win: WinSpec::Nm("??1CExoStringList@@QEAA@XZ"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "AliasResolveFileName", linux_name: "_ZNK13CExoAliasList15ResolveFileNameERK10CExoStringt", win: WinSpec::Nm("?ResolveFileName@CExoAliasList@@QEBA?AVCExoString@@AEBV2@G@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "AliasGetPath", linux_name: "_ZNK13CExoAliasList12GetAliasPathERK10CExoStringi", win: WinSpec::Nm("?GetAliasPath@CExoAliasList@@QEBAAEBVCExoString@@AEBV2@H@Z"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "ExoSteam", linux_name: "g_pSteam", win: WinSpec::Nm("?g_pSteam@@3PEAVCSteam@@EA"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "AliasAdd", linux_name: "_ZN13CExoAliasList3AddE10CExoStringS0_", win: WinSpec::Nm("?Add@CExoAliasList@@QEAAXVCExoString@@0@Z"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "AliasDelete", linux_name: "_ZN13CExoAliasList6DeleteE10CExoString", win: WinSpec::Nm("?Delete@CExoAliasList@@QEAAXVCExoString@@@Z"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "ExoBaseGetDirAndWorkshopList", linux_name: "_ZN8CExoBase27GetDirectoryAndWorkshopListEP13CExoArrayListI10CExoStringES1_tii", win: WinSpec::Nm("?GetDirectoryAndWorkshopList@CExoBase@@QEAAHPEAV?$CExoArrayList@VCExoString@@@@VCExoString@@GHH@Z"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "ExoBaseGetResourceExtension", linux_name: "_ZN8CExoBase20GetResourceExtensionEt", win: WinSpec::Nm("?GetResourceExtension@CExoBase@@QEAAAEBVCExoString@@G@Z"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "ResManAddResourceDirectory", linux_name: "_ZN10CExoResMan20AddResourceDirectoryERK10CExoStringjiPFbP12CExoKeyTableRK7CResReftE", win: WinSpec::Nm("?AddResourceDirectory@CExoResMan@@QEAAHAEBVCExoString@@IHQ6A_NPEAVCExoKeyTable@@AEBVCResRef@@G@Z@Z"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "ResManRemoveResourceDirectory", linux_name: "_ZN10CExoResMan23RemoveResourceDirectoryERK10CExoString", win: WinSpec::Nm("?RemoveResourceDirectory@CExoResMan@@QEAAHAEBVCExoString@@@Z"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "ResManUpdateResourceDirectory", linux_name: "_ZN10CExoResMan23UpdateResourceDirectoryERK10CExoString", win: WinSpec::Nm("?UpdateResourceDirectory@CExoResMan@@QEAAHAEBVCExoString@@@Z"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "ResManAddEncapsulatedResourceFile", linux_name: "_ZN10CExoResMan27AddEncapsulatedResourceFileERK10CExoStringj", win: WinSpec::Nm("?AddEncapsulatedResourceFile@CExoResMan@@QEAAHAEBVCExoString@@I@Z"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "ResManAddKeyTable", linux_name: "_ZN10CExoResMan11AddKeyTableEjRK10CExoStringjiPFbP12CExoKeyTableRK7CResReftE", win: WinSpec::Nm("?AddKeyTable@CExoResMan@@QEAAHIAEBVCExoString@@IHQ6A_NPEAVCExoKeyTable@@AEBVCResRef@@G@Z@Z"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "ResManRemoveEncapsulatedResourceFile", linux_name: "_ZN10CExoResMan30RemoveEncapsulatedResourceFileERK10CExoStringi", win: WinSpec::Nm("?RemoveEncapsulatedResourceFile@CExoResMan@@QEAAHAEBVCExoString@@H@Z"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "ResManUpdateEncapsulatedResourceFile", linux_name: "_ZN10CExoResMan30UpdateEncapsulatedResourceFileERK10CExoString", win: WinSpec::Nm("?UpdateEncapsulatedResourceFile@CExoResMan@@QEAAHAEBVCExoString@@@Z"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "ResManSetupDefaultSearchPath", linux_name: "_ZN10CExoResMan22SetupDefaultSearchPathEv", win: WinSpec::Nm("?SetupDefaultSearchPath@CExoResMan@@QEAAXXZ"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "ExoStringListAdd", linux_name: "_ZN13CExoArrayListI10CExoStringE3AddES0_", win: WinSpec::Nm("?Add@?$CExoArrayList@VCExoString@@@@QEAAXVCExoString@@@Z"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "InstalledModListSetSize", linux_name: "_ZN13CExoArrayListIN6CSteam12InstalledModEE7SetSizeEi", win: WinSpec::Nm("?SetSize@?$CExoArrayList@UInstalledMod@CSteam@@@@QEAAXH@Z"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "SteamUgcLoad", linux_name: "_ZN14CSteamInternal7UGCLoadEv", win: WinSpec::Nm("?UGCLoad@CSteamInternal@@QEAAXXZ"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "SteamResolveWorkshopFilename", linux_name: "_ZN14CSteamInternal23ResolveWorkshopFilenameERK10CExoStringtRS0_", win: WinSpec::Nm("?ResolveWorkshopFilename@CSteamInternal@@QEAAHAEBVCExoString@@GAEAV2@@Z"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "SteamGetWorkshopPathsForAlias", linux_name: "_ZN14CSteamInternal24GetWorkshopPathsForAliasERK10CExoString", win: WinSpec::Nm("?GetWorkshopPathsForAlias@CSteamInternal@@QEAA?AV?$CExoArrayList@VCExoString@@@@AEBVCExoString@@@Z"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "SteamGetSubscribedWorkshopItems", linux_name: "_ZN6CSteam26GetSubscribedWorkshopItemsEv", win: WinSpec::Nm("?GetSubscribedWorkshopItems@CSteam@@QEAA?AV?$CExoArrayList@UInstalledMod@CSteam@@@@XZ"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "AurGetCompressedImage", linux_name: "AurGetCompressedImage", win: WinSpec::Nm("?AurGetCompressedImage@@3P6APEAEPEBDPEAH1111PEAM@ZEA"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "AurReleaseRaster", linux_name: "AurReleaseRaster", win: WinSpec::Nm("?AurReleaseRaster@@3P6AXPEAXHHHHH@ZEA"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "AurGetRaster", linux_name: "AurGetRaster", win: WinSpec::Nm("?AurGetRaster@@3P6APEAEPEBDPEAH11@ZEA"), linux_anchored: false, unique_key: true },
@@ -3789,6 +3919,7 @@ pub const SYM_META: [SymMeta; 625] = [
     SymMeta { const_name: "AurResGetData", linux_name: "_Z13AurResGetDatai", win: WinSpec::Nm("?AurResGetData@@YAPEADH@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "AurResFree", linux_name: "_Z10AurResFreePv", win: WinSpec::Nm("?AurResFree@@YAXPEAX@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "CResCtor", linux_name: "_ZN4CResC1Ev", win: WinSpec::Nm("??0CRes@@QEAA@XZ"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "CResDump", linux_name: "_ZN4CRes4DumpEi", win: WinSpec::Nm("?Dump@CRes@@QEAAXH@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "FindModel", linux_name: "_Z9FindModelPKc", win: WinSpec::Nm("?FindModel@@YAPEAVModel@@PEBD@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "IoReadSync", linux_name: "_ZN12IODispatcher8ReadSyncEPKc", win: WinSpec::Nm("?ReadSync@IODispatcher@@QEAAPEAVMaxTree@@PEBD@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "AuroraGetResource", linux_name: "_ZN16CAuroraInterface11GetResourceEPKcS1_Pi", win: WinSpec::Nm("?GetResource@CAuroraInterface@@SAPEAXPEBD0PEAH@Z"), linux_anchored: false, unique_key: true },
@@ -3971,7 +4102,7 @@ pub const SYM_META: [SymMeta; 625] = [
 ];
 
 impl SymId {
-    pub const COUNT: usize = 625;
+    pub const COUNT: usize = 645;
     #[inline]
     pub const fn meta(self) -> &'static SymMeta {
         &SYM_META[self as usize]
@@ -4347,6 +4478,25 @@ impl SymId {
             "_ZN14CExoStringListD2Ev" => Some(Self::ExoStringListDtor),
             "_ZNK13CExoAliasList15ResolveFileNameERK10CExoStringt" => Some(Self::AliasResolveFileName),
             "_ZNK13CExoAliasList12GetAliasPathERK10CExoStringi" => Some(Self::AliasGetPath),
+            "g_pSteam" => Some(Self::ExoSteam),
+            "_ZN13CExoAliasList3AddE10CExoStringS0_" => Some(Self::AliasAdd),
+            "_ZN13CExoAliasList6DeleteE10CExoString" => Some(Self::AliasDelete),
+            "_ZN8CExoBase27GetDirectoryAndWorkshopListEP13CExoArrayListI10CExoStringES1_tii" => Some(Self::ExoBaseGetDirAndWorkshopList),
+            "_ZN8CExoBase20GetResourceExtensionEt" => Some(Self::ExoBaseGetResourceExtension),
+            "_ZN10CExoResMan20AddResourceDirectoryERK10CExoStringjiPFbP12CExoKeyTableRK7CResReftE" => Some(Self::ResManAddResourceDirectory),
+            "_ZN10CExoResMan23RemoveResourceDirectoryERK10CExoString" => Some(Self::ResManRemoveResourceDirectory),
+            "_ZN10CExoResMan23UpdateResourceDirectoryERK10CExoString" => Some(Self::ResManUpdateResourceDirectory),
+            "_ZN10CExoResMan27AddEncapsulatedResourceFileERK10CExoStringj" => Some(Self::ResManAddEncapsulatedResourceFile),
+            "_ZN10CExoResMan11AddKeyTableEjRK10CExoStringjiPFbP12CExoKeyTableRK7CResReftE" => Some(Self::ResManAddKeyTable),
+            "_ZN10CExoResMan30RemoveEncapsulatedResourceFileERK10CExoStringi" => Some(Self::ResManRemoveEncapsulatedResourceFile),
+            "_ZN10CExoResMan30UpdateEncapsulatedResourceFileERK10CExoString" => Some(Self::ResManUpdateEncapsulatedResourceFile),
+            "_ZN10CExoResMan22SetupDefaultSearchPathEv" => Some(Self::ResManSetupDefaultSearchPath),
+            "_ZN13CExoArrayListI10CExoStringE3AddES0_" => Some(Self::ExoStringListAdd),
+            "_ZN13CExoArrayListIN6CSteam12InstalledModEE7SetSizeEi" => Some(Self::InstalledModListSetSize),
+            "_ZN14CSteamInternal7UGCLoadEv" => Some(Self::SteamUgcLoad),
+            "_ZN14CSteamInternal23ResolveWorkshopFilenameERK10CExoStringtRS0_" => Some(Self::SteamResolveWorkshopFilename),
+            "_ZN14CSteamInternal24GetWorkshopPathsForAliasERK10CExoString" => Some(Self::SteamGetWorkshopPathsForAlias),
+            "_ZN6CSteam26GetSubscribedWorkshopItemsEv" => Some(Self::SteamGetSubscribedWorkshopItems),
             "AurGetCompressedImage" => Some(Self::AurGetCompressedImage),
             "AurReleaseRaster" => Some(Self::AurReleaseRaster),
             "AurGetRaster" => Some(Self::AurGetRaster),
@@ -4423,6 +4573,7 @@ impl SymId {
             "_Z13AurResGetDatai" => Some(Self::AurResGetData),
             "_Z10AurResFreePv" => Some(Self::AurResFree),
             "_ZN4CResC1Ev" => Some(Self::CResCtor),
+            "_ZN4CRes4DumpEi" => Some(Self::CResDump),
             "_Z9FindModelPKc" => Some(Self::FindModel),
             "_ZN12IODispatcher8ReadSyncEPKc" => Some(Self::IoReadSync),
             "_ZN16CAuroraInterface11GetResourceEPKcS1_Pi" => Some(Self::AuroraGetResource),
@@ -4975,6 +5126,25 @@ impl SymId {
             "ExoStringListDtor" => Some(Self::ExoStringListDtor),
             "AliasResolveFileName" => Some(Self::AliasResolveFileName),
             "AliasGetPath" => Some(Self::AliasGetPath),
+            "ExoSteam" => Some(Self::ExoSteam),
+            "AliasAdd" => Some(Self::AliasAdd),
+            "AliasDelete" => Some(Self::AliasDelete),
+            "ExoBaseGetDirAndWorkshopList" => Some(Self::ExoBaseGetDirAndWorkshopList),
+            "ExoBaseGetResourceExtension" => Some(Self::ExoBaseGetResourceExtension),
+            "ResManAddResourceDirectory" => Some(Self::ResManAddResourceDirectory),
+            "ResManRemoveResourceDirectory" => Some(Self::ResManRemoveResourceDirectory),
+            "ResManUpdateResourceDirectory" => Some(Self::ResManUpdateResourceDirectory),
+            "ResManAddEncapsulatedResourceFile" => Some(Self::ResManAddEncapsulatedResourceFile),
+            "ResManAddKeyTable" => Some(Self::ResManAddKeyTable),
+            "ResManRemoveEncapsulatedResourceFile" => Some(Self::ResManRemoveEncapsulatedResourceFile),
+            "ResManUpdateEncapsulatedResourceFile" => Some(Self::ResManUpdateEncapsulatedResourceFile),
+            "ResManSetupDefaultSearchPath" => Some(Self::ResManSetupDefaultSearchPath),
+            "ExoStringListAdd" => Some(Self::ExoStringListAdd),
+            "InstalledModListSetSize" => Some(Self::InstalledModListSetSize),
+            "SteamUgcLoad" => Some(Self::SteamUgcLoad),
+            "SteamResolveWorkshopFilename" => Some(Self::SteamResolveWorkshopFilename),
+            "SteamGetWorkshopPathsForAlias" => Some(Self::SteamGetWorkshopPathsForAlias),
+            "SteamGetSubscribedWorkshopItems" => Some(Self::SteamGetSubscribedWorkshopItems),
             "AurGetCompressedImage" => Some(Self::AurGetCompressedImage),
             "AurReleaseRaster" => Some(Self::AurReleaseRaster),
             "AurGetRaster" => Some(Self::AurGetRaster),
@@ -5052,6 +5222,7 @@ impl SymId {
             "AurResGetData" => Some(Self::AurResGetData),
             "AurResFree" => Some(Self::AurResFree),
             "CResCtor" => Some(Self::CResCtor),
+            "CResDump" => Some(Self::CResDump),
             "FindModel" => Some(Self::FindModel),
             "IoReadSync" => Some(Self::IoReadSync),
             "AuroraGetResource" => Some(Self::AuroraGetResource),
@@ -7398,6 +7569,14 @@ pub mod views {
         pub unsafe fn alias_get_path(&self, name: isize, len: i32) -> Option<isize> {
             super::fns::alias_get_path().map(|f| unsafe { f(self.ptr, name, len) })
         }
+        #[inline]
+        pub unsafe fn alias_add(&self, alias: isize, path: isize) {
+            if let Some(f) = super::fns::alias_add() { unsafe { f(self.ptr, alias, path) } }
+        }
+        #[inline]
+        pub unsafe fn alias_delete(&self, alias: isize) {
+            if let Some(f) = super::fns::alias_delete() { unsafe { f(self.ptr, alias) } }
+        }
     }
 
     #[repr(transparent)]
@@ -7439,6 +7618,14 @@ pub mod views {
         #[inline]
         pub unsafe fn set_alias_list(&self, val_ptr: isize) {
             unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::ExoBaseAliasList)) as *mut isize, val_ptr) };
+        }
+        #[inline]
+        pub unsafe fn exo_base_get_dir_and_workshop_list(&self, out_list: isize, dir_alias: isize, res_type: u16, get_dirs: i32, sort: i32) -> Option<i32> {
+            super::fns::exo_base_get_dir_and_workshop_list().map(|f| unsafe { f(self.ptr, out_list, dir_alias, res_type, get_dirs, sort) })
+        }
+        #[inline]
+        pub unsafe fn exo_base_get_resource_extension(&self, res_type: u16) -> Option<isize> {
+            super::fns::exo_base_get_resource_extension().map(|f| unsafe { f(self.ptr, res_type) })
         }
     }
 
@@ -9795,6 +9982,24 @@ pub mod views {
             (self.ptr + crate::builds::offset(super::LayoutId::AreaResRef)) as *mut u8
         }
         #[inline]
+        pub unsafe fn tile_set(&self) -> CNWTileSet {
+            let p = unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::AreaTileSet)) as *const isize) };
+            CNWTileSet::new(p)
+        }
+        #[inline]
+        pub unsafe fn set_tile_set(&self, val_ptr: isize) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::AreaTileSet)) as *mut isize, val_ptr) };
+        }
+        #[inline]
+        pub unsafe fn tiles(&self) -> CNWTile {
+            let p = unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::AreaTiles)) as *const isize) };
+            CNWTile::new(p)
+        }
+        #[inline]
+        pub unsafe fn set_tiles(&self, val_ptr: isize) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::AreaTiles)) as *mut isize, val_ptr) };
+        }
+        #[inline]
         pub unsafe fn flags(&self) -> u32 {
             unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::AreaFlags)) as *const u32) }
         }
@@ -10210,6 +10415,30 @@ pub mod views {
         #[inline]
         pub unsafe fn set_carried_weight(&self, val: i32) {
             unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::CreatureCarriedWeight)) as *mut i32, val) };
+        }
+        #[inline]
+        pub unsafe fn expertise(&self) -> i32 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::CreatureExpertise)) as *const i32) }
+        }
+        #[inline]
+        pub fn expertise_ptr(&self) -> *mut i32 {
+            (self.ptr + crate::builds::offset(super::LayoutId::CreatureExpertise)) as *mut i32
+        }
+        #[inline]
+        pub unsafe fn set_expertise(&self, val: i32) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::CreatureExpertise)) as *mut i32, val) };
+        }
+        #[inline]
+        pub unsafe fn improved_expertise(&self) -> i32 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::CreatureImprovedExpertise)) as *const i32) }
+        }
+        #[inline]
+        pub fn improved_expertise_ptr(&self) -> *mut i32 {
+            (self.ptr + crate::builds::offset(super::LayoutId::CreatureImprovedExpertise)) as *mut i32
+        }
+        #[inline]
+        pub unsafe fn set_improved_expertise(&self, val: i32) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::CreatureImprovedExpertise)) as *mut i32, val) };
         }
         #[inline]
         pub unsafe fn lootable(&self) -> i32 {
@@ -10652,6 +10881,30 @@ pub mod views {
         #[inline]
         pub unsafe fn set_damage(&self, val: u8) {
             unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::StatsDamage)) as *mut u8, val) };
+        }
+        #[inline]
+        pub unsafe fn armor_class(&self) -> i16 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::StatsArmorClass)) as *const i16) }
+        }
+        #[inline]
+        pub fn armor_class_ptr(&self) -> *mut i16 {
+            (self.ptr + crate::builds::offset(super::LayoutId::StatsArmorClass)) as *mut i16
+        }
+        #[inline]
+        pub unsafe fn set_armor_class(&self, val: i16) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::StatsArmorClass)) as *mut i16, val) };
+        }
+        #[inline]
+        pub unsafe fn strength(&self) -> u8 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::StatsStrength)) as *const u8) }
+        }
+        #[inline]
+        pub fn strength_ptr(&self) -> *mut u8 {
+            (self.ptr + crate::builds::offset(super::LayoutId::StatsStrength)) as *mut u8
+        }
+        #[inline]
+        pub unsafe fn set_strength(&self, val: u8) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::StatsStrength)) as *mut u8, val) };
         }
         #[inline]
         pub unsafe fn first_name(&self) -> isize {
@@ -11884,6 +12137,18 @@ pub mod views {
         pub unsafe fn set_property_name(&self, val: u16) {
             unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::ItemPropertyType)) as *mut u16, val) };
         }
+        #[inline]
+        pub unsafe fn sub_type(&self) -> u16 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::ItemPropertySubType)) as *const u16) }
+        }
+        #[inline]
+        pub fn sub_type_ptr(&self) -> *mut u16 {
+            (self.ptr + crate::builds::offset(super::LayoutId::ItemPropertySubType)) as *mut u16
+        }
+        #[inline]
+        pub unsafe fn set_sub_type(&self, val: u16) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::ItemPropertySubType)) as *mut u16, val) };
+        }
     }
 
     #[repr(transparent)]
@@ -11957,6 +12222,15 @@ pub mod views {
             unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::RulesBaseItems)) as *mut isize, val) };
         }
         #[inline]
+        pub unsafe fn spell_array(&self) -> CNWSpellArray {
+            let p = unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::RulesSpellArray)) as *const isize) };
+            CNWSpellArray::new(p)
+        }
+        #[inline]
+        pub unsafe fn set_spell_array(&self, val_ptr: isize) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::RulesSpellArray)) as *mut isize, val_ptr) };
+        }
+        #[inline]
         pub unsafe fn two_dim_arrays(&self) -> isize {
             unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::RulesTwoDimArrays)) as *const isize) }
         }
@@ -11976,6 +12250,114 @@ pub mod views {
 
     #[repr(transparent)]
     #[derive(Copy, Clone)]
+    pub struct CNWSpell {
+        pub ptr: isize,
+    }
+    impl CNWSpell {
+        #[inline]
+        pub const fn new(ptr: isize) -> Self { Self { ptr } }
+        #[inline]
+        pub const fn is_null(self) -> bool { self.ptr == 0 }
+        #[inline]
+        pub fn at(&self, i: isize) -> Self {
+            let stride = crate::builds::offset(super::LayoutId::SpellStride);
+            Self::new(self.ptr + i * stride)
+        }
+        pub const ICON_RES_REF_COUNT: usize = 16;
+        #[inline]
+        pub fn icon_res_ref_ptr(&self) -> *mut u8 {
+            (self.ptr + crate::builds::offset(super::LayoutId::SpellIconResRef)) as *mut u8
+        }
+        #[inline]
+        pub unsafe fn sub_radial_spells(&self) -> isize {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::SpellSubRadialSpells)) as *const isize) }
+        }
+        #[inline]
+        pub fn sub_radial_spells_ptr(&self) -> *mut isize {
+            (self.ptr + crate::builds::offset(super::LayoutId::SpellSubRadialSpells)) as *mut isize
+        }
+        #[inline]
+        pub unsafe fn set_sub_radial_spells(&self, val: isize) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::SpellSubRadialSpells)) as *mut isize, val) };
+        }
+        #[inline]
+        pub unsafe fn sub_radial_spell_count(&self) -> u8 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::SpellSubRadialSpellCount)) as *const u8) }
+        }
+        #[inline]
+        pub fn sub_radial_spell_count_ptr(&self) -> *mut u8 {
+            (self.ptr + crate::builds::offset(super::LayoutId::SpellSubRadialSpellCount)) as *mut u8
+        }
+        #[inline]
+        pub unsafe fn set_sub_radial_spell_count(&self, val: u8) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::SpellSubRadialSpellCount)) as *mut u8, val) };
+        }
+    }
+
+    #[repr(transparent)]
+    #[derive(Copy, Clone)]
+    pub struct CNWSpellArray {
+        pub ptr: isize,
+    }
+    impl CNWSpellArray {
+        #[inline]
+        pub const fn new(ptr: isize) -> Self { Self { ptr } }
+        #[inline]
+        pub const fn is_null(self) -> bool { self.ptr == 0 }
+        #[inline]
+        pub unsafe fn count(&self) -> i32 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::SpellArrayCount)) as *const i32) }
+        }
+        #[inline]
+        pub fn count_ptr(&self) -> *mut i32 {
+            (self.ptr + crate::builds::offset(super::LayoutId::SpellArrayCount)) as *mut i32
+        }
+        #[inline]
+        pub unsafe fn set_count(&self, val: i32) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::SpellArrayCount)) as *mut i32, val) };
+        }
+        #[inline]
+        pub unsafe fn spells(&self) -> CNWSpell {
+            let p = unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::SpellArraySpells)) as *const isize) };
+            CNWSpell::new(p)
+        }
+        #[inline]
+        pub unsafe fn set_spells(&self, val_ptr: isize) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::SpellArraySpells)) as *mut isize, val_ptr) };
+        }
+    }
+
+    #[repr(transparent)]
+    #[derive(Copy, Clone)]
+    pub struct CNWTile {
+        pub ptr: isize,
+    }
+    impl CNWTile {
+        #[inline]
+        pub const fn new(ptr: isize) -> Self { Self { ptr } }
+        #[inline]
+        pub const fn is_null(self) -> bool { self.ptr == 0 }
+        #[inline]
+        pub fn at(&self, i: isize) -> Self {
+            let stride = crate::builds::offset(super::LayoutId::TileStride);
+            Self::new(self.ptr + i * stride)
+        }
+        #[inline]
+        pub unsafe fn id(&self) -> i32 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::TileId)) as *const i32) }
+        }
+        #[inline]
+        pub fn id_ptr(&self) -> *mut i32 {
+            (self.ptr + crate::builds::offset(super::LayoutId::TileId)) as *mut i32
+        }
+        #[inline]
+        pub unsafe fn set_id(&self, val: i32) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::TileId)) as *mut i32, val) };
+        }
+    }
+
+    #[repr(transparent)]
+    #[derive(Copy, Clone)]
     pub struct CNWTileData {
         pub ptr: isize,
     }
@@ -11984,6 +12366,16 @@ pub mod views {
         pub const fn new(ptr: isize) -> Self { Self { ptr } }
         #[inline]
         pub const fn is_null(self) -> bool { self.ptr == 0 }
+        pub const CORNERS_COUNT: usize = 4;
+        #[inline]
+        pub fn corners_ptr(&self) -> *mut isize {
+            (self.ptr + crate::builds::offset(super::LayoutId::TileDataCorners)) as *mut isize
+        }
+        pub const EDGES_COUNT: usize = 4;
+        #[inline]
+        pub fn edges_ptr(&self) -> *mut isize {
+            (self.ptr + crate::builds::offset(super::LayoutId::TileDataEdges)) as *mut isize
+        }
         #[inline]
         pub unsafe fn tile_data_get_model_res_ref(&self, ret: *mut core::ffi::c_void) {
             unsafe { super::fns::tile_data_get_model_res_ref(ret, self.ptr) }
@@ -12799,6 +13191,107 @@ pub mod views {
 
     #[repr(transparent)]
     #[derive(Copy, Clone)]
+    pub struct CSteamInstalledMod {
+        pub ptr: isize,
+    }
+    impl CSteamInstalledMod {
+        #[inline]
+        pub const fn new(ptr: isize) -> Self { Self { ptr } }
+        #[inline]
+        pub const fn is_null(self) -> bool { self.ptr == 0 }
+        #[inline]
+        pub fn at(&self, i: isize) -> Self {
+            let stride = crate::builds::offset(super::LayoutId::InstalledModStride);
+            Self::new(self.ptr + i * stride)
+        }
+        #[inline]
+        pub unsafe fn id(&self) -> u64 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::InstalledModId)) as *const u64) }
+        }
+        #[inline]
+        pub fn id_ptr(&self) -> *mut u64 {
+            (self.ptr + crate::builds::offset(super::LayoutId::InstalledModId)) as *mut u64
+        }
+        #[inline]
+        pub unsafe fn set_id(&self, val: u64) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::InstalledModId)) as *mut u64, val) };
+        }
+        #[inline]
+        pub unsafe fn path(&self) -> isize {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::InstalledModPath)) as *const isize) }
+        }
+        #[inline]
+        pub fn path_ptr(&self) -> *mut isize {
+            (self.ptr + crate::builds::offset(super::LayoutId::InstalledModPath)) as *mut isize
+        }
+        #[inline]
+        pub unsafe fn set_path(&self, val: isize) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::InstalledModPath)) as *mut isize, val) };
+        }
+        #[inline]
+        pub unsafe fn title(&self) -> isize {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::InstalledModTitle)) as *const isize) }
+        }
+        #[inline]
+        pub fn title_ptr(&self) -> *mut isize {
+            (self.ptr + crate::builds::offset(super::LayoutId::InstalledModTitle)) as *mut isize
+        }
+        #[inline]
+        pub unsafe fn set_title(&self, val: isize) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::InstalledModTitle)) as *mut isize, val) };
+        }
+        #[inline]
+        pub unsafe fn desc(&self) -> isize {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::InstalledModDesc)) as *const isize) }
+        }
+        #[inline]
+        pub fn desc_ptr(&self) -> *mut isize {
+            (self.ptr + crate::builds::offset(super::LayoutId::InstalledModDesc)) as *mut isize
+        }
+        #[inline]
+        pub unsafe fn set_desc(&self, val: isize) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::InstalledModDesc)) as *mut isize, val) };
+        }
+        #[inline]
+        pub unsafe fn state(&self) -> u32 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::InstalledModState)) as *const u32) }
+        }
+        #[inline]
+        pub fn state_ptr(&self) -> *mut u32 {
+            (self.ptr + crate::builds::offset(super::LayoutId::InstalledModState)) as *mut u32
+        }
+        #[inline]
+        pub unsafe fn set_state(&self, val: u32) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::InstalledModState)) as *mut u32, val) };
+        }
+        #[inline]
+        pub unsafe fn time_updated(&self) -> u32 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::InstalledModTimeUpdated)) as *const u32) }
+        }
+        #[inline]
+        pub fn time_updated_ptr(&self) -> *mut u32 {
+            (self.ptr + crate::builds::offset(super::LayoutId::InstalledModTimeUpdated)) as *mut u32
+        }
+        #[inline]
+        pub unsafe fn set_time_updated(&self, val: u32) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::InstalledModTimeUpdated)) as *mut u32, val) };
+        }
+        #[inline]
+        pub unsafe fn size(&self) -> u64 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::InstalledModSize)) as *const u64) }
+        }
+        #[inline]
+        pub fn size_ptr(&self) -> *mut u64 {
+            (self.ptr + crate::builds::offset(super::LayoutId::InstalledModSize)) as *mut u64
+        }
+        #[inline]
+        pub unsafe fn set_size(&self, val: u64) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::InstalledModSize)) as *mut u64, val) };
+        }
+    }
+
+    #[repr(transparent)]
+    #[derive(Copy, Clone)]
     pub struct CTlkTable {
         pub ptr: isize,
     }
@@ -12834,6 +13327,18 @@ pub mod views {
         #[inline]
         pub unsafe fn set_damage_levels(&self, val: isize) {
             unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::TwoDimDamageLevels)) as *mut isize, val) };
+        }
+        #[inline]
+        pub unsafe fn item_prop_cast_spell(&self) -> isize {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::TwoDimItemPropCastSpell)) as *const isize) }
+        }
+        #[inline]
+        pub fn item_prop_cast_spell_ptr(&self) -> *mut isize {
+            (self.ptr + crate::builds::offset(super::LayoutId::TwoDimItemPropCastSpell)) as *mut isize
+        }
+        #[inline]
+        pub unsafe fn set_item_prop_cast_spell(&self, val: isize) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::TwoDimItemPropCastSpell)) as *mut isize, val) };
         }
         #[inline]
         pub unsafe fn keymap(&self) -> isize {
@@ -13210,6 +13715,18 @@ pub mod views {
         pub unsafe fn set_plain_size(&self, val: i32) {
             unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::ErfEntryPlain)) as *mut i32, val) };
         }
+    }
+
+    #[repr(transparent)]
+    #[derive(Copy, Clone)]
+    pub struct ExoStringRec {
+        pub ptr: isize,
+    }
+    impl ExoStringRec {
+        #[inline]
+        pub const fn new(ptr: isize) -> Self { Self { ptr } }
+        #[inline]
+        pub const fn is_null(self) -> bool { self.ptr == 0 }
     }
 
     #[repr(transparent)]
@@ -15676,6 +16193,42 @@ pub mod views {
         #[inline]
         pub unsafe fn set_bind_ingest(&self, val: u8) {
             unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::NuiWinIngest)) as *mut u8, val) };
+        }
+        #[inline]
+        pub unsafe fn initialized(&self) -> u8 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::NuiWinInitialized)) as *const u8) }
+        }
+        #[inline]
+        pub fn initialized_ptr(&self) -> *mut u8 {
+            (self.ptr + crate::builds::offset(super::LayoutId::NuiWinInitialized)) as *mut u8
+        }
+        #[inline]
+        pub unsafe fn set_initialized(&self, val: u8) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::NuiWinInitialized)) as *mut u8, val) };
+        }
+        #[inline]
+        pub unsafe fn pending_open(&self) -> u8 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::NuiWinPendingOpen)) as *const u8) }
+        }
+        #[inline]
+        pub fn pending_open_ptr(&self) -> *mut u8 {
+            (self.ptr + crate::builds::offset(super::LayoutId::NuiWinPendingOpen)) as *mut u8
+        }
+        #[inline]
+        pub unsafe fn set_pending_open(&self, val: u8) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::NuiWinPendingOpen)) as *mut u8, val) };
+        }
+        #[inline]
+        pub unsafe fn closed(&self) -> u8 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::NuiWinClosed)) as *const u8) }
+        }
+        #[inline]
+        pub fn closed_ptr(&self) -> *mut u8 {
+            (self.ptr + crate::builds::offset(super::LayoutId::NuiWinClosed)) as *mut u8
+        }
+        #[inline]
+        pub unsafe fn set_closed(&self, val: u8) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::NuiWinClosed)) as *mut u8, val) };
         }
         #[inline]
         pub unsafe fn nui_json_window_bind(&self, ret: *mut core::ffi::c_void, leaf: isize) {
@@ -19286,6 +19839,102 @@ pub mod fns {
         let p = crate::symbols::resolve_sym(super::SymId::AliasGetPath);
         if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), AliasGetPathFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
     }
+    pub type AliasAddFn = unsafe extern "C" fn(isize, isize, isize) -> ();
+    #[inline]
+    pub fn alias_add() -> Option<AliasAddFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::AliasAdd);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), AliasAddFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type AliasDeleteFn = unsafe extern "C" fn(isize, isize) -> ();
+    #[inline]
+    pub fn alias_delete() -> Option<AliasDeleteFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::AliasDelete);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), AliasDeleteFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type ExoBaseGetDirAndWorkshopListFn = unsafe extern "C" fn(isize, isize, isize, u16, i32, i32) -> i32;
+    #[inline]
+    pub fn exo_base_get_dir_and_workshop_list() -> Option<ExoBaseGetDirAndWorkshopListFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::ExoBaseGetDirAndWorkshopList);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), ExoBaseGetDirAndWorkshopListFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type ExoBaseGetResourceExtensionFn = unsafe extern "C" fn(isize, u16) -> isize;
+    #[inline]
+    pub fn exo_base_get_resource_extension() -> Option<ExoBaseGetResourceExtensionFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::ExoBaseGetResourceExtension);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), ExoBaseGetResourceExtensionFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type ResManAddResourceDirectoryFn = unsafe extern "C" fn(isize, isize, u32, i32, isize) -> i32;
+    #[inline]
+    pub fn res_man_add_resource_directory() -> Option<ResManAddResourceDirectoryFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::ResManAddResourceDirectory);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), ResManAddResourceDirectoryFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type ResManRemoveResourceDirectoryFn = unsafe extern "C" fn(isize, isize) -> i32;
+    #[inline]
+    pub fn res_man_remove_resource_directory() -> Option<ResManRemoveResourceDirectoryFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::ResManRemoveResourceDirectory);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), ResManRemoveResourceDirectoryFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type ResManUpdateResourceDirectoryFn = unsafe extern "C" fn(isize, isize) -> i32;
+    #[inline]
+    pub fn res_man_update_resource_directory() -> Option<ResManUpdateResourceDirectoryFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::ResManUpdateResourceDirectory);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), ResManUpdateResourceDirectoryFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type ResManAddEncapsulatedResourceFileFn = unsafe extern "C" fn(isize, isize, u32) -> i32;
+    #[inline]
+    pub fn res_man_add_encapsulated_resource_file() -> Option<ResManAddEncapsulatedResourceFileFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::ResManAddEncapsulatedResourceFile);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), ResManAddEncapsulatedResourceFileFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type ResManAddKeyTableFn = unsafe extern "C" fn(isize, u32, isize, u32, i32, isize) -> i32;
+    #[inline]
+    pub fn res_man_add_key_table() -> Option<ResManAddKeyTableFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::ResManAddKeyTable);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), ResManAddKeyTableFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type ResManRemoveEncapsulatedResourceFileFn = unsafe extern "C" fn(isize, isize, i32) -> i32;
+    #[inline]
+    pub fn res_man_remove_encapsulated_resource_file() -> Option<ResManRemoveEncapsulatedResourceFileFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::ResManRemoveEncapsulatedResourceFile);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), ResManRemoveEncapsulatedResourceFileFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type ResManUpdateEncapsulatedResourceFileFn = unsafe extern "C" fn(isize, isize) -> i32;
+    #[inline]
+    pub fn res_man_update_encapsulated_resource_file() -> Option<ResManUpdateEncapsulatedResourceFileFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::ResManUpdateEncapsulatedResourceFile);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), ResManUpdateEncapsulatedResourceFileFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type ResManSetupDefaultSearchPathFn = unsafe extern "C" fn(isize) -> ();
+    #[inline]
+    pub fn res_man_setup_default_search_path() -> Option<ResManSetupDefaultSearchPathFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::ResManSetupDefaultSearchPath);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), ResManSetupDefaultSearchPathFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type ExoStringListAddFn = unsafe extern "C" fn(isize, isize) -> ();
+    #[inline]
+    pub fn exo_string_list_add() -> Option<ExoStringListAddFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::ExoStringListAdd);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), ExoStringListAddFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type InstalledModListSetSizeFn = unsafe extern "C" fn(isize, i32) -> ();
+    #[inline]
+    pub fn installed_mod_list_set_size() -> Option<InstalledModListSetSizeFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::InstalledModListSetSize);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), InstalledModListSetSizeFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type SteamUgcLoadFn = unsafe extern "C" fn(isize) -> ();
+    #[inline]
+    pub fn steam_ugc_load() -> Option<SteamUgcLoadFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::SteamUgcLoad);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), SteamUgcLoadFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type SteamResolveWorkshopFilenameFn = unsafe extern "C" fn(isize, isize, u16, isize) -> i32;
+    #[inline]
+    pub fn steam_resolve_workshop_filename() -> Option<SteamResolveWorkshopFilenameFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::SteamResolveWorkshopFilename);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), SteamResolveWorkshopFilenameFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
     pub type AurGetImageWrapperFn = unsafe extern "C" fn(isize, *mut i32, *mut i32, *mut i32, *mut i32, *mut i32, *mut i32, *mut f32, i32) -> isize;
     #[inline]
     pub fn aur_get_image_wrapper() -> Option<AurGetImageWrapperFn> {
@@ -19631,6 +20280,12 @@ pub mod fns {
     pub fn c_res_ctor() -> Option<CResCtorFn> {
         let p = crate::symbols::resolve_sym(super::SymId::CResCtor);
         if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), CResCtorFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type CResDumpFn = unsafe extern "C" fn(isize, i32) -> ();
+    #[inline]
+    pub fn c_res_dump() -> Option<CResDumpFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::CResDump);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), CResDumpFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
     }
     pub type FindModelFn = unsafe extern "C" fn(*mut u8) -> isize;
     #[inline]
@@ -22471,6 +23126,118 @@ impl crate::hooks::HookManager {
     pub unsafe fn chain_alias_get_path(&mut self, handler: fns::AliasGetPathFn, priority: i32) -> *mut fns::AliasGetPathFn {
         self.chain_sym(SymId::AliasGetPath, handler as *const () as usize as isize, priority) as *mut fns::AliasGetPathFn
     }
+    pub unsafe fn install_alias_add(&mut self, handler: fns::AliasAddFn) -> Option<fns::AliasAddFn> {
+        let t = self.install_sym(SymId::AliasAdd, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::AliasAddFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_alias_add(&mut self, handler: fns::AliasAddFn, priority: i32) -> *mut fns::AliasAddFn {
+        self.chain_sym(SymId::AliasAdd, handler as *const () as usize as isize, priority) as *mut fns::AliasAddFn
+    }
+    pub unsafe fn install_alias_delete(&mut self, handler: fns::AliasDeleteFn) -> Option<fns::AliasDeleteFn> {
+        let t = self.install_sym(SymId::AliasDelete, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::AliasDeleteFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_alias_delete(&mut self, handler: fns::AliasDeleteFn, priority: i32) -> *mut fns::AliasDeleteFn {
+        self.chain_sym(SymId::AliasDelete, handler as *const () as usize as isize, priority) as *mut fns::AliasDeleteFn
+    }
+    pub unsafe fn install_exo_base_get_dir_and_workshop_list(&mut self, handler: fns::ExoBaseGetDirAndWorkshopListFn) -> Option<fns::ExoBaseGetDirAndWorkshopListFn> {
+        let t = self.install_sym(SymId::ExoBaseGetDirAndWorkshopList, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::ExoBaseGetDirAndWorkshopListFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_exo_base_get_dir_and_workshop_list(&mut self, handler: fns::ExoBaseGetDirAndWorkshopListFn, priority: i32) -> *mut fns::ExoBaseGetDirAndWorkshopListFn {
+        self.chain_sym(SymId::ExoBaseGetDirAndWorkshopList, handler as *const () as usize as isize, priority) as *mut fns::ExoBaseGetDirAndWorkshopListFn
+    }
+    pub unsafe fn install_exo_base_get_resource_extension(&mut self, handler: fns::ExoBaseGetResourceExtensionFn) -> Option<fns::ExoBaseGetResourceExtensionFn> {
+        let t = self.install_sym(SymId::ExoBaseGetResourceExtension, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::ExoBaseGetResourceExtensionFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_exo_base_get_resource_extension(&mut self, handler: fns::ExoBaseGetResourceExtensionFn, priority: i32) -> *mut fns::ExoBaseGetResourceExtensionFn {
+        self.chain_sym(SymId::ExoBaseGetResourceExtension, handler as *const () as usize as isize, priority) as *mut fns::ExoBaseGetResourceExtensionFn
+    }
+    pub unsafe fn install_res_man_add_resource_directory(&mut self, handler: fns::ResManAddResourceDirectoryFn) -> Option<fns::ResManAddResourceDirectoryFn> {
+        let t = self.install_sym(SymId::ResManAddResourceDirectory, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::ResManAddResourceDirectoryFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_res_man_add_resource_directory(&mut self, handler: fns::ResManAddResourceDirectoryFn, priority: i32) -> *mut fns::ResManAddResourceDirectoryFn {
+        self.chain_sym(SymId::ResManAddResourceDirectory, handler as *const () as usize as isize, priority) as *mut fns::ResManAddResourceDirectoryFn
+    }
+    pub unsafe fn install_res_man_remove_resource_directory(&mut self, handler: fns::ResManRemoveResourceDirectoryFn) -> Option<fns::ResManRemoveResourceDirectoryFn> {
+        let t = self.install_sym(SymId::ResManRemoveResourceDirectory, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::ResManRemoveResourceDirectoryFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_res_man_remove_resource_directory(&mut self, handler: fns::ResManRemoveResourceDirectoryFn, priority: i32) -> *mut fns::ResManRemoveResourceDirectoryFn {
+        self.chain_sym(SymId::ResManRemoveResourceDirectory, handler as *const () as usize as isize, priority) as *mut fns::ResManRemoveResourceDirectoryFn
+    }
+    pub unsafe fn install_res_man_update_resource_directory(&mut self, handler: fns::ResManUpdateResourceDirectoryFn) -> Option<fns::ResManUpdateResourceDirectoryFn> {
+        let t = self.install_sym(SymId::ResManUpdateResourceDirectory, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::ResManUpdateResourceDirectoryFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_res_man_update_resource_directory(&mut self, handler: fns::ResManUpdateResourceDirectoryFn, priority: i32) -> *mut fns::ResManUpdateResourceDirectoryFn {
+        self.chain_sym(SymId::ResManUpdateResourceDirectory, handler as *const () as usize as isize, priority) as *mut fns::ResManUpdateResourceDirectoryFn
+    }
+    pub unsafe fn install_res_man_add_encapsulated_resource_file(&mut self, handler: fns::ResManAddEncapsulatedResourceFileFn) -> Option<fns::ResManAddEncapsulatedResourceFileFn> {
+        let t = self.install_sym(SymId::ResManAddEncapsulatedResourceFile, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::ResManAddEncapsulatedResourceFileFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_res_man_add_encapsulated_resource_file(&mut self, handler: fns::ResManAddEncapsulatedResourceFileFn, priority: i32) -> *mut fns::ResManAddEncapsulatedResourceFileFn {
+        self.chain_sym(SymId::ResManAddEncapsulatedResourceFile, handler as *const () as usize as isize, priority) as *mut fns::ResManAddEncapsulatedResourceFileFn
+    }
+    pub unsafe fn install_res_man_add_key_table(&mut self, handler: fns::ResManAddKeyTableFn) -> Option<fns::ResManAddKeyTableFn> {
+        let t = self.install_sym(SymId::ResManAddKeyTable, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::ResManAddKeyTableFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_res_man_add_key_table(&mut self, handler: fns::ResManAddKeyTableFn, priority: i32) -> *mut fns::ResManAddKeyTableFn {
+        self.chain_sym(SymId::ResManAddKeyTable, handler as *const () as usize as isize, priority) as *mut fns::ResManAddKeyTableFn
+    }
+    pub unsafe fn install_res_man_remove_encapsulated_resource_file(&mut self, handler: fns::ResManRemoveEncapsulatedResourceFileFn) -> Option<fns::ResManRemoveEncapsulatedResourceFileFn> {
+        let t = self.install_sym(SymId::ResManRemoveEncapsulatedResourceFile, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::ResManRemoveEncapsulatedResourceFileFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_res_man_remove_encapsulated_resource_file(&mut self, handler: fns::ResManRemoveEncapsulatedResourceFileFn, priority: i32) -> *mut fns::ResManRemoveEncapsulatedResourceFileFn {
+        self.chain_sym(SymId::ResManRemoveEncapsulatedResourceFile, handler as *const () as usize as isize, priority) as *mut fns::ResManRemoveEncapsulatedResourceFileFn
+    }
+    pub unsafe fn install_res_man_update_encapsulated_resource_file(&mut self, handler: fns::ResManUpdateEncapsulatedResourceFileFn) -> Option<fns::ResManUpdateEncapsulatedResourceFileFn> {
+        let t = self.install_sym(SymId::ResManUpdateEncapsulatedResourceFile, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::ResManUpdateEncapsulatedResourceFileFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_res_man_update_encapsulated_resource_file(&mut self, handler: fns::ResManUpdateEncapsulatedResourceFileFn, priority: i32) -> *mut fns::ResManUpdateEncapsulatedResourceFileFn {
+        self.chain_sym(SymId::ResManUpdateEncapsulatedResourceFile, handler as *const () as usize as isize, priority) as *mut fns::ResManUpdateEncapsulatedResourceFileFn
+    }
+    pub unsafe fn install_res_man_setup_default_search_path(&mut self, handler: fns::ResManSetupDefaultSearchPathFn) -> Option<fns::ResManSetupDefaultSearchPathFn> {
+        let t = self.install_sym(SymId::ResManSetupDefaultSearchPath, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::ResManSetupDefaultSearchPathFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_res_man_setup_default_search_path(&mut self, handler: fns::ResManSetupDefaultSearchPathFn, priority: i32) -> *mut fns::ResManSetupDefaultSearchPathFn {
+        self.chain_sym(SymId::ResManSetupDefaultSearchPath, handler as *const () as usize as isize, priority) as *mut fns::ResManSetupDefaultSearchPathFn
+    }
+    pub unsafe fn install_exo_string_list_add(&mut self, handler: fns::ExoStringListAddFn) -> Option<fns::ExoStringListAddFn> {
+        let t = self.install_sym(SymId::ExoStringListAdd, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::ExoStringListAddFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_exo_string_list_add(&mut self, handler: fns::ExoStringListAddFn, priority: i32) -> *mut fns::ExoStringListAddFn {
+        self.chain_sym(SymId::ExoStringListAdd, handler as *const () as usize as isize, priority) as *mut fns::ExoStringListAddFn
+    }
+    pub unsafe fn install_installed_mod_list_set_size(&mut self, handler: fns::InstalledModListSetSizeFn) -> Option<fns::InstalledModListSetSizeFn> {
+        let t = self.install_sym(SymId::InstalledModListSetSize, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::InstalledModListSetSizeFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_installed_mod_list_set_size(&mut self, handler: fns::InstalledModListSetSizeFn, priority: i32) -> *mut fns::InstalledModListSetSizeFn {
+        self.chain_sym(SymId::InstalledModListSetSize, handler as *const () as usize as isize, priority) as *mut fns::InstalledModListSetSizeFn
+    }
+    pub unsafe fn install_steam_ugc_load(&mut self, handler: fns::SteamUgcLoadFn) -> Option<fns::SteamUgcLoadFn> {
+        let t = self.install_sym(SymId::SteamUgcLoad, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::SteamUgcLoadFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_steam_ugc_load(&mut self, handler: fns::SteamUgcLoadFn, priority: i32) -> *mut fns::SteamUgcLoadFn {
+        self.chain_sym(SymId::SteamUgcLoad, handler as *const () as usize as isize, priority) as *mut fns::SteamUgcLoadFn
+    }
+    pub unsafe fn install_steam_resolve_workshop_filename(&mut self, handler: fns::SteamResolveWorkshopFilenameFn) -> Option<fns::SteamResolveWorkshopFilenameFn> {
+        let t = self.install_sym(SymId::SteamResolveWorkshopFilename, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::SteamResolveWorkshopFilenameFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_steam_resolve_workshop_filename(&mut self, handler: fns::SteamResolveWorkshopFilenameFn, priority: i32) -> *mut fns::SteamResolveWorkshopFilenameFn {
+        self.chain_sym(SymId::SteamResolveWorkshopFilename, handler as *const () as usize as isize, priority) as *mut fns::SteamResolveWorkshopFilenameFn
+    }
     pub unsafe fn install_aur_get_image_wrapper(&mut self, handler: fns::AurGetImageWrapperFn) -> Option<fns::AurGetImageWrapperFn> {
         let t = self.install_sym(SymId::AurGetImageWrapper, handler as *const () as usize as isize);
         if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::AurGetImageWrapperFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
@@ -22855,6 +23622,13 @@ impl crate::hooks::HookManager {
     }
     pub unsafe fn chain_c_res_ctor(&mut self, handler: fns::CResCtorFn, priority: i32) -> *mut fns::CResCtorFn {
         self.chain_sym(SymId::CResCtor, handler as *const () as usize as isize, priority) as *mut fns::CResCtorFn
+    }
+    pub unsafe fn install_c_res_dump(&mut self, handler: fns::CResDumpFn) -> Option<fns::CResDumpFn> {
+        let t = self.install_sym(SymId::CResDump, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::CResDumpFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_c_res_dump(&mut self, handler: fns::CResDumpFn, priority: i32) -> *mut fns::CResDumpFn {
+        self.chain_sym(SymId::CResDump, handler as *const () as usize as isize, priority) as *mut fns::CResDumpFn
     }
     pub unsafe fn install_find_model(&mut self, handler: fns::FindModelFn) -> Option<fns::FindModelFn> {
         let t = self.install_sym(SymId::FindModel, handler as *const () as usize as isize);

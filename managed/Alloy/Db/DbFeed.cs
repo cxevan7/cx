@@ -119,12 +119,26 @@ public static partial class DbFeed
         return true;
     }
 
+    /// <summary>The content-program settle serial the slot routes were last asked against: a ground decal with a
+    /// content pair stays out of the decal layer until its pair settles (<see cref="ContentPrograms.MayAlterAlpha"/>).</summary>
+    private sealed class ContentSettleState { public int Serial = -1; }
+    private static readonly ContentSettleState _contentSettle = new();
+
+    private static bool ContentSettledMoved()
+    {
+        int s = ContentPrograms.SettledSerial;
+        if (s == _contentSettle.Serial) return false;
+        _contentSettle.Serial = s;
+        return true;
+    }
+
     /// <summary>The fold's three pumps, each bracketed: a still frame writes ~15 records yet the fold reads
     /// 0,7 ms, and one zone holding the record walk AND three drains cannot say which of them that is. Nested
     /// in <see cref="FrameZones.Zone.DbDirty"/> and not subtracted from it, so the period line carries both
     /// the fold's total and the names inside it.</summary>
     private static void Pumps()
     {
+        TileBuild.StitchDue();
         // The arena's own pump belongs to the FRAME, not to the world colour pass: a GUI-only frame (the main
         // menu, a panel session) still has meshes finishing on the worker, and leaving the pump inside the
         // world frame left them uncollected for as long as no world view was drawn.
@@ -138,7 +152,7 @@ public static partial class DbFeed
         FrameZones.Add(FrameZones.Zone.ChartDrip, t);
         t = FrameZones.Now;
         DrawRecipe.Pump();
-        if (DrawRecipe.Reclassify() > 0 | PltClassMoved()) AlloyRenderer.DbReclassified();
+        if (DrawRecipe.Reclassify() > 0 | PltClassMoved() | ContentSettledMoved()) AlloyRenderer.DbReclassified();
         FrameZones.Add(FrameZones.Zone.RecipePump, t);
     }
 
@@ -215,6 +229,7 @@ public static partial class DbFeed
         MtrDef.Forget();
         MtrFeed.ModuleEdge();
         CX.Alloy.Seam.TexSeam.ModuleEdge();
+        ResLocate.ClearPaths();
         log?.Info($"dbfeed: module edge -- models {mEvicted} evicted, {mHeld} still held (dropped from lookup); "
                 + $"textures {tRetired} retired, {tHeld} still held (dropped from lookup); materials and txi forgotten");
     }

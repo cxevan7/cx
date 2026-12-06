@@ -31,6 +31,7 @@ internal static unsafe partial class PostChainVk
         public PostChain.GradeTerms Grade;
         public float Dither;
         public int Viz, OverlayOn, GlowOn;
+        public float Gamma, Vibrance;
         public float Contrast, Saturation;
     }
 
@@ -52,6 +53,8 @@ internal static unsafe partial class PostChainVk
             VkPush.Of("int", "uViz", ref p, ref p.Viz),
             VkPush.Of("int", "uOverlayOn", ref p, ref p.OverlayOn),
             VkPush.Of("int", "uGlowOn", ref p, ref p.GlowOn),
+            VkPush.Of("float", "uGamma", ref p, ref p.Gamma),
+            VkPush.Of("float", "uVibrance", ref p, ref p.Vibrance),
             VkPush.Of("float", "uContrast", ref p, ref p.Contrast),
             VkPush.Of("float", "uSaturation", ref p, ref p.Saturation));
     }
@@ -81,6 +84,8 @@ internal static unsafe partial class PostChainVk
         public bool Said, VizSaid, EngineSaid;
         /// <summary>Both bloom stages built from the embedded texts: no content override reached either.</summary>
         public bool BloomStock;
+        /// <summary>The resolve stage built from the embedded texts: no content override reached it.</summary>
+        public bool ResolveStock;
         /// <summary>The bloom has said how it runs on this device: as compute, stood down, or refused.</summary>
         public bool ComputeSaid;
         public PipelineId BloomCs;
@@ -99,6 +104,27 @@ internal static unsafe partial class PostChainVk
     }
 
     private static PostVkState _s = new();
+
+    /// <summary>Drop every compiled Vulkan post-chain program so the next resolve rebuilds from updated `.shd` sources.</summary>
+    internal static void DropPrograms(VkBackend vk)
+    {
+        if (_s.Dev != vk) return;
+        _s.Down?.Destroy(vk); _s.Down = null;
+        _s.Up?.Destroy(vk); _s.Up = null;
+        _s.Resolve?.Destroy(vk); _s.Resolve = null;
+        vk.Destroy(_s.BloomCs);
+        _s.BloomCs = default;
+        _s.Tried = false;
+        _s.Failed = false;
+        _s.CsTried = false;
+        _s.BloomStock = false;
+        _s.ResolveStock = false;
+        _s.Said = false;
+        _s.ComputeSaid = false;
+    }
+
+    /// <summary>True when the resolve program built from embedded sources with no content override.</summary>
+    internal static bool ResolveStock => _s.ResolveStock;
 
     /// <summary>The chain's depth ceiling, as GL's.</summary>
     private const int MaxLevels = 6;
@@ -164,11 +190,14 @@ internal static unsafe partial class PostChainVk
     /// instead. False (logged) when a program or target was refused: the frame has no other way to the screen.
     /// <paramref name="load"/> is <see cref="LoadOp.DontCare"/> only where <paramref name="rect"/> is the whole of <paramref name="into"/>: a rect inside a larger target needs the clear for its margin.</summary>
     internal static bool Record(VkBackend vk, CommandList cl, ImageId hdr, SkyInput sky, GlowInput glow, ImageId into, bool last,
-                                int* viewport, int* rect, ImageId vel, ExtenderLog log, LoadOp load = LoadOp.Clear)
+                                int* viewport, int* rect, ImageId vel, ExtenderLog log, LoadOp load = LoadOp.Clear,
+                                float gamma = PostStack.EngineGamma, float vibrance = 0f, bool upscaled = false)
     {
         if (!Ensure(vk, log)) return false;
         PostVkState s = _s;
-        if (!Targets(vk, s, viewport[2], viewport[3], log)) return false;
+        int srcW = viewport[2], srcH = viewport[3];
+        (int bloomW, int bloomH) = BloomBaseSize(srcW, srcH, rect[2], rect[3], Post.HalfRes.V, upscaled);
+        if (!Targets(vk, s, bloomW, bloomH, log)) return false;
         bool bloom = Post.Bloom.V > 0f && StockConfig.HdrBloom;
         if (bloom)
         {
@@ -202,6 +231,8 @@ internal static unsafe partial class PostChainVk
             Strength = bloom ? Post.Bloom.V : 0f,
             Grade = PostChain.GradeTerms.Now,
             Dither = last ? PostChain.DitherLsb : 0f,
+            Gamma = gamma,
+            Vibrance = vibrance,
             Contrast = Post.Contrast.V,
             Saturation = Post.Saturation.V,
         };
@@ -224,8 +255,8 @@ internal static unsafe partial class PostChainVk
         if (!s.Said)
         {
             s.Said = true;
-            log.Always($"PostChainVk: LIVE -- {(bloom ? $"{s.Levels}-level bloom, " : "no bloom, ")}the resolve's tonemap "
-                     + $"(mode {Post.Tonemap.V}) and encode at {rect[2]}x{rect[3]} from {s.W}x{s.H}");
+            log.Always($"PostChainVk: LIVE -- {(bloom ? $"{s.Levels}-level bloom ({LevelW(s, 0)}x{LevelH(s, 0)}), " : "no bloom, ")}the resolve's tonemap "
+                     + $"(mode {Post.Tonemap.V}) and encode at {rect[2]}x{rect[3]} from {srcW}x{srcH}");
         }
         return true;
     }
@@ -327,6 +358,7 @@ internal static unsafe partial class PostChainVk
         {
             log.Always($"PostChainVk: the compute bloom's {PostChain.ShdBloomCs} override names no {BloomGroupDefine} -- a group "
                      + "size of its own covers part of each level and leaves the rest unwritten, so the embedded stage builds");
+            AlloyRenderer.NotePassShaderFallback("bloom compute");
             over = embedded;
         }
         if (s.BloomFmt == PackedColour.Packed && !over.Contains(BloomPackedDefine, StringComparison.Ordinal))
@@ -334,11 +366,13 @@ internal static unsafe partial class PostChainVk
             log.Always($"PostChainVk: the compute bloom's {PostChain.ShdBloomCs} override names no {BloomPackedDefine} -- the "
                      + "levels are packed on this device and a storage qualifier that disagrees with them stores nothing "
                      + "defined, so the embedded stage builds");
+            AlloyRenderer.NotePassShaderFallback("bloom compute");
             over = embedded;
         }
         PipelineId pipe = vk.CreateCompute(BloomText(over, s), "bloom compute");
         if (!pipe.IsNull || ReferenceEquals(over, embedded)) return pipe;
         log.Always($"PostChainVk: the compute bloom's {PostChain.ShdBloomCs} override did not build (logged above) -- building the embedded stage");
+        AlloyRenderer.NotePassShaderFallback("bloom compute");
         return vk.CreateCompute(BloomText(embedded, s), "bloom compute");
     }
 
@@ -477,6 +511,16 @@ internal static unsafe partial class PostChainVk
         check.Expect(Declares(src, $"#ifdef {BloomPackedDefine}", "r11f_g11f_b10f") && Declares(src, "#else", "rgba16f"),
             $"the compute bloom declares uDst r11f_g11f_b10f under {BloomPackedDefine} and rgba16f without it, so the "
           + "define the levels' format splices picks the qualifier that agrees with them");
+        check.Expect(BloomBaseSize(1920, 1080, 1920, 1080, halfRes: true, upscaled: false) == (1920, 1080),
+            "1080p native keeps the half-res bloom base (960x540 level 0)");
+        check.Expect(BloomBaseSize(2544, 1378, 2544, 1378, halfRes: true, upscaled: false) == (1272, 689),
+            "above-1080p under post.halfres quarters bloom level 0 from a half-res base");
+        check.Expect(BloomBaseSize(1920, 1080, 1920, 1080, halfRes: true, upscaled: true) == (960, 540),
+            "FSR-upscaled frames at >= 1280px under post.halfres quarter bloom level 0");
+        check.Expect(BloomBaseSize(320, 180, 320, 180, halfRes: true, upscaled: false) == (320, 180),
+            "small fixtures below 1280px keep their full bloom base");
+        check.Expect(BloomBaseSize(2544, 1378, 2544, 1378, halfRes: false, upscaled: true) == (2544, 1378),
+            "post.halfres 0 keeps the full bloom base regardless of display size");
         return check.Ok;
     }
 
@@ -604,6 +648,20 @@ internal static unsafe partial class PostChainVk
     /// <summary>Bloom level <paramref name="i"/>'s side: half the level above it, and never under one texel.</summary>
     internal static int Level(int side, int i) => Math.Max(side >> (i + 1), 1);
 
+    /// <summary>Bloom chain base size for an <paramref name="srcW"/> x <paramref name="srcH"/> HDR input resolving into
+    /// <paramref name="dstW"/> x <paramref name="dstH"/>: when <paramref name="halfRes"/> is on and the display or input
+    /// exceeds 1920x1080 (or was upscaled at &gt;= 1280px), steps the base to half resolution so level 0 is quarter-res per axis.</summary>
+    internal static (int W, int H) BloomBaseSize(int srcW, int srcH, int dstW, int dstH, bool halfRes, bool upscaled)
+    {
+        if (!halfRes) return (srcW, srcH);
+        bool quarter = srcW > 1920 || srcH > 1080 || dstW > 1920 || dstH > 1080
+                    || dstW > srcW || dstH > srcH || (upscaled && srcW >= 1280);
+        if (!quarter) return (srcW, srcH);
+        int bw = Math.Max(Math.Min(srcW, (Math.Max(srcW, dstW) + 1) / 2), 2);
+        int bh = Math.Max(Math.Min(srcH, (Math.Max(srcH, dstH) + 1) / 2), 2);
+        return (bw, bh);
+    }
+
     /// <summary>How many bloom levels a scene gets: one more while both sides keep 8 texels, at most
     /// <see cref="MaxLevels"/>, and at least one.</summary>
     internal static int BloomLevels(int w, int h)
@@ -624,12 +682,12 @@ internal static unsafe partial class PostChainVk
         if (s.Dev != vk) _s = s = new PostVkState { Dev = vk };
         if (s.Tried) return !s.Failed;
         s.Tried = true;
-        s.Ubo = vk.CreateBuffer(new BufferDesc(UboBytes, BufferUse.Uniform, MemoryKind.Upload, "vk post blocks"));
-        s.Linear = vk.CreateSampler(new SamplerDesc(Filter.Linear, Filter.Linear, MipMode.Nearest, Wrap.Clamp));
-        s.Nearest = vk.CreateSampler(new SamplerDesc(Filter.Nearest, Filter.Nearest, MipMode.Nearest, Wrap.Clamp));
-        s.Repeat = vk.CreateSampler(new SamplerDesc(Filter.Linear, Filter.Linear, MipMode.Linear, Wrap.Repeat));
+        if (s.Ubo.IsNull) s.Ubo = vk.CreateBuffer(new BufferDesc(UboBytes, BufferUse.Uniform, MemoryKind.Upload, "vk post blocks"));
+        if (s.Linear.IsNull) s.Linear = vk.CreateSampler(new SamplerDesc(Filter.Linear, Filter.Linear, MipMode.Nearest, Wrap.Clamp));
+        if (s.Nearest.IsNull) s.Nearest = vk.CreateSampler(new SamplerDesc(Filter.Nearest, Filter.Nearest, MipMode.Nearest, Wrap.Clamp));
+        if (s.Repeat.IsNull) s.Repeat = vk.CreateSampler(new SamplerDesc(Filter.Linear, Filter.Linear, MipMode.Linear, Wrap.Repeat));
         // the chain carries three never-negative channels and no alpha: the threshold floors it and the tent adds
-        s.BloomFmt = PackedColour.Or16F(vk, BloomUse, "the bloom levels", log, BloomUnneeded);
+        if (s.BloomFmt == Format.Unknown) s.BloomFmt = PackedColour.Or16F(vk, BloomUse, "the bloom levels", log, BloomUnneeded);
         s.Down = Make(vk, PostChain.ShdBloomDownFs, "bloom downsample", out bool downStock, p =>
         {
             s.D.Lod = p.Loc("uLod"); s.D.Texel = p.Loc("uTexel"); s.D.First = p.Loc("uFirst");
@@ -637,14 +695,21 @@ internal static unsafe partial class PostChainVk
         }, log);
         s.Up = Make(vk, PostChain.ShdBloomUpFs, "bloom upsample", out bool upStock, p => { s.U.Lod = p.Loc("uLod"); s.U.Texel = p.Loc("uTexel"); }, log);
         s.BloomStock = downStock && upStock;
-        s.Resolve = Make(vk, PostChain.ShdResolveFs, "resolve", out _, p =>
+        s.Resolve = Make(vk, PostChain.ShdResolveFs, "resolve", out bool resolveStock, p =>
         {
             ResolveLocs r = s.R;
             r.SkyBand = p.Loc("uSkyBand"); r.InvVp = p.Loc("uInvVP"); r.Eye = p.Loc("uEyePos");
             r.VFog = p.Loc("uVFog"); r.VFogVp = p.Loc("uVFogVp"); r.GlowUv = p.Loc("uGlowUv");
         }, log, ResolveTail());
+        s.ResolveStock = resolveStock && ShaderResource.Override(PostChain.ShdResolveFs, null) == null;
         s.Failed = s.Down == null || s.Up == null || s.Resolve == null || s.Ubo.IsNull;
-        if (s.Failed) log.Always("PostChainVk: a post program or its block was REFUSED (logged above) -- the Vulkan frame cannot reach the screen");
+        if (s.Failed)
+        {
+            s.Down?.Destroy(vk); s.Down = null;
+            s.Up?.Destroy(vk); s.Up = null;
+            s.Resolve?.Destroy(vk); s.Resolve = null;
+            log.Always("PostChainVk: a post program or its block was REFUSED (logged above) -- the Vulkan frame cannot reach the screen");
+        }
         return !s.Failed;
     }
 
@@ -653,9 +718,16 @@ internal static unsafe partial class PostChainVk
     private static GuiVkProg? Make(VkBackend vk, string fsRef, string label, out bool stock, Action<GuiVkProg> locate,
                                    ExtenderLog log, VkPushTail pushTail = default)
     {
-        stock = ShaderTexts.Pair(PostChain.ShdPostVs, ShaderStages.Source(PostChain.ShdPostVs), fsRef, ShaderStages.Source(fsRef),
+        string embVs = ShaderStages.Source(PostChain.ShdPostVs);
+        string embFs = ShaderStages.Source(fsRef);
+        stock = ShaderTexts.Pair(PostChain.ShdPostVs, embVs, fsRef, embFs,
                                  log, $"PostChainVk {label}", out string vs, out string fs);
-        return Program(vk, vs, fs, label, locate, log, pushTail: pushTail);
+        GuiVkProg? p = Program(vk, vs, fs, label, locate, log, pushTail: pushTail);
+        if (p != null || stock) return p;
+        log.Always($"PostChainVk: {label}'s override did not build (logged above) -- building the embedded stage");
+        AlloyRenderer.NotePassShaderFallback($"post {label}");
+        stock = true;
+        return Program(vk, embVs, embFs, label, locate, log, pushTail: pushTail);
     }
 
     /// <summary>The bloom levels for a <paramref name="w"/> x <paramref name="h"/> scene, as GL sizes its chain.</summary>

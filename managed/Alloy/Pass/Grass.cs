@@ -44,16 +44,16 @@ internal static class Grass
         Push = G.Slider("push", "Parts around characters", 0f, 1f, 0.05f, 0.15f,
                         help: "Blades bend away from creatures walking through them. 0 is off.");
         G.Section("Wind");
-        Wind = G.Slider("wind", "Wind strength", 0f, 4f, 0.1f, 1f, help: "How far the blades sway. 0 stands them still.");
+        Wind = G.Slider("wind", "Wind strength", 0f, 4f, 0.1f, 1f, tier: Tier.Advanced, help: "How far the blades sway. 0 stands them still.");
         G.Section("Detail");
         BladeDensity = G.Slider("bladedensity", "Blade density", 1f, 32f, 1f, 8f, tier: Tier.Advanced, changed: GrassField.Rebake,
                                 help: "Procedural blades per stock grass tuft, on top of Density.")
                         .Ladder(Quality.Grass, 3f, 5f, 8f, 12f);
         Lod = G.Slider("lod", "Full-density radius", 5f, 200f, 1f, 40f, "m", Tier.Advanced, help: "Every blade draws inside this.")
                .Ladder(Quality.Grass, 15f, 25f, 40f, 60f);
-        BladeLod = G.Slider("bladelod", "Full-detail blade radius", 5f, 200f, 1f, 30f, "m", Tier.Advanced,
+        BladeLod = G.Slider("bladelod", "Full-detail blade radius", 5f, 200f, 1f, 18f, "m", Tier.Advanced,
                             help: "Procedural blades inside this are smooth curves; past it each is a single triangle.")
-                    .Ladder(Quality.Grass, 10f, 20f, 30f, 45f);
+                    .Ladder(Quality.Grass, 8f, 14f, 18f, 28f);
         Shade = G.Slider("shade", "Full-shading radius", 5f, 200f, 1f, 40f, "m", Tier.Advanced,
                          help: "Past this blades skip light and shadow taps.")
                  .Ladder(Quality.Grass, 15f, 25f, 40f, 60f);

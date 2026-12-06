@@ -19,6 +19,10 @@ internal static unsafe partial class Weather
     private const float HollowStepM = 0.12f;
     /// <summary>Weather that starts this soon after an area edge was already running there: arrive soaked.</summary>
     private const float ArriveWindowSec = 10f;
+    /// <summary>A server weather stop or kind switch within this many seconds of placement retracts a provisional
+    /// arrival snap: the <c>ClientArea</c> packet carries pre-<c>OnAreaEnter</c> weather, which area-enter scripts
+    /// often clear or replace right after placement.</summary>
+    private const float ArriveCancelSec = 3f;
     /// <summary>R5: the share of the cover-edge knob the shelter kernel's world radius takes. The ramp a
     /// disk of that radius produces is about twice the radius across, so the knob stays "the feather, in
     /// metres" and the kernel is what delivers it.</summary>
@@ -39,7 +43,7 @@ internal static unsafe partial class Weather
                                 PuddleThreshold = null!, PuddleEdge = null!, Splash = null!,
                                 SnowAlbedo = null!, SnowSlope = null!, SnowPile = null!, SnowBump = null!, SnowSparkle = null!, SnowWrap = null!, SnowSky = null!, SnowPileWidth = null!, SnowVary = null!, SnowDepth = null!, SnowSteps = null!;
     private static float _wet, _snow, _puddle;
-    private static long _surfTicks, _enterTicks;
+    private static long _surfTicks;
 
     internal static float Snow => _snow;
 
@@ -99,9 +103,9 @@ internal static unsafe partial class Weather
         SnowVary = G.Slider("snowvary", "Ground variation", 0f, 1f, 0.05f, 0.5f, tier: Tier.ChatOnly,
                             help: "Uneven depth across open ground: patches of thinner and thicker cover.");
         SnowDepth = G.Slider("snowdepth", "Snow depth", 0f, 0.6f, 0.02f, 0.25f, "m", Tier.ChatOnly,
-                             help: "Height of the mounds and drifts: the ground is marched as a relief so they stand up, self-occlude and lean. 0 = flat shading only.");
+                             help: "Height prominence of wind-sculpted drifts, mound relief and crevice shadowing. 0 = flat shading only.");
         SnowSteps = G.Slider("snowsteps", "Relief steps", 4f, 24f, 1f, 10f, tier: Tier.ChatOnly,
-                             help: "March steps through the relief. More is smoother at grazing angles and costs more per snowed pixel.")
+                             help: "Retained for preset compatibility.")
                      .Ladder(Quality.Weather, 4f, 6f, 10f, 16f);
         SnowBump = G.Slider("snowbump", "Mound relief", 0f, 1f, 0.05f, 0.5f, tier: Tier.ChatOnly,
                             help: "Soft mounds in the cover, so it lights like drifted snow rather than paint. 0 = flat.");
@@ -122,6 +126,23 @@ internal static unsafe partial class Weather
     private sealed class SurfaceTickState { public int Frame = -1; }
     private static SurfaceTickState _surfTick = new();
 
+    /// <summary>An area transition's arrival lifetime: between <c>CNWCArea::LoadArea</c> and
+    /// <c>SendPlayerToServerArea_AreaLoaded</c> leaving the client (including any <see cref="LightmapBake"/> hold),
+    /// the player is not yet placed on the server and <c>OnAreaEnter</c> has not run -- surface integrators wait
+    /// for placement, and an immediate post-placement stop or kind switch retracts provisional arrival cover.</summary>
+    private sealed class ArrivalState
+    {
+        public SendAreaLoadedFn* PlacedSlot;
+        public bool AwaitingPlacement;
+        public bool PendingArrive;
+        public long PlacedTicks;
+    }
+    private static ArrivalState _arr = new();
+
+    private static bool InEarlyStopWindow(long now)
+        => _arr.AwaitingPlacement
+        || (_arr.PlacedTicks != 0 && (now - _arr.PlacedTicks) / (float)Stopwatch.Frequency < ArriveCancelSec);
+
     /// <summary>The integrators, by wall clock, ONCE in frame <paramref name="frame"/>: every later lit upload in
     /// the same frame integrates nothing, so wetness and snow follow elapsed time and not how many times the frame
     /// bound a lit program.</summary>
@@ -132,19 +153,26 @@ internal static unsafe partial class Weather
         long now = Stopwatch.GetTimestamp();
         float dt = _surfTicks == 0 ? 0f : MathF.Min((float)(now - _surfTicks) / Stopwatch.Frequency, 0.25f);
         _surfTicks = now;
-        if (_off || !Enabled.V || FrameInputs.Interior) { _wet = _snow = _puddle = _ice.Amount = 0f; SnowLayer.ClearFill(); return; }
+        if (_off || !Enabled.V || FrameInputs.Interior || _arr.AwaitingPlacement) { _wet = _snow = _puddle = _ice.Amount = 0f; SnowLayer.ClearFill(); return; }
         bool rain = CurrentKind == Kind.Rain && Density > 0f, snow = CurrentKind == Kind.Snow && Density > 0f;
         bool settled = false;
-        if (_enterTicks != 0 && (rain || snow))
+        if (_arr.PendingArrive && (rain || snow))
         {
-            bool fresh = (float)(now - _enterTicks) / Stopwatch.Frequency < ArriveWindowSec;
-            _enterTicks = 0;
+            bool fresh = _arr.PlacedTicks != 0 && (float)(now - _arr.PlacedTicks) / Stopwatch.Frequency < ArriveWindowSec;
+            _arr.PendingArrive = false;
             _mapArrive = fresh && Arrive.V && rain;
             if (fresh && Arrive.V) { _wet = rain ? 1f : 0f; _snow = snow ? 1f : 0f; _ice.Amount = snow ? 1f : 0f; _puddle = rain && PuddleThreshold.V < 1f ? 1f : 0f; settled = snow; }
         }
         SnowLayer.Accumulate(dt, snow, Density, (rain ? 3f : 1f) / MeltSec.V, settled);
         _wet = Math.Clamp(_wet + (rain ? Density / AccumSec.V : -1f / DrySec.V) * dt, 0f, 1f);
         _snow = Math.Clamp(_snow + (snow ? Density / AccumSec.V : -(rain ? 3f : 1f) / MeltSec.V) * dt, 0f, 1f);
+        // a server that keeps the snow depth keeps the ground white while it says snow lies, snowing or not
+        float serverCm = SnowLayer.ServerDepthCm;
+        if (serverCm >= 0f)
+        {
+            SnowLayer.FollowServer(dt, serverCm, now);
+            _snow = MathF.Max(_snow, Math.Clamp(serverCm / SnowLayer.ServerCoverFullCm, 0f, 1f));
+        }
         // water freezes under falling snow, holds while snow still lies, and thaws as the snow does -- faster in rain
         float iceRate = snow ? Density / _ice.FreezeSec.V : _snow > IceHoldSnow && !rain ? 0f : -(rain ? IceRainThaw : 1f) / MeltSec.V;
         _ice.Amount = Math.Clamp(_ice.Amount + iceRate * dt, 0f, 1f);
@@ -155,7 +183,7 @@ internal static unsafe partial class Weather
 
     /// <summary>Per lit program bind: the amounts, the look, and the cover view (zero matrix = no map, which the
     /// stage reads as fully exposed). Absent on a stale content override (location -1): the block drops it.</summary>
-    internal static void UploadLit(int locWeather, int locLook, int locCoverVp, int locCoverLayer, int locSnowLook, int locSnowLight, int locSnowPom, int locEdge, int locRun, int locCache, bool capturing)
+    internal static void UploadLit(int locWeather, int locLook, int locCoverVp, int locCoverLayer, int locSnowLook, int locSnowLight, int locSnowPom, int locEdge, int locRun, int locCache, int locTrackBounds, bool capturing)
     {
         if (locWeather < 0) return;
         TickSurface(AlloyRenderer.FrameSeq);
@@ -178,6 +206,7 @@ internal static unsafe partial class Weather
         BindTracks();
         Vector2 tk = TrackUniform(on);
         if (locRun >= 0) LooseBlock.Set(locRun, on ? RunOff.V : 0f, on ? ShoreRim.V : 0f, tk.X, tk.Y);
+        if (locTrackBounds >= 0) LooseBlock.Set(locTrackBounds, TrackBoundsUniform(on));
     }
 
     /// <summary>R5: the shelter kernel <c>cx_wx_edge</c>'s <c>CxWetOpen</c> runs -- uv per metre in the cover
@@ -220,7 +249,24 @@ internal static unsafe partial class Weather
                                           System.Globalization.CultureInfo.InvariantCulture, out float v) ? v : float.NaN;
     }
 
-    private static void ResetSurface() { _wet = _snow = _puddle = _ice.Amount = 0f; SnowLayer.ClearFill(); _enterTicks = Stopwatch.GetTimestamp(); _surfTick = new SurfaceTickState(); MapReset(); TrackReset(); }
+    /// <summary>Clears lying surface weather and re-arms arrival without moving the placement clock or gate.</summary>
+    private static void ClearArrivalSurface()
+    {
+        _wet = _snow = _puddle = _ice.Amount = 0f;
+        SnowLayer.ClearFill();
+        _arr.PendingArrive = true;
+        _surfTick.Frame = -1;
+        ResetCoverDir();
+        MapReset();
+        TrackReset();
+    }
+
+    private static void ResetSurface()
+    {
+        ClearArrivalSurface();
+        _arr.AwaitingPlacement = false;
+        _arr.PlacedTicks = Stopwatch.GetTimestamp();
+    }
 
     private static string SurfaceStats() => $" wet {_wet:F2} snow {_snow:F2} puddle {_puddle:F2} ice {_ice.Amount:F2}{TrackStats()}";
 
@@ -279,6 +325,9 @@ internal static unsafe partial class Weather
         check.Expect(lit.IndexOf("float spec = pbr.x, rough = pbr.y, metal = pbr.z;", StringComparison.Ordinal) < lit.IndexOf("float wxWet = 0.0", StringComparison.Ordinal)
           && lit.IndexOf("float wxWet = 0.0", StringComparison.Ordinal) < lit.IndexOf("vec3 base = albedo * matDiffuse;", StringComparison.Ordinal),
           "the surface splice sits after synthesis and before the lighting reads albedo/rough/spec");
+        check.Expect(!LitSplice.Contains("vec3 Ng =") && LitSplice.Contains("CX_SLOT_NOSHADOW")
+          && LitSplice.Contains("CX_SLOT_NOSNOW") && LitSplice.Contains("CX_SLOT_NOWET"),
+          "the surface splice keeps the face-flipped geometric normal and rejects no-shadow transition sheets and no-snow/no-wet materials");
         check.Expect(lit.Contains("uniform vec3 uFogSkyColor;") && lit.IndexOf("float sunVis = ", StringComparison.Ordinal) < lit.IndexOf("if (wxSnow > 0.0)\n            {\n                // scatter", StringComparison.Ordinal)
           && lit.IndexOf("vec3 ambient = ", StringComparison.Ordinal) < lit.IndexOf("ambient += wxFill", StringComparison.Ordinal),
           "the snow light block sees the sky colour, the sun visibility and the ambient it adds to");
@@ -311,16 +360,17 @@ internal static unsafe partial class Weather
         float accum = AccumSec.V, dry = DrySec.V, melt = MeltSec.V;
         AccumSec.V = AccumSec.Default; DrySec.V = DrySec.Default; MeltSec.V = MeltSec.Default;
         Enabled.V = true; Density = 1f; CurrentKind = Kind.Rain; _wet = 0f; _surfTicks = Stopwatch.GetTimestamp() - Stopwatch.Frequency / 10;
-        TickSurface(1); check.Expect(_wet > 0f && _wet < 0.01f, $"one 100ms rain tick soaks a little, not a lot (wet {_wet:F4}, accum {AccumSec.V:F0}s, interior {FrameInputs.Interior}, enter {_enterTicks != 0})");
+        TickSurface(1); check.Expect(_wet > 0f && _wet < 0.01f, $"one 100ms rain tick soaks a little, not a lot (wet {_wet:F4}, accum {AccumSec.V:F0}s, interior {FrameInputs.Interior}, arrive {_arr.PendingArrive})");
         CurrentKind = Kind.None; Density = 0f; float w = _wet; _surfTicks = Stopwatch.GetTimestamp() - Stopwatch.Frequency / 10;
         TickSurface(2); check.Expect(_wet < w, "a dry tick decays");
         ResetSurface(); Density = 1f; CurrentKind = Kind.Snow; _surfTicks = Stopwatch.GetTimestamp() - Stopwatch.Frequency / 10;
         TickSurface(3); check.Expect(_snow == 1f && _wet == 0f, "snow already running at the area edge arrives fully settled");
-        _enterTicks = Stopwatch.GetTimestamp() - Stopwatch.Frequency * 60; _snow = 0f; _surfTicks = Stopwatch.GetTimestamp() - Stopwatch.Frequency / 10;
+        _arr.PendingArrive = true; _arr.AwaitingPlacement = false; _arr.PlacedTicks = Stopwatch.GetTimestamp() - Stopwatch.Frequency * 60;
+        _snow = 0f; _surfTicks = Stopwatch.GetTimestamp() - Stopwatch.Frequency / 10;
         TickSurface(4); check.Expect(_snow > 0f && _snow < 0.01f, $"snow starting a minute after the edge accumulates from nothing (snow {_snow:F4})");
         // CX-530: the oracle is elapsed time, not the call count -- a frame that binds the lit program forty times
         // must soak exactly as much as one that binds it once, which is what lets the bind reuse its staged block
-        _enterTicks = 0; _wet = 0f; Density = 1f; CurrentKind = Kind.Rain;
+        _arr.PendingArrive = false; _wet = 0f; Density = 1f; CurrentKind = Kind.Rain;
         _surfTicks = Stopwatch.GetTimestamp() - Stopwatch.Frequency / 10;
         TickSurface(5); float once = _wet;
         _surfTicks = Stopwatch.GetTimestamp() - Stopwatch.Frequency / 10;
@@ -328,7 +378,8 @@ internal static unsafe partial class Weather
         check.Expect(_wet == once, $"a second lit upload inside frame 5 integrates nothing (wet {_wet:F5}, was {once:F5})");
         TickSurface(6);
         check.Expect(_wet > once, $"frame 6 integrates the 100 ms that passed (wet {_wet:F5}, was {once:F5})");
-        Density = d; CurrentKind = k; Enabled.V = en; _wet = _snow = _puddle = 0f; _surfTicks = 0; _enterTicks = 0;
+        Density = d; CurrentKind = k; Enabled.V = en; _wet = _snow = _puddle = 0f; _surfTicks = 0;
+        _arr.PendingArrive = false; _arr.AwaitingPlacement = false; _arr.PlacedTicks = 0;
         _surfTick = new SurfaceTickState();
         AccumSec.V = accum; DrySec.V = dry; MeltSec.V = melt;
         MapSelfCheck(check, lit);

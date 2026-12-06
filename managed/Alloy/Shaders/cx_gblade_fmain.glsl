@@ -5,9 +5,11 @@ void main()
     vec3 albedo = CxLinear(ramp);
     if (uSnow.y > 0.0)
     {
+        float bSnowOpen = CxSnowOpen(vWorld, vec3(0.0, 0.0, 1.0), 1.0, uCoverEsmP.z > 0.5);
+        float bSnow = uSnow.y * bSnowOpen;
         float lum = dot(albedo, vec3(0.3, 0.59, 0.11));
-        albedo = mix(albedo, lum * vec3(1.15, 0.95, 0.6), uSnow.y * 0.8);
-        albedo = mix(albedo, vec3(0.85), uSnow.y * smoothstep(0.45, 0.9, vRoot) * 0.85);
+        albedo = mix(albedo, lum * vec3(1.15, 0.95, 0.6), uSnow.y * mix(0.35, 1.0, bSnowOpen) * 0.8);
+        albedo = mix(albedo, vec3(0.88, 0.91, 0.96), bSnow * smoothstep(0.45, 0.9, vRoot) * 0.85);
     }
     // R5: rain darkens the blade as it darkens the ground under it, off the same wetness map and the same
     // cover-map shelter test the cards and the lit stage read -- a blade under a roof is dry now. The soak
@@ -48,7 +50,7 @@ void main()
     // CX-51: a blade reflects as the ground around it does -- the probe, under the split-sum
     // weight at the roughness the wet splice gives that ground (the generated 0.55, wetted toward 0.35). Without
     // it a lit or reflective patch of ground shows around blades that ignore it, as if glued on.
-    if (uProbeMips > 0.0)
+    if (near && uProbeMips > 0.0)
     {
         float gRough = mix(0.55, 0.35, bWet);
         vec3 Nv = faceforward(N, -V, N);   // two-sided: the face toward the eye
@@ -63,7 +65,7 @@ void main()
     vec3 col = CxFog(lit, vWorld, vDepth);
     if (uGroundOn != 0)
     {
-        vec3 g = texelFetch(uGround, ivec2(gl_FragCoord.xy), 0).rgb;
+        vec3 g = texture(uGround, gl_FragCoord.xy * uPixel.xy).rgb;
         if (uGroundTint > 0.0) col = mix(g, col, max(smoothstep(0.0, uGroundTint, vRoot), 1.0 - vLookDown));
         // the ladder's thinning edge and the far cut go out INTO the ground, not out of the frame: a blade on
         // its way out takes the colour of what is behind it, so no edge line and no pop

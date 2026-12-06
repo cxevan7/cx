@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Collections.Generic;
 using System.Text;
 using System.Numerics;
@@ -47,22 +48,25 @@ internal static class VulkanFrame
         CommandList cl = _s.Cmds ??= new CommandList("vulkan frame", FrameArenaBytes, log);
         cl.Reset();
         vk.TimeFrame = true;
+        vk.TimeOps = (_s.Frames & 63) == 0;
         vk.UnderHold = LightmapBake.Held;
         vk.ShaderViz = AlloyRenderer.VizAsked;
         cl.BeginLabel("cull"u8);
-        if (!CullPassVk.Record(vk, cl, log))
+        if (!CullPassVk.Record(vk, cl, log, AlloyRenderer._dSrcVersion, AlloyRenderer._dSrcDirtyStart))
         {
             AlloyGate.Fail("the Vulkan cull did not record (logged above) -- Alloy has no visibility test");
             return;
         }
         cl.EndLabel();
-        if (!AlloyRenderer.VkRecordFrame(vk, cl, vk.Screen(), vp, vpClean, view, proj, viewport, display, near, far,
+        if (!AlloyRenderer.VkRecordFrame(vk, cl, default, vp, vpClean, view, proj, viewport, display, near, far,
                                          lightingOn, perspective, groups, log))
         {
             AlloyGate.Fail("the Vulkan colour bracket did not record (logged above)");
             return;
         }
-        if (!vk.Submit(cl))
+        bool submitted = FrameTap.Armed ? vk.Submit(cl) : vk.HoldForPresent(cl);
+        vk.TimeOps = false;
+        if (!submitted)
         {
             AlloyGate.Fail("the Vulkan frame's submit was refused (logged above)");
             return;
@@ -76,7 +80,7 @@ internal static class VulkanFrame
         {
             vk.TakeWaitMs(out double gpu, out double acquire);
             double translate = vk.TakeTranslateMs(out int sets, out int made, out int retired, out int draws, out int lists, out int barriers);
-            log.Always($"VulkanFrame: [vkgpu] {ms:F2} ms GPU per frame over {n} frames on the graphics queue (bake, cull, prepass, "
+            log.Always(string.Create(CultureInfo.InvariantCulture, $"VulkanFrame: [vkgpu] {ms:F2} ms GPU per frame over {n} frames on the graphics queue (bake, cull, prepass, "
                      + $"hi-Z, AO, decals, G-buffer, opaque, cutout, sky, the deferred dispatches, blended; not the async froxel build "
                      + $"and fog); the CPU waited "
                      + $"{gpu / GpuPeriod:F2} ms/frame on the GPU timeline and {acquire / GpuPeriod:F2} ms/frame on the swapchain acquire, "
@@ -84,8 +88,10 @@ internal static class VulkanFrame
                      + $"{(float)sets / GpuPeriod:F0} bind sets ({(float)made / GpuPeriod:F1} written, the rest reused; {retired} pool(s) "
                      + $"retired this period) over {(float)lists / GpuPeriod:F1} lists into vkCmd calls, "
                      + $"{(float)barriers / GpuPeriod:F0} of them barriers; upload staging holds {vk.Staging.Blocks} block(s), "
-                     + $"{vk.Staging.Bytes >> 20} MiB");
+                     + $"{vk.Staging.Bytes >> 20} MiB"));
             log.Always($"VulkanFrame: [vkgpu] translation by op, ms/frame: {TopOps(vk, n)}; {Updates(vk, n)}");
+            if (TopPasses(vk, n) is { } passes)
+                log.Always($"VulkanFrame: [vkpass] GPU ms/frame (n={n}): {passes}");
         }
         if (_s.Frames % GpuPeriod == 0) log.Always($"VulkanFrame: {vk.PipelinePeriod()}");
         PostChain.Painted();
@@ -100,15 +106,34 @@ internal static class VulkanFrame
 
     /// <summary>Ops shown on the by-op line, the costliest first; the rest are summed after them.</summary>
     private const int TopOpCount = 6;
+    /// <summary>Top-level GPU pass labels shown on the <c>[vkpass]</c> line before summing the rest.</summary>
+    private const int TopPassCount = 12;
     /// <summary>Buffer labels shown on the buffer-update half of that line.</summary>
     private const int TopUploadCount = 4;
+
+    private static string? TopPasses(VkBackend vk, int frames)
+    {
+        List<VkBackend.PassCost> passes = vk.TakePassMs();
+        if (passes.Count == 0) return null;
+        var sb = new StringBuilder();
+        double rest = 0;
+        for (int k = 0; k < passes.Count; k++)
+        {
+            if (k >= TopPassCount) { rest += passes[k].Ms; continue; }
+            if (sb.Length > 0) sb.Append(", ");
+            sb.Append(CultureInfo.InvariantCulture, $"{passes[k].Label} {passes[k].Ms / frames:F2}");
+        }
+        if (rest > 0) sb.Append(CultureInfo.InvariantCulture, $", other {rest / frames:F2}");
+        return sb.ToString();
+    }
 
     /// <summary>The ops that cost the most translation time over the last <paramref name="frames"/>, each with its
     /// commands per frame, and the worst frame's translation.</summary>
     private static string TopOps(VkBackend vk, int frames)
     {
         Span<VkBackend.OpCost> ops = stackalloc VkBackend.OpCost[VkBackend.OpCount];
-        vk.TakeOps(ops, out double peak);
+        vk.TakeOps(ops, out int sampled, out double peak);
+        int div = sampled > 0 ? sampled : frames;
         ops.Sort(static (x, y) => y.Ms.CompareTo(x.Ms));
         var sb = new StringBuilder();
         double rest = 0;
@@ -116,9 +141,9 @@ internal static class VulkanFrame
         {
             if (k >= TopOpCount) { rest += ops[k].Ms; continue; }
             if (ops[k].N == 0) continue;
-            sb.Append($"{ops[k].Op} {ops[k].Ms / frames:F3} ({(float)ops[k].N / frames:F0}), ");
+            sb.Append($"{ops[k].Op} {ops[k].Ms / div:F3} ({(float)ops[k].N / div:F0}), ");
         }
-        return sb.Append($"the rest {rest / frames:F3}; the worst frame {peak:F2} ms").ToString();
+        return sb.Append($"the rest {rest / div:F3}; the worst frame {peak:F2} ms").ToString();
     }
 
     /// <summary>Buffer-update bytes per frame over the last <paramref name="frames"/>, inline and staged, the worst

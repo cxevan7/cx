@@ -73,7 +73,8 @@ void main()
     // the gust this blade takes, and the same scale last frame's sway takes
     float gust = clamp(iParam.w * mag * uWindGain, 0.0, 1.0) * 0.45 * h;
     float sway = CxGrassSway(tw, phase);
-    lean += dir * sway * gust;
+    vec2 gCur = CxAirGrassGust(root.xy, uAirGust) * (0.42 * h * iParam.w);
+    lean += dir * sway * gust + gCur;
     vec2 puv = (root.xy - uPushWindow.xy) * uPushWindow.z;
     float press = 0.0;
     if (uPushGain > 0.0 && puv.x > 0.0 && puv.y > 0.0 && puv.x < 1.0 && puv.y < 1.0)
@@ -106,7 +107,8 @@ void main()
 #ifdef CX_MOTION
     // CX-48: last frame's blade -- the same sway at last frame's clock through the same curve, over this
     // frame's width and this frame's push field (which is not kept from frame to frame).
-    vec2 leanPrev = lean + dir * (CxGrassSway(CxPrevClock() * uWindSpeed, phase) - sway) * gust;
+    vec2 gPrev = CxAirGrassGust(root.xy, uAirGustPrev) * (0.42 * h * iParam.w);
+    vec2 leanPrev = lean + dir * (CxGrassSway(CxPrevClock() * uWindSpeed, phase) - sway) * gust + (gPrev - gCur);
     vec3 Tprev;
     vec3 Pprev = CxBladeCurve(root, leanPrev, h, press, t, Tprev) + across * side * width * 0.5;
     vCur = gl_Position;
@@ -120,6 +122,8 @@ void main()
     if (uVLit != 0)
     {
         cxClusterXY = (gl_Position.xy / max(gl_Position.w, 1e-3) * 0.5 + 0.5) * vec2(uGrid.xy);
+        // Grass blades keep unshadowed clustered diffuse and fragment sun shadows, skipping per-vertex shadow-cube taps.
+        cxRecvShadow = 0.0;
         vLight = uLit != 0 ? CxClusteredDiffuse(vWorld, vNrm, vDepth) : vec3(0.0);
     }
 #endif

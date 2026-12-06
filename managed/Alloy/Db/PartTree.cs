@@ -74,8 +74,9 @@ public static partial class PartTree
     /// merge, in the order <c>SpawnPartsForTile</c> and <c>Scene::SpawnTile</c> run them.</summary>
     public static bool Build(DbId obj, ModelDef model, in TreeOptions opt)
     {
-        if (!SceneDb.Objects.Valid(obj) || model.Nodes.Length == 0) return false;
+        if (!SceneDb.Objects.Valid(obj)) return false;
         Free(obj);
+        if (model.Nodes.Length == 0) return false;
 
         var plan = new List<Node>(model.Nodes.Length);
         Instance(plan, model, 0, -1, opt.ExpandReferences, 0);
@@ -145,6 +146,7 @@ public static partial class PartTree
         SceneDb.Parts.FreeRange(first, count);
         SceneDb.ObjPartFirst[i] = 0;
         SceneDb.ObjPartCount[i] = 0;
+        SceneDb.Touch(obj, Dirty.Tree);
     }
 
     /// <summary>What the build is allowed to do to the tree. All off is the object path.</summary>
@@ -261,6 +263,8 @@ public static partial class PartTree
                 return null;
             }
         }
+        foreach (int s in plan.Shadowed)
+            if (s == node) { swallowed = true; return null; }
         return null;
     }
 
@@ -269,11 +273,13 @@ public static partial class PartTree
     private static bool[]? Swallowed(ModelDef model, string? keepSubtree)
     {
         TileBuild.MergePlan plan = TileBuild.Plan(model);
-        if (plan.Members.Length == 0) return null;
+        if (plan.Members.Length == 0 && plan.Shadowed.Length == 0) return null;
         var swallowed = new bool[model.Nodes.Length];
         foreach (int[] bucket in plan.Members)
             for (int m = 1; m < bucket.Length; m++)
                 if ((uint)bucket[m] < (uint)swallowed.Length) swallowed[bucket[m]] = true;
+        foreach (int s in plan.Shadowed)
+            if ((uint)s < (uint)swallowed.Length) swallowed[s] = true;
         // The kept subtree is the tile's ANIMATED half, which the collapse leaves hanging off the root with
         // its local poses intact -- the engine never hands it to CombineParts, and folding it into a
         // model-space mesh would freeze it. Its nodes keep their own geometry.
@@ -331,7 +337,7 @@ public static partial class PartTree
     /// seeds it with the rest pose (<c>Gob::Reset</c> @0x499bd0 runs <c>AnimateHierarchy</c> at time 0 over the
     /// model's own nodes), and <c>PartTriMesh::Mat</c> @0x450960 sends that value as BOTH the vertex colour's
     /// alpha and the diffuse material's alpha, which is why an <c>alpha 0</c> node draws nothing.</summary>
-    private static float RestAlpha(NodeDef n)
+    internal static float RestAlpha(NodeDef n)
     {
         ControllerTrack? c = n.Controller(Ctl.Alpha);
         return c is { Values.Length: > 0 } ? c.Values[0] : 1f;
@@ -353,6 +359,7 @@ public static partial class PartTree
         SceneDb.PartModel[p] = null;
         SceneDb.PartMeshDef[p] = null;
         SceneDb.PartMtr[p] = null;
+        SceneDb.PartMtrOverride[p] = false;
         SceneDb.PartMesh[p] = -1;
         SceneDb.PartRefObj[p] = default;
         SceneDb.PartNode[p] = 0;
@@ -406,6 +413,7 @@ public static partial class PartTree
     private static void InitMaterial(int p, MeshDef? mesh)
     {
         SceneDb.PartMtr[p] = null;
+        SceneDb.PartMtrOverride[p] = false;
         if (mesh == null) { SceneDb.PartMtl[p] = default; return; }
         MtrDef? mtr = MtrDef.Of(mesh);
         SceneDb.PartMtr[p] = mtr;

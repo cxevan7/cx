@@ -24,6 +24,7 @@ public static unsafe partial class DbAnim
             LodChoice(check);
             Playing(check);
             Blocks(check);
+            DynListGrowth(check);
             UvMorph(check);
             ThumbHit(check);
             Composition(check);
@@ -41,6 +42,7 @@ public static unsafe partial class DbAnim
             Refilled(check);
             LineModelStep(check);
             Still(check);
+            GuiTailAndTextRecycle(check);
             Census(check);
             ViewGate(check, log);
             SkinTail(check);
@@ -1252,7 +1254,51 @@ public static unsafe partial class DbAnim
 
         Drop(c);
         Drop(b);
+
+        int count = InitialBlocks + 64, beforeNoBlock = _noBlock;
+        var crowd = new DbId[count];
+        for (int k = 0; k < count; k++)
+        {
+            crowd[k] = Subject(m, scene, out _);
+            PlayAnimation(crowd[k], "wave", 1f, RunFlags.NoFadeIn, 0f);
+        }
+        check.Expect(_noBlock == beforeNoBlock && _runPool.Anim.Length >= count * MaxRuns
+                     && !crowd[count - 1].IsNull && _block[crowd[count - 1].Index] >= InitialBlocks,
+                     $"run pool did not double seamlessly past {InitialBlocks} blocks (held {count}, len {_runPool.Anim.Length})");
+        for (int k = 0; k < count; k++) if (!crowd[k].IsNull) Drop(crowd[k]);
+
         SceneDb.Scenes.Free(scene);
+    }
+
+    /// <summary>The dynamic-buffer list grows cleanly past its initial capacity without dropping geometry.</summary>
+    private static void DynListGrowth(Checker check)
+    {
+        int want = InitialDynParts + 64, beforeFull = _dynFull;
+        var parts = new DbId[want];
+        var rest = new[] { Vector3.Zero, Vector3.UnitX, Vector3.UnitY };
+        int took = 0;
+        try
+        {
+            for (int i = 0; i < want; i++)
+            {
+                parts[i] = SceneDb.Parts.Alloc();
+                if (parts[i].IsNull) break;
+                SceneDb.PartModel[parts[i].Index] = null;
+                if (!DynTake(parts[i].Index, rest).IsEmpty) took++;
+            }
+            check.Expect(took == want && _dynFull == beforeFull && _dynList.Parts.Length >= want && _dynList.Count >= want,
+                         $"dynamic part list did not grow past {InitialDynParts} ({took}/{want}, cap {_dynList.Parts.Length})");
+        }
+        finally
+        {
+            for (int i = 0; i < want; i++)
+            {
+                if (parts[i].IsNull) continue;
+                DynDrop(parts[i].Index);
+                SceneDb.Parts.Free(parts[i]);
+            }
+            SceneDb.Parts.TakeDirty();
+        }
     }
 
     /// <summary>Vertex 0 of a part's dynamic UV buffer, re-read each time so a morph that re-took the buffer
@@ -1422,5 +1468,52 @@ public static unsafe partial class DbAnim
         check.Expect(ChooseLod(500f, near, far, 0, true, 0f, h, true) == 0, "a zero LOD scale factor stands down");
         check.Expect(ChooseLod(99f * 99f, near, far, 0, true, 10f, 0f, true) == 0 && ChooseLod(101f * 101f, near, far, 0, true, 10f, 0f, true) == 1,
                      "g_fLODScaleFactor multiplies the switch distance before it is squared");
+    }
+
+    /// <summary>Verifies non-world panel tail composes do not poison <see cref="ComposeIsSettled"/> when an
+    /// object behind the tail cursor moves, and that recycled text slots reset their transform/attach state.</summary>
+    private static void GuiTailAndTextRecycle(Checker check)
+    {
+        SceneDb.Objects.TakeDirty();
+        SceneDb.Parts.TakeDirty();
+        Settle();
+        DbId guiScene = SceneDb.Scenes.Alloc();
+        SceneDb.SceneIsWorld[guiScene.Index] = false;
+
+        DbId txt = TextObjects.Create(guiScene, 1);
+        int o = txt.Index;
+        Animate(guiScene, 0.016f);
+
+        var p1 = new Vector3(12f, 34f, 56f);
+        SceneDb.ObjPos[o] = p1;
+        SceneDb.Touch(txt, Dirty.Xform);
+        Animate(guiScene, 0.016f);
+        check.Expect(!ComposeIsSettled(), "a GUI tail pass past a re-marked object must not mark full compose settled");
+        Settle();
+        check.Expect(NearV(SceneDb.ObjWorld[o].Translation, p1) && ComposeIsSettled(),
+                     "Settle did not re-walk behind the tail cursor to compose moved GUI text");
+
+        TextObjects.Destroy(txt);
+        DbId reuse = TextObjects.Create(guiScene, 1);
+        int ro = reuse.Index;
+        check.Expect(ro == o, "text recycle test did not reuse the freed object slot");
+        check.Expect(SceneDb.ObjWorld[ro] == Matrix4x4.Identity
+                     && SceneDb.ObjPos[ro] == Vector3.Zero
+                     && SceneDb.ObjAttachTo[ro].IsNull
+                     && SceneDb.ObjAttachPart[ro] == -1
+                     && SceneDb.ObjSeamFlags[ro] == 0,
+                     "recycled text object kept previous tenant transform or attach state");
+        var p2 = new Vector3(3f, 4f, 5f);
+        SceneDb.ObjPos[ro] = p2;
+        SceneDb.Touch(reuse, Dirty.Xform);
+        Settle();
+        check.Expect(NearV(SceneDb.ObjWorld[ro].Translation, p2),
+                     "recycled text object did not compose to its new position");
+
+        TextObjects.Destroy(reuse);
+        SceneDb.Scenes.Free(guiScene);
+        SceneDb.Objects.TakeDirty();
+        SceneDb.Parts.TakeDirty();
+        Settle();
     }
 }

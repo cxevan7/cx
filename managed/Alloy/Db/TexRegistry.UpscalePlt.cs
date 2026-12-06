@@ -13,7 +13,7 @@ namespace CX.Alloy.Db;
 internal static unsafe partial class TexRegistry
 {
     /// <summary>A cache-key salt per source kind, so a TGA or PLT rebuild never answers for a DDS one of the same bytes.</summary>
-    private const ulong UpscaleKindTga = 0x7467, UpscaleKindPlt = 0x706c;
+    private const ulong UpscaleKindTga = 0x7467, UpscaleKindPlt = 0x706c; // not-an-offset: cache kind tags ("gt", "lp")
 
     /// <summary>A head's texture: faces keep their own look, whatever the armour around them takes.</summary>
     internal static bool HeadTexture(string? resref) => resref != null && resref.Contains("_head", StringComparison.OrdinalIgnoreCase);

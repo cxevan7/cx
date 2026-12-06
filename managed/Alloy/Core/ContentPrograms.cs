@@ -57,12 +57,15 @@ internal static unsafe class ContentPrograms
         public bool FactsRead;
     }
 
+    private const int InitialContent = 128;
+
     /// <summary>The registry: ids live for the session (a recipe holds one), programs for the context and module.</summary>
     private sealed class RegistryState
     {
-        public readonly Stage?[] ById = new Stage?[ShaderFeatures.MaxContent];
+        public Stage?[] ById = new Stage?[InitialContent];
         public readonly Dictionary<string, int> ByName = new(StringComparer.OrdinalIgnoreCase);
         public int Count;
+        public int SettledSerial;
         public long Spilled, StockPairs;
         public ExtenderLog? Log;
         /// <summary>What <see cref="Loc"/> hands back for a number no pair owns. Never uploaded through: no program
@@ -73,6 +76,12 @@ internal static unsafe class ContentPrograms
     private static RegistryState _reg = new();
     /// <summary>Over the name table: recipes are interned on the scene feed's workers.</summary>
     private static readonly object _lock = new();
+
+    internal static int Count => System.Threading.Volatile.Read(ref _reg.Count);
+    internal static int FeatureCount => (int)ShaderFeature.Content0 + Count;
+    internal static int SettledSerial => System.Threading.Volatile.Read(ref _reg.SettledSerial);
+
+    private static void NoteSettled() => System.Threading.Interlocked.Increment(ref _reg.SettledSerial);
 
     internal static void Attach(ExtenderLog log) => _reg.Log = log;
 
@@ -104,8 +113,16 @@ internal static unsafe class ContentPrograms
                                 + $"\"{vs}\"/\"{fs}\" and any later one draw the plain lit path");
                 return 0;
             }
-            int feat = (int)ShaderFeature.Content0 + s.Count;
-            s.ById[s.Count++] = new Stage { Vs = vs, Fs = fs, VsStock = vsStock };
+            if (s.Count >= s.ById.Length)
+            {
+                var grown = new Stage?[Math.Min(ShaderFeatures.MaxContent, s.ById.Length * 2)];
+                Array.Copy(s.ById, grown, s.Count);
+                System.Threading.Volatile.Write(ref s.ById, grown);
+            }
+            int idx = s.Count;
+            int feat = (int)ShaderFeature.Content0 + idx;
+            s.ById[idx] = new Stage { Vs = vs, Fs = fs, VsStock = vsStock };
+            System.Threading.Volatile.Write(ref s.Count, idx + 1);
             s.ByName[key] = feat;
             return feat;
         }
@@ -131,7 +148,10 @@ internal static unsafe class ContentPrograms
     {
         if (!ShaderFeatures.IsContent(feat)) return null;
         int i = feat - (int)ShaderFeature.Content0;
-        return i < _reg.Count ? _reg.ById[i] : null;
+        RegistryState r = _reg;
+        int count = System.Threading.Volatile.Read(ref r.Count);
+        Stage?[] byId = System.Threading.Volatile.Read(ref r.ById);
+        return (uint)i < (uint)count && (uint)i < (uint)byId.Length ? byId[i] : null;
     }
 
     /// <summary>Is this pair's forward program built and its body running? Render thread. Asking is what queues the
@@ -163,7 +183,7 @@ internal static unsafe class ContentPrograms
         (string litVs, string litFs) = VkPrograms.LitPair(_reg.Log);
         if (!Splice(s, litVs, litFs)) return false;
         VkPrograms.Splice(s.VsSrc!, s.FsSrc!, _reg.Log, What(s));
-        if (Facts(s, out string? refused)) return true;
+        if (Facts(s, out string? refused)) { s.FactsRead = true; return true; }
         Fail(s, refused ?? "its halves did not translate (the lines above say why)");
         return false;
     }
@@ -183,9 +203,11 @@ internal static unsafe class ContentPrograms
         return true;
     }
 
+    private static bool Settled(Stage s) => s.Failed || s.Plain || s.P.Fwd != 0;
+
     /// <summary>Has this pair's build happened -- its programs are up, or it is the plain path, or it was refused?
     /// Until then its pipeline keys are not knowable: the twins come off its translation.</summary>
-    internal static bool Settled(int feat) => Of(feat) is { } s && (s.Failed || s.Plain || s.P.Fwd != 0);
+    internal static bool Settled(int feat) => Of(feat) is { } s && Settled(s);
 
     /// <summary>The GL program behind one of a pair's five variants, or 0 when the pair does not carry it.</summary>
     internal static uint ProgramOf(int feat, ContentVariant v)
@@ -226,14 +248,34 @@ internal static unsafe class ContentPrograms
 
     /// <summary>May this pair move its vertices -- a vertex half not known to be stock? Asked when a record's cull sphere
     /// is written, which may be before the pair builds: such a part is never frustum-culled, as a posed skin is not.</summary>
-    internal static bool MayMove(int feat) => Of(feat) is { VsStock: false };
+    internal static bool MayMove(int feat) => Of(feat) is { Failed: false, VsStock: false };
+
+    /// <summary>May this pair's fragment half alter coverage or alpha -- either not yet settled, or running
+    /// with <see cref="Stage.Cuts"/> or <see cref="Stage.SetsAlpha"/>? Used by <see cref="AlloyRenderer.DbDecal"/>
+    /// so a content pair that computes alpha or discards in its own fragment half stays out of the plain decal layer.</summary>
+    internal static bool MayAlterAlpha(int feat)
+        => Of(feat) is { } s && (!Settled(s) || (s.P.Fwd != 0 && (s.Cuts || s.SetsAlpha)));
+
+    /// <summary>Off-device only: settle a registered content pair with explicit facts for self-checks.</summary>
+    internal static void SelfCheckSettle(int feat, bool vsStock, bool cuts, bool setsAlpha, bool plain = false, bool failed = false)
+    {
+        if (Of(feat) is not { } s) return;
+        s.VsStock = vsStock;
+        s.Plain = plain;
+        s.Failed = failed;
+        s.Cuts = cuts;
+        s.SetsAlpha = setsAlpha;
+        s.P = plain || failed ? new ProgramSet() : new ProgramSet { Fwd = VkReady };
+        s.Epoch++;
+        NoteSettled();
+    }
 
     /// <summary>Is the depth this pair's parts write its OWN -- its vertex half places them, or its fragment half cuts
     /// them -- so the plain prepass and casters cannot stand in for it?</summary>
     internal static bool OwnDepth(int feat) => Of(feat) is { P.Fwd: not 0 } s && (s.Cuts || s.Moves);
 
     /// <summary>Does the pair read the engine's PLT scheme feed? Its records then carry the wearer's palette rows.</summary>
-    internal static bool ReadsPlt(int feat) => Of(feat) is { ReadsPlt: true };
+    internal static bool ReadsPlt(int feat) => Of(feat) is { FactsRead: true, ReadsPlt: true };
 
     /// <summary>Does the pair's fragment half switch keyholing off? Its parts then never dissolve, as in the engine.</summary>
     internal static bool NoKeyhole(int feat) => Of(feat) is { P.Fwd: not 0, NoKeyhole: true };
@@ -256,8 +298,11 @@ internal static unsafe class ContentPrograms
     internal static void EnsureWanted()
     {
         RegistryState r = _reg;
-        for (int i = 0; i < r.Count; i++)
-            if (r.ById[i] is { Wanted: true } s) StartVk(s);
+        int count = System.Threading.Volatile.Read(ref r.Count);
+        Stage?[] byId = System.Threading.Volatile.Read(ref r.ById);
+        int n = Math.Min(count, byId.Length);
+        for (int i = 0; i < n; i++)
+            if (byId[i] is { Wanted: true } s) StartVk(s);
     }
 
     /// <summary>A Vulkan session's build: the pair's texts spliced from the lit stage Vulkan compiles, its halves
@@ -282,6 +327,7 @@ internal static unsafe class ContentPrograms
         }
         s.P = p;
         s.Epoch++;
+        NoteSettled();
         // a recipe's class reads SetsAlpha, known only now
         if (s.SetsAlpha) Db.DrawRecipe.MaterialLanded();
         Say(s, what, built);
@@ -305,6 +351,7 @@ internal static unsafe class ContentPrograms
         if (vsStock && fsStock)
         {
             s.Plain = true;
+            NoteSettled();
             _reg.Log?.Info($"{What(s)}: adds nothing to the stock pair -- Alloy's own lit stage is its shading");
             return false;
         }
@@ -337,7 +384,7 @@ internal static unsafe class ContentPrograms
         if (refused != null) return false;
         s.Moves = !vsStock;
         s.Cuts = f?.Cuts ?? false;
-        s.SetsAlpha = f?.AlphaPost ?? false;
+        s.SetsAlpha = f?.SetsAlpha ?? false;
         s.ReadsPlt = (f?.ReadsPlt ?? false) || (v?.ReadsPlt ?? false);
         s.ForwardOnly = f?.ForwardOnly ?? false;
         s.NoKeyhole = f?.NoKeyhole ?? false;
@@ -420,14 +467,23 @@ internal static unsafe class ContentPrograms
 
     private static void Drop(Stage s)
     {
+        bool hadSetsAlpha = s.SetsAlpha;
         s.P = new ProgramSet();
         s.Failed = false; s.Plain = false; s.Cuts = false; s.Moves = false; s.Wanted = false; s.FactsRead = false;
+        s.ReadsPlt = false; s.SetsAlpha = false; s.NoKeyhole = false; s.ForwardOnly = false;
+        s.VsSrc = null; s.FsSrc = null;
+        s.VsStock = Stock(MtrFeed.ShaderText(s.Vs), false);
+        s.FsStock = false;
+        s.HostVs = ""; s.HostFs = "";
         s.NatVs = -1; s.NatFs = -1;
+        NoteSettled();
+        if (hadSetsAlpha) Db.DrawRecipe.MaterialLanded();
     }
 
     private static void Fail(Stage s, string why)
     {
         s.Failed = true;
+        NoteSettled();
         _reg.Log?.Always($"{What(s)}: NOT RUN -- {why}. Its parts draw the plain lit path");
     }
 
@@ -450,16 +506,43 @@ internal static unsafe class ContentPrograms
     internal const string RegionStub = "bool CxHostSurface(int feat) { return false; }\n";
     internal const string VsStub = "bool CxHostVertex(CxDraw d, int id, int bb) { return false; }\n";
 
-    /// <summary>A module change: every content program goes, and a pair that failed against the old module may build
-    /// against the new one. Ids stay -- the recipes holding them outlive the edge.</summary>
-    internal static void DropSpliced()
+    /// <summary>Drop cached stock-0 entries synchronously on shader reload so subsequent <see cref="Register"/>
+    /// calls see newly customized <c>.shd</c> pairs immediately.</summary>
+    internal static void ClearStockZeroNames()
     {
         RegistryState r = _reg;
-        for (int i = 0; i < r.Count; i++)
+        lock (_lock)
         {
-            if (r.ById[i] is not { } s) continue;
-            Drop(s);
+            r.StockPairs = 0;
+            if (r.ByName.Count > 0)
+            {
+                var zeroKeys = new List<string>();
+                foreach (var kv in r.ByName)
+                    if (kv.Value == 0) zeroKeys.Add(kv.Key);
+                foreach (string k in zeroKeys)
+                    r.ByName.Remove(k);
+            }
         }
+    }
+
+    /// <summary>A module change: every content program goes, and a pair that failed against the old module may build
+    /// against the new one. Ids stay -- the recipes holding them outlive the edge.</summary>
+    internal static void DropSpliced(bool keepWanted = false)
+    {
+        RegistryState r = _reg;
+        lock (_lock)
+        {
+            int count = r.Count;
+            Stage?[] byId = r.ById;
+            for (int i = 0; i < count && i < byId.Length; i++)
+            {
+                if (byId[i] is not { } s) continue;
+                bool restoreWanted = keepWanted && (s.Wanted || s.P.Fwd != 0 || s.Failed || s.Plain);
+                Drop(s);
+                if (restoreWanted) s.Wanted = true;
+            }
+        }
+        ClearStockZeroNames();
         ContentStage.Forget();
     }
 
@@ -468,20 +551,26 @@ internal static unsafe class ContentPrograms
     internal static void ContextLost()
     {
         RegistryState r = _reg;
-        for (int i = 0; i < r.Count; i++)
+        int count = System.Threading.Volatile.Read(ref r.Count);
+        Stage?[] byId = System.Threading.Volatile.Read(ref r.ById);
+        bool any = false;
+        for (int i = 0; i < count && i < byId.Length; i++)
             // the native stage ids too: the table they index is the dead context's, and a new one numbers afresh
-            if (r.ById[i] is { } s) { s.P = new ProgramSet(); s.Wanted = false; s.Failed = false; s.NatVs = -1; s.NatFs = -1; }
+            if (byId[i] is { } s) { s.P = new ProgramSet(); s.Wanted = false; s.Failed = false; s.NatVs = -1; s.NatFs = -1; any = true; }
+        if (any) NoteSettled();
     }
 
     /// <summary>The period line's clause: pairs named, running, compiling, refused.</summary>
     internal static string Note()
     {
         RegistryState r = _reg;
-        if (r.Count == 0 && r.StockPairs == 0) return "";
+        int count = System.Threading.Volatile.Read(ref r.Count);
+        if (count == 0 && r.StockPairs == 0) return "";
         int running = 0, failed = 0;
-        for (int i = 0; i < r.Count; i++)
-            if (r.ById[i] is { } s) { if (s.P.Fwd != 0) running++; if (s.Failed) failed++; }
-        return $"content pairs: {r.Count} named, {running} running, {failed} NOT RUN, {r.StockPairs} stock"
+        Stage?[] byId = System.Threading.Volatile.Read(ref r.ById);
+        for (int i = 0; i < count && i < byId.Length; i++)
+            if (byId[i] is { } s) { if (s.P.Fwd != 0) running++; if (s.Failed) failed++; }
+        return $"content pairs: {count} named, {running} running, {failed} NOT RUN, {r.StockPairs} stock"
              + (r.Spilled == 0 ? "" : $", {r.Spilled} past the id range") + "; ";
     }
 
@@ -519,6 +608,32 @@ internal static unsafe class ContentPrograms
                          "a fragment half that edits the lit colour reads as stock");
             check.Expect(!StockPair("vslit_nm", "fslit_nm", ContentStage.Stock.Vs, null),
                          "a half the chain has not answered for reads as stock, which would shade one pair two ways");
+            check.Expect(!MayAlterAlpha(0) && !MayAlterAlpha(1), "plain and skin features never read as content alpha modifiers");
+            check.Expect(!Settled(a) && MayAlterAlpha(a), "an unsettled content pair reads as potentially altering alpha");
+            int s0 = SettledSerial;
+            SelfCheckSettle(a, vsStock: true, cuts: true, setsAlpha: true);
+            check.Expect(Settled(a) && MayAlterAlpha(a) && SettledSerial > s0,
+                         "a settled content pair with Cuts/SetsAlpha still reports MayAlterAlpha and bumps SettledSerial");
+            int s1 = SettledSerial;
+            SelfCheckSettle(a, vsStock: true, cuts: false, setsAlpha: false);
+            check.Expect(Settled(a) && !MayAlterAlpha(a) && SettledSerial > s1,
+                         "a settled content pair that alters neither alpha nor coverage stops blocking DecalLayer");
+            SelfCheckSettle(a, vsStock: true, cuts: false, setsAlpha: false, plain: true);
+            check.Expect(Settled(a) && !MayAlterAlpha(a), "a pair resolved as plain is settled and does not alter alpha");
+            SelfCheckSettle(a, vsStock: true, cuts: false, setsAlpha: false, failed: true);
+            check.Expect(Settled(a) && !MayAlterAlpha(a), "a failed pair is settled and draws the plain path");
+            int lastId = 0;
+            for (int i = 0; i < 198; i++)
+                lastId = Register(Mtr($"customshadervs cx_sc_v{i}\ncustomshaderfs cx_sc_f{i}\n"));
+            check.Expect(Count == 200 && FeatureCount == (int)ShaderFeature.Content0 + 200
+                         && _reg.Spilled == 0 && lastId == (int)ShaderFeature.Content0 + 199
+                         && !AskReady(lastId) && _reg.ById[199]!.Wanted,
+                         $"registry did not grow seamlessly past initial 128 content pairs (count {Count}, last {lastId})");
+            _reg.ByName["cx_sc_stock_v\ncx_sc_stock_f"] = 0;
+            _reg.StockPairs = 1;
+            DropSpliced();
+            check.Expect(_reg.StockPairs == 0 && !_reg.ByName.ContainsKey("cx_sc_stock_v\ncx_sc_stock_f"),
+                         "DropSpliced clears stock-0 ByName entries so edited shaders recompile");
         }
         finally { _reg = saved; }
         log.Info(check.Ok ? "ContentPrograms.SelfCheck: passed" : "ContentPrograms.SelfCheck: FAILED");

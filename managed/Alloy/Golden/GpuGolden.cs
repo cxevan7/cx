@@ -88,6 +88,7 @@ internal static partial class GpuGolden
         DestroyedBufferSelfCheck(vk, check, log);
         IndirectRangeSelfCheck(vk, check, log);
         AlloyRenderer.VkComputeModuleSelfCheck(vk, check, log);
+        AlloyRenderer.VkAirStagesSelfCheck(vk, check, log);
         WhenDoneSelfCheck(vk, check, log);
         ReversedZSelfCheck(vk, check, log);
         ContentClipSelfCheck(vk, check, log);
@@ -101,6 +102,9 @@ internal static partial class GpuGolden
         StillFrameSelfCheck(vk, check, log);
         StillFrameApprovedSelfCheck(vk, check, log);
         WetSelfCheck(vk, check, log);
+        AirApprovedSelfCheck(vk, check, log);
+        AirDustUpSelfCheck(vk, check, log);
+        AirDustWallSelfCheck(vk, check, log);
         WetNearLamp(vk, check, log);
         HaloFadeSelfCheck(vk, check, log);
         PipelineTallySelfCheck(vk, check, log);
@@ -119,9 +123,12 @@ internal static partial class GpuGolden
         RainLateApprovedSelfCheck(vk, check, log);
         FarRainApprovedSelfCheck(vk, check, log);
         RainOnlyFogApprovedSelfCheck(vk, check, log);
+        VFogLookSelfCheck(vk, check, log);
+        WaterShadowSelfCheck(vk, check, log);
         RainDropletApprovedSelfCheck(vk, check, log);
         RainImpactApprovedSelfCheck(vk, check, log);
         SnowFlakeSelfCheck(vk, check, log);
+        SnowSurfaceSelfCheck(vk, check, log);
         RainMeshApprovedSelfCheck(vk, check, log);
         NearTierSelfCheck(vk, check, log);
         ShadingParitySelfCheck(vk, check, log);

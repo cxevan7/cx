@@ -355,6 +355,20 @@ public static unsafe partial class EngineLayout
     /// 0x7b3f30). The max comes from <c>encumbrance.2da</c> column "Normal" at row = STR, not from the creature.
     /// </summary>
     public static readonly int CreatureCarriedWeight = Field<int>("CNWCCreature", "carriedWeight");
+    /// <summary>CNWCCreatureStats: server-streamed armor class (<c>short</c>, <c>+0x8c</c> on both builds),
+    /// returned directly by <c>CNWCCreatureStats::GetArmorClass(0)</c> (Linux nm @0x750ee0, Windows rva 0x7ef9c0)
+    /// and updated live by <c>HandleServerToPlayerUpdate_PlayerInfo</c>.</summary>
+    public static readonly int StatsArmorClass = Field<short>("CNWCCreatureStats", "armorClass");
+    /// <summary>CNWCCreatureStats: current Strength score (<c>byte</c>, <c>+0x70</c> on both builds), read by
+    /// <c>CPanelInventory::SetCharacterData</c> (Linux nm @0x68d810, Windows rva 0x856fa0) to index
+    /// <c>encumbrance.2da</c> column "Normal" for the max-weight label.</summary>
+    public static readonly int StatsStrength = Field<byte>("CNWCCreatureStats", "strength");
+    /// <summary>CNWCCreature: non-zero while Expertise combat mode is active (Linux <c>+0x27c</c>, Windows <c>+0x25c</c>),
+    /// tested by <c>CNWCCreatureStats::GetCombatModeACModifier</c> (Linux nm @0x74d930, Windows rva 0x7f1ed0).</summary>
+    public static readonly int CreatureExpertise = Field<int>("CNWCCreature", "expertise");
+    /// <summary>CNWCCreature: non-zero while Improved Expertise combat mode is active (Linux <c>+0x280</c>, Windows <c>+0x260</c>),
+    /// tested by <c>CNWCCreatureStats::GetCombatModeACModifier</c> (Linux nm @0x74d930, Windows rva 0x7f1ed0).</summary>
+    public static readonly int CreatureImprovedExpertise = Field<int>("CNWCCreature", "improvedExpertise");
     /// <summary>CNWCItem: the base item id -- the index into <see cref="SymbolMap.GetBaseItem"/>'s array,
     /// and the same field on BOTH builds, because it sits below the class's divergence. Read by
     /// <c>CNWCItem::GetName</c> (Linux nm @0x7ce810, Windows rva 0x83d8a0) among others. Gold is base item 76;
@@ -411,10 +425,14 @@ public static unsafe partial class EngineLayout
     /// <inheritdoc cref="ItemActivePropertyCount"/>
     public static readonly int ItemActiveProperties = Field<CX.Engine.CNWItemProperty>("CNWCItem", "activeProperties");
     /// <summary>CNWItemProperty: one record of <see cref="ItemActiveProperties"/>, 0x30 bytes on both builds (the getter's
-    /// stride), its property type the first <c>ushort</c>; <c>HandleDoubleClick</c> tests that type for 0xf, cast spell.</summary>
+    /// stride), its property type the first <c>ushort</c> and its subtype the <c>ushort</c> at <c>+0x2</c>;
+    /// <c>HandleDoubleClick</c> tests that type for 0xf, cast spell, and <c>CNWCItem::GetActivePropertySpellID</c>
+    /// (Linux nm @0x7cdaa0 / Windows rva 0x83d6d0) indexes <c>iprp_spells.2da</c> by subtype.</summary>
     public static readonly int ItemPropertyStride = Field("CNWItemProperty", "stride");
     /// <inheritdoc cref="ItemPropertyStride"/>
     public static readonly int ItemPropertyType = Field<ushort>("CNWItemProperty", "propertyName");
+    /// <inheritdoc cref="ItemPropertyStride"/>
+    public static readonly int ItemPropertySubType = Field<ushort>("CNWItemProperty", "subType");
     /// <summary>CNWBaseItem (a 200-byte record of <c>baseitems.2da</c>, reached through
     /// <see cref="SymbolMap.GetBaseItem"/>): the <b>equippable-slot bitmask</b>. The whole client-side equip
     /// rule is <c>(base-&gt;equipSlots &amp; invbox-&gt;slotMask) != 0</c>. Identical on both builds, paired
@@ -440,6 +458,28 @@ public static unsafe partial class EngineLayout
     /// two-step, <c>GetBaseItem(*(g_pRules + 0x20), item-&gt;baseItem)</c>, at the same offset on both builds
     /// (<c>CNWCItem::GetName</c> Linux nm @0x7ce810 / Windows rva 0x83d8a0, and three others).</summary>
     public static readonly int RulesBaseItems = Field<IntPtr>("CNWRules", "baseItems");
+    /// <summary>CNWRules -&gt; its <c>CNWSpellArray*</c> (<c>+0xd0</c> on both builds; read by
+    /// <c>CGuiQuickButton::SetButtonItem</c>, Linux nm @0x6b1270 / Windows rva 0x867760).</summary>
+    public static readonly int RulesSpellArray = Field<CX.Engine.CNWSpellArray>("CNWRules", "spellArray");
+    /// <summary>CTwoDimArrays -&gt; <c>iprp_spells.2da</c> (<c>+0x148</c> on both builds; read by
+    /// <c>CNWCItem::GetActivePropertySpellID</c>, Linux nm @0x7cdaa0 / Windows rva 0x83d6d0).</summary>
+    public static readonly int TwoDimItemPropCastSpell = Field<IntPtr>("CTwoDimArrays", "itemPropCastSpell");
+    /// <summary>CNWSpellArray: spell count and contiguous <c>CNWSpell</c> record array (<c>+0x0</c> / <c>+0x8</c> on
+    /// both builds; <c>CNWSpellArray::GetSpell</c>, Linux nm @0x11ba3c0 / Windows rva 0x2af4a0).</summary>
+    public static readonly int SpellArrayCount = Field<int>("CNWSpellArray", "count");
+    /// <inheritdoc cref="SpellArrayCount"/>
+    public static readonly int SpellArraySpells = Field<CX.Engine.CNWSpell>("CNWSpellArray", "spells");
+    /// <summary>CNWSpell: record stride (<c>0x1b8</c>), icon <c>CResRef</c> (<c>+0x18</c>), sub-radial spell id array
+    /// (<c>uint*</c> at <c>+0x168</c>) and count (<c>byte</c> at <c>+0x170</c>), identical on both builds
+    /// (<c>CNWSpellArray::GetSpell</c>, <c>CNWSpell::GetSubRadialSpell</c> Linux nm @0x11ba0a0 / Windows rva 0x2af850,
+    /// and <c>CGuiQuickButton::SetButtonItem</c>).</summary>
+    public static readonly int SpellStride = Field("CNWSpell", "stride");
+    /// <inheritdoc cref="SpellStride"/>
+    public static readonly int SpellIconResRef = Field<byte>("CNWSpell", "iconResRef", count: 16);
+    /// <inheritdoc cref="SpellStride"/>
+    public static readonly int SpellSubRadialSpells = Field<IntPtr>("CNWSpell", "subRadialSpells");
+    /// <inheritdoc cref="SpellStride"/>
+    public static readonly int SpellSubRadialSpellCount = Field<byte>("CNWSpell", "subRadialSpellCount");
     /// <summary>CPanelInventory: non-zero =&gt; this panel is showing a CONTAINER rather than the plain
     /// backpack. <c>SetContainerGUIVisible</c> (Linux nm @0x68e5d0) is its only writer and
     /// <c>SetInventoryVisible</c>'s hide branch its reader. On a container OPEN it is still clear when
@@ -624,6 +664,13 @@ public static unsafe partial class EngineLayout
     public static readonly int NuiWinJson = Field<byte>("Nui::JSON::JsonWindow", "windowJson");
     /// <summary>The deque of server bind updates waiting for the next <c>Update</c> (its address; libstdc++ and MSVC shape it differently).</summary>
     public static readonly int NuiWinIngest = Field<byte>("Nui::JSON::JsonWindow", "bindIngest");
+    /// <summary>Base <c>Nui::Window</c> lifecycle flags: <c>initialized</c> skips <c>JsonWindow::Initialize</c> when 1,
+    /// <c>pendingOpen</c> skips opening on the next <c>UpdateWindow</c> when 0, and <c>closed</c> skips <c>RenderWindow</c> when 1.</summary>
+    public static readonly int NuiWinInitialized = Field<byte>("Nui::JSON::JsonWindow", "initialized");
+    /// <inheritdoc cref="NuiWinInitialized"/>
+    public static readonly int NuiWinPendingOpen = Field<byte>("Nui::JSON::JsonWindow", "pendingOpen");
+    /// <inheritdoc cref="NuiWinInitialized"/>
+    public static readonly int NuiWinClosed = Field<byte>("Nui::JSON::JsonWindow", "closed");
     /// <summary>A server bind update's bind name: an embedded std::string (its address).</summary>
     public static readonly int NuiBindUpdateName = Field<byte>("Nui::JSON::BindUpdate", "name");
     /// <summary>A server bind update's new value: an embedded nlohmann value (its address).</summary>

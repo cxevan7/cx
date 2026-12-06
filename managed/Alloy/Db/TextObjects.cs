@@ -1,4 +1,5 @@
 using System;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using CX.Engine;
@@ -357,6 +358,12 @@ public static class TextObjects
         if (id.IsNull) return id;
         int i = id.Index;
         DbFeed.InitObject(i);
+        SceneDb.SetAttachTo(i, default);
+        SceneDb.SetAttachPart(i, -1);
+        SceneDb.ObjPos[i] = default;
+        SceneDb.ObjRot[i] = Quaternion.Identity;
+        SceneDb.ObjWorld[i] = Matrix4x4.Identity;
+        SceneDb.ObjSeamFlags[i] = 0;
         SceneDb.ObjKindOf[i] = ObjKind.Text;
         SceneDb.ObjVisible[i] = true;
         SceneDb.ObjScale[i] = 1f;
@@ -370,6 +377,7 @@ public static class TextObjects
         // JoinNew, not a bare ObjScene write: without the membership list a scene destroy frees none of its
         // labels, floaties or chat strings. Fresh record, so the O(n) duplicate test is not needed.
         DbScene.JoinNew(scene, id);
+        DbAnim.ObjectCreated(id);
         // A StringGob is a Gob in its scene's list, so Scene::HitCheckGob @0x45f860 offers it to every cast --
         // and the engine's two alpha fields start OPAQUE, where an unseeded record's zero reads as "fully
         // transparent" and takes it out of every pick. Without this no label, list row or floaty was ever
@@ -425,6 +433,7 @@ public static class TextObjects
         if (!SceneDb.Objects.Valid(id)) return;
         TextSlots.ClearExternal(id.Index);
         SceneDb.TextOffsetBehavior[id.Index] = 0;
+        DbAnim.TextObjectDestroyed(id);
         DbScene.ObjectDied(id);   // leave the scene's member list before the handle goes
         SceneDb.ObjKindOf[id.Index] = ObjKind.Free;
         SceneDb.Objects.Free(id);
@@ -821,6 +830,24 @@ public static class TextObjects
         // The engine answers -1 and returns BEFORE RecalcDisplayData when the font did not load; only a font
         // that resolved re-lays out.
         if (f != null) Relayout(d);
+    }
+
+    /// <summary>Re-lay out every live text document using <paramref name="font"/> after its metrics changed
+    /// (a UI-scale re-bake or a module font replacer). Zeroes each line's height and ascent first because
+    /// <see cref="Measure"/> only grows them, so a shorter replacement font shrinks line boxes cleanly.</summary>
+    internal static void RelayoutFont(TextFont font)
+    {
+        int high = SceneDb.Objects.High;
+        for (int i = 1; i < high; i++)
+        {
+            if (SceneDb.ObjKindOf[i] != ObjKind.Text || !SceneDb.Objects.LiveAt(i)) continue;
+            TextDoc? d = Docs[i];
+            if (d == null || !ReferenceEquals(d.Font, font)) continue;
+            for (int l = 0; l < d.LineCount; l++) { d.Lines[l].Height = 0f; d.Lines[l].Ascent = 0f; }
+            SetFont(d, font);
+            if (d.CaretVisible && (uint)d.Caret.Line < (uint)d.LineCount)
+                d.Caret.X = PenAt(d, d.Caret.Line, d.Caret.Column);
+        }
     }
 
     // ---- the caret ----

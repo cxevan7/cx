@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -17,14 +18,12 @@ namespace CX.Alloy;
 /// </summary>
 internal static unsafe partial class EmitterSim
 {
-    /// <summary>Emitters tracked at once -- the input table's own cap, since every emitter stepped here came
-    /// from it, so the two cannot disagree about how many an area may hold. Past it an emitter is not stepped
-    /// and draws nothing; the engine has no such cap.</summary>
+    /// <summary>Emitters tracked at once: initial slot table capacity and safety ceiling; doubles on demand.</summary>
+    private const int InitialEmitters = 256;
     private const int MaxEmitters = DbInputs.MaxEmitters;
-    /// <summary>Pool growth, in particles: start here and double until the frame fits. The engine bounds
-    /// nothing (<c>operator new</c> on an empty recycle list), so the cap is DERIVED from the draw path --
-    /// a particle past <see cref="Particles.MaxRecs"/> has no record to be drawn through.</summary>
-    private const int MinSlots = 4096, MaxSlots = Particles.MaxRecs;
+    /// <summary>Arena growth, in particles: starts here and doubles on demand while recycling released slices
+    /// through the Rust coalescing free list instead of wiping live blocks.</summary>
+    private const int MinSlots = 4096, MaxSlots = 1 << 30;
 
     /// <summary>Two turns, the wrap every roll and every random angle is taken modulo. <c>6.2831855f</c> is
     /// the engine's own literal, not <c>MathF.Tau</c> rounded differently.</summary>
@@ -89,6 +88,8 @@ internal static unsafe partial class EmitterSim
         /// <summary>The particles are <c>CAurObject</c>s, so this emitter stays the engine's (ADR 0018):
         /// Alloy calls <c>AnimateParticles</c> and <c>RenderNothing</c> on it instead.</summary>
         public bool Chunk;
+        /// <summary>True while any record in this slot holds a spawned chunk object in the scene.</summary>
+        public bool ChunkActive;
         /// <summary>Frame last seen in the bucket, so a slot an area walked away from can be reclaimed --
         /// an emitter that is merely out of view never destructs.</summary>
         public int Seen;
@@ -106,7 +107,7 @@ internal static unsafe partial class EmitterSim
     }
 
     private const byte FindFull = 0, FindHit = 1, FindNew = 2, FindReclaimed = 3;
-    private const byte ReserveFail = 0, ReserveOk = 1, ReserveGrew = 2, ReserveReset = 3;
+    private const byte ReserveFail = 0, ReserveOk = 1, ReserveGrew = 2;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct NativeFindOutcome
@@ -132,46 +133,86 @@ internal static unsafe partial class EmitterSim
     }
 
     [DllImport("cxrs")] private static extern IntPtr cxrs_emitter_pool_new(int maxEmitters, int maxParts, uint minSlots, uint maxSlots);
-    [DllImport("cxrs")] private static extern void cxrs_emitter_pool_set_frame(IntPtr p, int frame);
-    [DllImport("cxrs")] private static extern int cxrs_emitter_pool_tab_n(IntPtr p);
-    [DllImport("cxrs")] private static extern int cxrs_emitter_pool_arena_cap(IntPtr p);
-    [DllImport("cxrs")] private static extern int cxrs_emitter_pool_map_entry(IntPtr p, int part);
-    [DllImport("cxrs")] private static extern void cxrs_emitter_pool_set_map_raw(IntPtr p, int part, int val);
-    [DllImport("cxrs")] private static extern int cxrs_emitter_pool_find_db(IntPtr p, int part, uint slotGen, NativeFindOutcome* o);
+    [DllImport("cxrs")] private static extern void cxrs_emitter_pool_free(IntPtr p);
+    [DllImport("cxrs"), SuppressGCTransition] private static extern void cxrs_emitter_pool_set_frame(IntPtr p, int frame);
+    [DllImport("cxrs"), SuppressGCTransition] private static extern int cxrs_emitter_pool_tab_n(IntPtr p);
+    [DllImport("cxrs"), SuppressGCTransition] private static extern int cxrs_emitter_pool_arena_cap(IntPtr p);
+    [DllImport("cxrs"), SuppressGCTransition] private static extern int cxrs_emitter_pool_slot_top(IntPtr p);
+    [DllImport("cxrs"), SuppressGCTransition] private static extern int cxrs_emitter_pool_map_entry(IntPtr p, int part);
+    [DllImport("cxrs"), SuppressGCTransition] private static extern void cxrs_emitter_pool_set_map_raw(IntPtr p, int part, int val);
+    [DllImport("cxrs"), SuppressGCTransition] private static extern int cxrs_emitter_pool_find_db(IntPtr p, int part, uint slotGen, NativeFindOutcome* o);
     [DllImport("cxrs")] private static extern int cxrs_emitter_pool_forget_part(IntPtr p, int part);
     [DllImport("cxrs")] private static extern void cxrs_emitter_pool_reset_slot(IntPtr p, int slot);
-    [DllImport("cxrs")] private static extern byte cxrs_emitter_pool_grow_slot(IntPtr p, int slot, int wantRaw, NativeGrowOutcome* o);
-    [DllImport("cxrs")] private static extern void cxrs_emitter_pool_empty_arena(IntPtr p);
+    [DllImport("cxrs"), SuppressGCTransition] private static extern byte cxrs_emitter_pool_grow_slot(IntPtr p, int slot, int wantRaw, NativeGrowOutcome* o);
+    [DllImport("cxrs"), SuppressGCTransition] private static extern int cxrs_emitter_pool_free_count(IntPtr p);
+    [DllImport("cxrs"), SuppressGCTransition] private static extern int cxrs_emitter_pool_sync_arena_cap(IntPtr p, uint cap);
     [DllImport("cxrs")] private static extern byte cxrs_emitter_pool_reserve_arena(IntPtr p, uint want);
-    [DllImport("cxrs")] private static extern void cxrs_emitter_pool_set_live(IntPtr p, int slot, int live);
-    [DllImport("cxrs")] private static extern void cxrs_emitter_pool_touch_seen(IntPtr p, int slot);
+    [DllImport("cxrs"), SuppressGCTransition] private static extern void cxrs_emitter_pool_set_live(IntPtr p, int slot, int live);
+    [DllImport("cxrs"), SuppressGCTransition] private static extern void cxrs_emitter_pool_touch_seen(IntPtr p, int slot);
     [DllImport("cxrs")] private static extern int cxrs_emitter_pool_reclaim_one(IntPtr p);
     [DllImport("cxrs")] private static extern void cxrs_emitter_pool_reset_all(IntPtr p);
     [DllImport("cxrs")] private static extern void cxrs_emitter_pool_seed_slot(IntPtr p, int slot, int part);
-    [DllImport("cxrs")] private static extern uint cxrs_emitter_round_block(int want, uint maxSlots);
-    [DllImport("cxrs")] private static extern uint cxrs_emitter_dist_ord(float dist);
-    [DllImport("cxrs")] private static extern int cxrs_emitter_draw_key_before(NativeDrawKey* a, NativeDrawKey* b);
-    [DllImport("cxrs")] private static extern void cxrs_emitter_sort_draw_keys(NativeDrawKey* keys, nuint count);
+    [DllImport("cxrs"), SuppressGCTransition] private static extern uint cxrs_emitter_round_block(int want, uint maxSlots);
+    [DllImport("cxrs"), SuppressGCTransition] private static extern uint cxrs_emitter_dist_ord(float dist);
+    [DllImport("cxrs"), SuppressGCTransition] private static extern int cxrs_emitter_draw_key_before(NativeDrawKey* a, NativeDrawKey* b);
+    [DllImport("cxrs"), SuppressGCTransition] private static extern void cxrs_emitter_sort_draw_keys(NativeDrawKey* keys, nuint count);
 
     private readonly struct PartMapView
     {
-        public int Length => SceneDb.MaxParts;
+        public int Length => _tables.SlotOfPart.Length;
         public int this[int part]
         {
-            get => cxrs_emitter_pool_map_entry(_emitterPool, part);
-            set => cxrs_emitter_pool_set_map_raw(_emitterPool, part, value);
+            get => (uint)part < (uint)_tables.SlotOfPart.Length ? _tables.SlotOfPart[part] : 0;
+            set
+            {
+                if ((uint)part < (uint)_tables.SlotOfPart.Length) _tables.SlotOfPart[part] = value;
+                cxrs_emitter_pool_set_map_raw(_emitterPool, part, value);
+            }
         }
     }
 
+    private const byte SleepNone = 0, SleepIdle = 1, SleepRate0 = 2, SleepLightningNoTarget = 3, SleepCulled = 4;
+
+    private struct SleepEntry
+    {
+        public byte Kind, Mode, RequiresSeed, WasAirOn, KnowNotMist, HasRefChild, WasInView, ExpectHasSlot, HasBirthRate, ExpectChunk;
+        public int ExpectSlot, Obj, NextFree;
+        public long PartMark, ObjMark;
+        public uint ObjGen, PartId;
+        public float Radius;
+        public Vector3 Pos;
+    }
+
+    private sealed class TableState
+    {
+        public Slot[] Tab = new Slot[InitialEmitters];
+        public int TabN;
+        public int[] Order = new int[InitialEmitters];
+        public NativeDrawKey[] DrawKeys = new NativeDrawKey[InitialEmitters];
+        public int OrderN;
+        public int ArenaCap;
+        public readonly int[] SlotOfPart = new int[SceneDb.MaxParts];
+        public readonly ushort[] CenMask = new ushort[SceneDb.MaxParts];
+        public readonly uint[] CenId = new uint[SceneDb.MaxParts];
+        public readonly long[] CenMark = new long[SceneDb.MaxParts];
+        public readonly int[] SleepIdxPlus1 = new int[SceneDb.MaxParts];
+        public SleepEntry[] Sleep = new SleepEntry[256];
+        public int SleepCount, SleepFreeHead = -1;
+        public bool HasStepWind;
+        public float StepWind;
+    }
+
     private static readonly IntPtr _emitterPool = cxrs_emitter_pool_new(MaxEmitters, SceneDb.MaxParts, MinSlots, MaxSlots);
-    private static readonly Slot[] _tab = new Slot[MaxEmitters];
-    private static int _tabN;
-    /// <summary>Slot index by part, plus one, backed by the Verus-verified Rust emitter pool.</summary>
+    private static readonly TableState _tables = new();
+    private static Slot[] _tab => _tables.Tab;
+    private static int _tabN { get => _tables.TabN; set => _tables.TabN = value; }
+    private static int[] _order => _tables.Order;
+    private static int _orderN { get => _tables.OrderN; set => _tables.OrderN = value; }
+    /// <summary>Slot index by part, plus one, mirrored in <see cref="TableState.SlotOfPart"/> and backed by the
+    /// Verus-verified Rust emitter pool.</summary>
     private static readonly PartMapView _slotOfPart = default;
-    /// <summary>Bucket indices in DRAW order -- back to front, which is what the blended class needs.</summary>
-    private static readonly int[] _order = new int[MaxEmitters];
-    private static readonly NativeDrawKey[] _drawKeys = new NativeDrawKey[MaxEmitters];
-    private static int _orderN;
+
+    private static float StepWindLength() => _tables.HasStepWind ? _tables.StepWind : AlloyWind.Base.Length();
 
     private static byte* _pool;
     private static NativeBuffer<IntPtr> _ptrs;
@@ -191,12 +232,11 @@ internal static unsafe partial class EmitterSim
     /// <summary>The first symbol that did not resolve, or null. Read by <see cref="RspShim.Install"/>, the
     /// way <see cref="DoorFade"/> is.</summary>
     internal static string? Missing { get; private set; }
-    private static bool _poolWarned;
 
     private static int _resets;
     private static int _frame;
     private static int _emitters, _particles, _spawned, _died, _chunk, _p2pNoTarget,
-                       _capped, _poolResets, _reclaimed, _full, _foreign;
+                       _capped, _reclaimed, _full, _foreign;
     /// <summary>The largest block any emitter's own parameters asked for this period, and births actually
     /// LOST to a full block -- the pair that says whether our ceiling costs a visible particle.</summary>
     private static int _capPeak, _capLost;
@@ -275,6 +315,7 @@ internal static unsafe partial class EmitterSim
         bool stepping = frame != _dbFrame;
         _dbFrame = frame;
         if (stepping) _frame++;
+        cxrs_emitter_pool_set_frame(_emitterPool, _frame);
         float dt = stepping ? *_dt : 0f;
         if (stepping) { _dtSum += dt; _steps++; }
         // The engine's gate is Scene::IsAnimating @0x55e000, whose whole body is the cached byte at
@@ -289,113 +330,125 @@ internal static unsafe partial class EmitterSim
         _eye = eye; _hasEye = FrameInputs.HasCamera;
         bool cull = BuildViewPlanes();
 
-        _orderN = 0;
-        _inView = 0; _outOfView = 0;
-        _dbAnim = animating; _dbScene = scene.Value;
-        _dbDead = 0; _dbDisabled = 0; _dbOtherScene = 0; _dbNoScene = 0; _dbNoDef = 0;
-        _dbRMin = float.MaxValue; _dbRMax = 0f;
-        int count = DbInputs.EmitterCount;
-        Emitter e = default;
-        for (int k = 0; k < count; k++)
+        _chunks.DeferDepth++;
+        _tables.StepWind = AlloyWind.Base.Length();
+        _tables.HasStepWind = true;
+        try
         {
-            if (!DbInputs.Emitter(k, out DbEmitter de)) { _dbDead++; continue; }
-            if (!de.Enabled) { _dbDisabled++; Census(de.Part, "disabled"); continue; }
-            // An object in another scene is another view's; the world pass is per scene (CX-120's per-view
-            // filter) and a stranger's sparks must not land in this one.
-            if (!SceneDb.Objects.Valid(de.Obj) || SceneDb.ObjScene[de.Obj.Index].Value != scene.Value)
+            _tables.OrderN = 0;
+            _inView = 0; _outOfView = 0;
+            _dbAnim = animating; _dbScene = scene.Value;
+            _dbDead = 0; _dbDisabled = 0; _dbOtherScene = 0; _dbNoScene = 0; _dbNoDef = 0;
+            _dbRMin = float.MaxValue; _dbRMax = 0f;
+            bool airOn = AirScene.On();
+            int count = DbInputs.EmitterCount;
+            Emitter e = default;
+            for (int k = 0; k < count; k++)
             {
-                // Split, because the two verdicts mean opposite things. "No scene at all" is the game's own
-                // prototype stock -- a creature's eight `vwp_*_chunk_*` gore models and the spare
-                // `fx_flame01`s are made by NewCAurObject and only attached when something dies or lights up,
-                // and vanilla's walk never sees them because it walks a SCENE. "Another scene" is a real
-                // cross-view leak. Measured in a settled inn: ~78 no-scene, 0 other-scene.
-                if (SceneDb.Objects.Valid(de.Obj) && SceneDb.ObjScene[de.Obj.Index].IsNull) _dbNoScene++;
-                else _dbOtherScene++;
-                // The game's unattached prototype stock is dozens of models' worth of gore emitters and
-                // would be the whole census on its own; a handful names the class, the counter has the rest.
-                if (_cenNoScene < 8 && Census(de.Part, SceneDb.Objects.Valid(de.Obj)
-                        && SceneDb.ObjScene[de.Obj.Index].IsNull ? "no-scene" : "other-scene")) _cenNoScene++;
-                DumpSkipped(de.Part, de.Obj, scene);
-                continue;
-            }
-            // CX-188: the CULL first, the full snapshot after. An out-of-view emitter is not stepped, as vanilla's is
-            // not: Scene::DoEmitterBucket @0x476f00 animates only what the BSP walk filed past PartOutside -- so filling it was pure waste on the whole
-            // off-screen population: thirty-odd channel reads, the p2p target walk and an engine scale call
-            // per emitter per frame. The cull wants the world position and the view radius, which is ten
-            // channel reads, and CullDb derives both exactly as FillDb does.
-            if (!CullDb(de.Part, out Vector3 pos, out float radius, out int mode))
-            { _dbNoDef++; Census(de.Part, "no-def"); continue; }
-            if (radius < _dbRMin) _dbRMin = radius;
-            if (radius > _dbRMax) _dbRMax = radius;
-            bool inView = !cull || InView(pos, radius);
-            // A lightning emitter is the p2p edge's one visible consumer, so it is dumped on its own
-            // budget rather than losing its line to the first dozen torches.
-            bool dump = _dbDumped < DbDumpMax || (mode == ModeLightning && _dbBoltDumped++ < DbDumpMax);
-            if (!inView)
-            {
-                _outOfView++;
-                // Both diagnostics want the parameters, and both are one-shots under a budget -- so a culled
-                // emitter is filled on the frames it has a line to say, and on no others.
-                bool told = dump && FillDb(de.Part, ref e);
-                if (told) DumpDb(in e, false, eye);
-                if (Census(de.Part, "culled") && (told || FillDb(de.Part, ref e))) CensusParams(in e);
-                continue;
-            }
-            // Unreachable as the two stand: CullDb accepted this emitter on the same two conditions FillDb
-            // refuses on. Kept, and counted the same way, because the alternative is trusting that they stay
-            // in step -- and a snapshot silently skipped would draw last frame's particles.
-            if (!FillDb(de.Part, ref e)) { _dbNoDef++; Census(de.Part, "no-def"); continue; }
-            if (dump) DumpDb(in e, true, eye);
-            _inView++;
-            int s = FindDb(de.Part, de.Obj.Gen);
-            if (s < 0) { _full++; continue; }
-            ref Slot slot = ref _tab[s];
-            if (!slot.Opened && !Open(ref slot, in e)) { Reset(s); _full++; continue; }
-            slot.Seen = _frame;
-            cxrs_emitter_pool_touch_seen(_emitterPool, s);
-            e.M = slot.Mut;
+                if (!DbInputs.EmitterHead(k, out DbEmitterHead de)) { _dbDead++; continue; }
+                if (!de.Enabled) { _dbDisabled++; Census(de.Part, "disabled"); continue; }
+                // An object in another scene is another view's; the world pass is per scene (CX-120's per-view
+                // filter) and a stranger's sparks must not land in this one.
+                if (!SceneDb.Objects.Valid(de.Obj) || SceneDb.ObjScene[de.Obj.Index].Value != scene.Value)
+                {
+                    if (SceneDb.Objects.Valid(de.Obj) && SceneDb.ObjScene[de.Obj.Index].IsNull) _dbNoScene++;
+                    else _dbOtherScene++;
+                    if (_cenNoScene < 8 && Census(de.Part, SceneDb.Objects.Valid(de.Obj)
+                            && SceneDb.ObjScene[de.Obj.Index].IsNull ? "no-scene" : "other-scene")) _cenNoScene++;
+                    DumpSkipped(de.Part, de.Obj, scene);
+                    continue;
+                }
+                if (TrySleepSkip(in de, cull, stepping, animating, airOn))
+                    continue;
+                if (!CullDbFast(de.Part, de.Obj, de.Pos, out EmitterPre pre))
+                { _dbNoDef++; Census(de.Part, "no-def"); continue; }
+                float radius = pre.Radius;
+                if (radius < _dbRMin) _dbRMin = radius;
+                if (radius > _dbRMax) _dbRMax = radius;
+                bool inView = !cull || InView(pre.Pos, radius);
+                bool dump = _dbDumped < DbDumpMax || (pre.Mode == ModeLightning && _dbBoltDumped++ < DbDumpMax);
+                if (!inView)
+                {
+                    _outOfView++;
+                    bool told = dump && FillDbFromPre(in pre, ref e);
+                    if (told) DumpDb(in e, false, eye);
+                    if (Census(de.Part, "culled") && (told || FillDbFromPre(in pre, ref e))) CensusParams(in e);
+                    if (stepping && animating && !dump)
+                        TryEnrollCulledSleep(de.Part, in pre, airOn);
+                    continue;
+                }
+                int mapVal = (uint)de.Part < (uint)_tables.SlotOfPart.Length ? _tables.SlotOfPart[de.Part] : 0;
+                int existSlot = mapVal - 1;
+                bool hasSlot = (uint)existSlot < (uint)_tabN && _tab[existSlot].Part == de.Part && _tab[existSlot].Gen == de.Obj.Gen;
+                bool hasLive = hasSlot && (_tab[existSlot].Live > 0 || _tab[existSlot].ChunkActive);
+                if (!dump && !hasLive && (!hasSlot || (_tab[existSlot].Opened && _tab[existSlot].Chunk == pre.Def.IsChunk))
+                    && TrySkipIdleDb(de.Part, in pre, hasSlot, existSlot, stepping, animating, ref e, out byte sleepKind))
+                {
+                    if (sleepKind != SleepNone)
+                        EnrollSleep(de.Part, in pre, sleepKind, inView: true, hasSlot, existSlot, airOn);
+                    continue;
+                }
+                FillDbFromPre(in pre, ref e);
+                if (dump) DumpDb(in e, true, eye);
+                _inView++;
+                int s = FindDb(de.Part, de.Obj.Gen);
+                if (s < 0) { _full++; continue; }
+                ref Slot slot = ref _tab[s];
+                if (!slot.Opened && !Open(ref slot, in e)) { Reset(s); _full++; continue; }
+                if (slot.Part < 0) continue;
+                slot.Seen = _frame;
+                cxrs_emitter_pool_touch_seen(_emitterPool, s);
+                e.M = slot.Mut;
 
-            if (slot.Chunk)
-            {
-                // A chunk emitter's particles are OBJECTS (a shattering crate is gobs), but they are still
-                // PARTICLES: the same Update births, moves and retires them (ChunkyParticle is a Particle), and
-                // the object only rides along. So the simulation is the ordinary one and ChunkSync binds one
-                // object to each live record -- spawned once, placed every frame, pooled out of the scene on
-                // death -- instead of minting an object per birth that nothing ever moved or removed.
-                if (stepping && animating) Advance(ref slot, ref e, IntPtr.Zero, dt);
+                if (slot.Chunk)
+                {
+                    if (stepping && animating) Advance(ref slot, ref e, IntPtr.Zero, dt);
+                    else if (stepping) _held++;
+                    if (slot.Part < 0) continue;
+                    slot.Mut = e.M;
+                    ChunkSync(ref slot, in e);
+                    _chunk++;
+                    continue;
+                }
+                int fade0 = _fadeExit, rate0 = _rate0;
+                if (stepping && animating) StepOne(ref slot, ref e, dt);
                 else if (stepping) _held++;
+                if (slot.Part < 0) continue;
                 slot.Mut = e.M;
-                ChunkSync(ref slot, in e);
-                _chunk++;
-                continue;
-            }
-            int fade0 = _fadeExit, rate0 = _rate0;
-            if (stepping && animating) Advance(ref slot, ref e, IntPtr.Zero, dt);
-            else if (stepping) _held++;
-            slot.Mut = e.M;
-            if (slot.Live <= 0)
-            {
-                CensusE(in e, _fadeExit != fade0 ? "faded" : _rate0 != rate0 ? "rate0" : "empty");
-                if (stepping && animating && _fadeExit == fade0 && _rate0 == rate0) _idle++;
-                continue;
-            }
-            // The pass declines an emitter whose texture is not drawable, so "live" is only said once it is.
-            bool drawable = TexNameOf(ref slot) != 0;
-            CensusE(in e, drawable ? "live" : "no-texture");
-            if (!drawable) NoteNoTexture(ref slot);
+                if (slot.Live <= 0)
+                {
+                    CensusE(in e, _fadeExit != fade0 ? "faded" : _rate0 != rate0 ? "rate0" : "empty");
+                    if (stepping && animating && _fadeExit == fade0 && _rate0 == rate0) _idle++;
+                    continue;
+                }
+                // The pass declines an emitter whose texture is not drawable, so "live" is only said once it is.
+                bool drawable = TexNameOf(ref slot) != 0;
+                CensusE(in e, drawable ? "live" : "no-texture");
+                if (!drawable) NoteNoTexture(ref slot);
 
-            slot.Dist = (eye - e.OwnerPos).LengthSquared();
-            if (_orderN < MaxEmitters) _order[_orderN++] = s;
-            _emitters++;
-            _particles += slot.Live;
+                slot.Dist = (eye - e.OwnerPos).LengthSquared();
+                if (_tables.OrderN >= _tables.Order.Length) EnsureTabCapacity(_tables.OrderN + 1);
+                if (_tables.OrderN < _tables.Order.Length) _tables.Order[_tables.OrderN++] = s;
+                _emitters++;
+                _particles += slot.Live;
+            }
+            SortDrawOrder();
+            for (int i = 0; i < _tables.OrderN; i++)
+            {
+                int s = _tables.Order[i];
+                if ((uint)s >= (uint)_tables.TabN) continue;
+                ref Slot slot = ref _tab[s];
+                if (slot.Part < 0 || slot.Live <= 0) continue;
+                EnrollSlot(ref slot, TexNameOf(ref slot));
+            }
+            if (stepping) Reclaim();
         }
-        SortDrawOrder();
-        for (int i = 0; i < _orderN; i++)
+        finally
         {
-            ref Slot slot = ref _tab[_order[i]];
-            EnrollSlot(ref slot, TexNameOf(ref slot));
+            _tables.HasStepWind = false;
+            _chunks.DeferDepth--;
+            FlushChunkDestroys();
         }
-        if (stepping) Reclaim();
         FrameZones.Add(FrameZones.Zone.Emit, tEmit);
     }
 
@@ -431,27 +484,350 @@ internal static unsafe partial class EmitterSim
     private const int DbDumpMax = 12;
     private static int _dbDumped;
 
+    private static void WakeSleep(int part)
+    {
+        if ((uint)part >= (uint)_tables.SleepIdxPlus1.Length) return;
+        int sidx = _tables.SleepIdxPlus1[part] - 1;
+        if (sidx < 0) return;
+        _tables.SleepIdxPlus1[part] = 0;
+        _tables.Sleep[sidx] = default;
+        _tables.Sleep[sidx].NextFree = _tables.SleepFreeHead;
+        _tables.SleepFreeHead = sidx;
+    }
+
+    private static bool TrySleepSkip(in DbEmitterHead de, bool cull, bool stepping, bool animating, bool airOn)
+    {
+        int part = de.Part;
+        if ((uint)part >= (uint)_tables.SleepIdxPlus1.Length) return false;
+        int sidx = _tables.SleepIdxPlus1[part] - 1;
+        if (sidx < 0) return false;
+
+        ref SleepEntry sl = ref _tables.Sleep[sidx];
+        if (!stepping || !animating
+            || sl.Obj != de.Obj.Index || sl.ObjGen != de.Obj.Gen
+            || sl.PartId != SceneDb.Parts.IdAt(part).Value
+            || _dbDumped < DbDumpMax || (sl.Mode == ModeLightning && _dbBoltDumped < DbDumpMax)
+            || SceneDb.PartFade[part] < 1f
+            || SceneDb.PartDetonate[part] != 0
+            || (sl.Kind != SleepCulled && DbEmitterChannels.BlockOf(part) >= 0)
+            || SceneDb.Parts.MarkAt(part) != sl.PartMark
+            || SceneDb.Objects.MarkAt(sl.Obj) != sl.ObjMark
+            || Vector3.DistanceSquared(de.Pos, sl.Pos) > 1e-6f
+            || (sl.Mode == ModeLightning && sl.HasRefChild != 0 && TargetObj(part, sl.Obj, out _)))
+        {
+            WakeSleep(part);
+            return false;
+        }
+
+        int mapVal = (uint)part < (uint)_tables.SlotOfPart.Length ? _tables.SlotOfPart[part] : 0;
+        int existSlot = mapVal - 1;
+        bool hasSlot = (uint)existSlot < (uint)_tabN && _tab[existSlot].Part == part && _tab[existSlot].Gen == de.Obj.Gen;
+        if (hasSlot != (sl.ExpectHasSlot != 0)
+            || (hasSlot && (existSlot != sl.ExpectSlot || !_tab[existSlot].Opened
+                            || _tab[existSlot].Chunk != (sl.ExpectChunk != 0)
+                            || _tab[existSlot].Live > 0 || _tab[existSlot].ChunkActive)))
+        {
+            WakeSleep(part);
+            return false;
+        }
+
+        bool inView = !cull || InView(sl.Pos, sl.Radius);
+        if (inView)
+        {
+            if (sl.Kind == SleepCulled
+                || (airOn && sl.KnowNotMist == 0)
+                || (sl.RequiresSeed != 0 && (!hasSlot || _tab[existSlot].Mut.Seeded == 0
+                                            || Vector3.DistanceSquared(sl.Pos, _tab[existSlot].Mut.Pos) > 1e-4f))
+                || (sl.WasInView == 0 && !CensusAlreadyStamped(part, sl.Kind == SleepRate0 ? "rate0" : "empty")))
+            {
+                WakeSleep(part);
+                return false;
+            }
+            if (sl.Radius < _dbRMin) _dbRMin = sl.Radius;
+            if (sl.Radius > _dbRMax) _dbRMax = sl.Radius;
+            sl.WasInView = 1;
+            if (hasSlot && sl.Mode == ModeExplosion)
+            {
+                _tab[existSlot].Mut.ModeClock = 0f;
+                _tab[existSlot].Mut.FastSteps = 0;
+            }
+            _inView++;
+            if (sl.Kind == SleepRate0) _rate0++;
+            else
+            {
+                _idle++;
+                if (sl.Mode == ModeLightning && sl.HasBirthRate != 0) _p2pNoTarget++;
+            }
+            return true;
+        }
+
+        if (sl.WasInView != 0 && !CensusAlreadyStamped(part, "culled"))
+        {
+            WakeSleep(part);
+            return false;
+        }
+        if (sl.Radius < _dbRMin) _dbRMin = sl.Radius;
+        if (sl.Radius > _dbRMax) _dbRMax = sl.Radius;
+        sl.WasInView = 0;
+        _outOfView++;
+        return true;
+    }
+
+    private static void TryEnrollCulledSleep(int part, in EmitterPre pre, bool airOn)
+    {
+        if (pre.Detonate || SceneDb.PartDetonate[part] != 0 || SceneDb.PartFade[part] < 1f)
+            return;
+        byte kind = DbEmitterChannels.BlockOf(part) >= 0
+            ? SleepCulled
+            : pre.Mode switch
+            {
+                ModeExplosion => SleepIdle,
+                ModeSingle when (int)pre.BirthRate == 0 => SleepIdle,
+                ModeFountain when (int)pre.BirthRate <= 0 => SleepRate0,
+                ModeFountain => SleepCulled,
+                ModeLightning when (int)pre.BirthRate <= 0 => SleepIdle,
+                ModeLightning when !pre.HasTarget => SleepLightningNoTarget,
+                _ => SleepNone,
+            };
+        if (kind == SleepNone) return;
+        int mapVal = (uint)part < (uint)_tables.SlotOfPart.Length ? _tables.SlotOfPart[part] : 0;
+        int existSlot = mapVal - 1;
+        bool hasSlot = (uint)existSlot < (uint)_tabN && _tab[existSlot].Part == part && _tab[existSlot].Gen == pre.Obj.Gen;
+        if (hasSlot && (_tab[existSlot].Live > 0 || _tab[existSlot].ChunkActive
+                        || !_tab[existSlot].Opened || _tab[existSlot].Chunk != pre.Def.IsChunk))
+            return;
+        EnrollSleep(part, in pre, kind, inView: false, hasSlot, existSlot, airOn);
+    }
+
+    private static void EnrollSleep(int part, in EmitterPre pre, byte kind, bool inView,
+                                    bool hasSlot, int existSlot, bool airOn)
+    {
+        if ((uint)part >= (uint)_tables.SleepIdxPlus1.Length) return;
+        if ((kind != SleepCulled && DbEmitterChannels.BlockOf(part) >= 0) || SceneDb.PartDetonate[part] != 0
+            || SceneDb.PartFade[part] < 1f)
+            return;
+        string verdict = !inView ? "culled" : kind == SleepRate0 ? "rate0" : "empty";
+        if (!CensusAlreadyStamped(part, verdict)) return;
+
+        bool knowNotMist = pre.Def.IsChunk;
+        if (!knowNotMist)
+        {
+            if (pre.Def.TryGetKnownMist(pre.Model, pre.Node.Name, out bool isMist))
+            {
+                if (isMist && (airOn || inView)) return;
+                knowNotMist = !isMist;
+            }
+            else if (inView && airOn)
+            {
+                return;
+            }
+        }
+
+        int sidx = _tables.SleepIdxPlus1[part] - 1;
+        if (sidx < 0)
+        {
+            if (_tables.SleepFreeHead >= 0)
+            {
+                sidx = _tables.SleepFreeHead;
+                _tables.SleepFreeHead = _tables.Sleep[sidx].NextFree;
+            }
+            else
+            {
+                if (_tables.SleepCount == _tables.Sleep.Length)
+                    Array.Resize(ref _tables.Sleep, _tables.Sleep.Length * 2);
+                sidx = _tables.SleepCount++;
+            }
+            _tables.SleepIdxPlus1[part] = sidx + 1;
+        }
+
+        int objIdx = pre.Obj.Index;
+        _tables.Sleep[sidx] = new SleepEntry
+        {
+            Kind = kind,
+            Mode = (byte)pre.Mode,
+            RequiresSeed = (byte)(pre.Mode == ModeExplosion && pre.Def.BlastRadius > 0f ? 1 : 0),
+            WasAirOn = (byte)(airOn ? 1 : 0),
+            KnowNotMist = (byte)(knowNotMist ? 1 : 0),
+            HasRefChild = (byte)(pre.HasRefChild ? 1 : 0),
+            WasInView = (byte)(inView ? 1 : 0),
+            ExpectHasSlot = (byte)(hasSlot ? 1 : 0),
+            HasBirthRate = (byte)((int)pre.BirthRate > 0 ? 1 : 0),
+            ExpectChunk = (byte)(pre.Def.IsChunk ? 1 : 0),
+            ExpectSlot = hasSlot ? existSlot : -1,
+            Obj = objIdx,
+            ObjGen = pre.Obj.Gen,
+            PartId = SceneDb.Parts.IdAt(part).Value,
+            PartMark = SceneDb.Parts.MarkAt(part),
+            ObjMark = SceneDb.Objects.MarkAt(objIdx),
+            Radius = pre.Radius,
+            Pos = pre.Pos,
+        };
+    }
+
+    /// <summary>Fast-path skip for in-view empty emitters guaranteed to leave <c>Live == 0</c> without spawning,
+    /// feeding ground mist directly from <see cref="EmitterPre"/> or skipping idle emitters without
+    /// <see cref="FillDbFromPre"/>, <see cref="FindDb"/>, and <see cref="Open"/>.</summary>
+    private static bool TrySkipIdleDb(int part, in EmitterPre pre, bool hasSlot, int existSlot,
+                                      bool stepping, bool animating, ref Emitter e, out byte sleepKind)
+    {
+        sleepKind = SleepNone;
+        if (stepping && animating)
+        {
+            if (!pre.Def.IsChunk && AirScene.On())
+            {
+                bool known = pre.Def.TryGetKnownMist(pre.Model, pre.Node.Name, out bool isMist);
+                if (!known || isMist)
+                {
+                    bool took = MistEmitters.Take(pre.Model.Name, pre.Node.Name, pre.Pos, pre.Radius);
+                    if (!known) pre.Def.RememberMist(pre.Model, pre.Node.Name, took);
+                    if (took)
+                    {
+                        if (hasSlot)
+                        {
+                            _tab[existSlot].Seen = _frame;
+                            cxrs_emitter_pool_touch_seen(_emitterPool, existSlot);
+                        }
+                        _inView++; _idle++;
+                        if (Census(part, "empty") && FillDbFromPre(in pre, ref e)) CensusParams(in e);
+                        return true;
+                    }
+                }
+            }
+            if (SceneDb.PartFade[part] < 1f)
+            {
+                _inView++; _fadeExit++;
+                if (Census(part, "faded") && FillDbFromPre(in pre, ref e)) CensusParams(in e);
+                return true;
+            }
+            switch (pre.Mode)
+            {
+                case ModeExplosion:
+                    if (pre.Detonate) return false;
+                    if (pre.Def.BlastRadius > 0f)
+                    {
+                        if (!hasSlot || _tab[existSlot].Mut.Seeded == 0
+                            || Vector3.DistanceSquared(pre.Pos, _tab[existSlot].Mut.Pos) > 1e-4f)
+                            return false;
+                    }
+                    if (hasSlot)
+                    {
+                        _tab[existSlot].Mut.ModeClock = 0f;
+                        _tab[existSlot].Mut.FastSteps = 0;
+                    }
+                    _inView++; _idle++;
+                    sleepKind = SleepIdle;
+                    if (Census(part, "empty") && FillDbFromPre(in pre, ref e)) CensusParams(in e);
+                    return true;
+                case ModeSingle:
+                    if ((int)pre.BirthRate != 0) return false;
+                    _inView++; _idle++;
+                    sleepKind = SleepIdle;
+                    if (Census(part, "empty") && FillDbFromPre(in pre, ref e)) CensusParams(in e);
+                    return true;
+                case ModeFountain:
+                    if ((int)pre.BirthRate > 0) return false;
+                    _inView++; _rate0++;
+                    sleepKind = SleepRate0;
+                    if (Census(part, "rate0") && FillDbFromPre(in pre, ref e)) CensusParams(in e);
+                    return true;
+                case ModeLightning:
+                    if ((int)pre.BirthRate > 0 && pre.HasTarget) return false;
+                    if (!pre.HasTarget && (int)pre.BirthRate > 0) _p2pNoTarget++;
+                    _inView++; _idle++;
+                    sleepKind = pre.HasTarget || (int)pre.BirthRate <= 0 ? SleepIdle : SleepLightningNoTarget;
+                    if (Census(part, "empty") && FillDbFromPre(in pre, ref e)) CensusParams(in e);
+                    return true;
+                default:
+                    return false;
+            }
+        }
+        _inView++;
+        if (stepping) _held++;
+        if (hasSlot)
+        {
+            _tab[existSlot].Seen = _frame;
+            cxrs_emitter_pool_touch_seen(_emitterPool, existSlot);
+        }
+        if (Census(part, "empty") && FillDbFromPre(in pre, ref e)) CensusParams(in e);
+        return true;
+    }
+
     /// <summary>Distinct (model node, verdict) pairs the walk names once each, so an emitter that appears
     /// LATER -- a torch equipped into a hand, a VFX played on a creature -- still leaves a line after the boot
     /// dump's budget is spent. Keyed by the parsed model's identity and the verdict's literal, so a repeat
-    /// costs two reference compares and no allocation.</summary>
+    /// costs an allocation-free reference-equality hash probe.</summary>
     private const int CensusMax = 256;
-    private static readonly object?[] _cenModel = new object?[CensusMax];
-    private static readonly int[] _cenNode = new int[CensusMax];
-    private static readonly string?[] _cenVerdict = new string?[CensusMax];
-    private static int _cenN, _cenNoScene;
+
+    private readonly struct CensusKey(ModelDef? model, int node, string verdict)
+    {
+        public readonly ModelDef? Model = model;
+        public readonly int Node = node;
+        public readonly string Verdict = verdict;
+    }
+
+    private sealed class CensusKeyComparer : IEqualityComparer<CensusKey>
+    {
+        public static readonly CensusKeyComparer Instance = new();
+        public bool Equals(CensusKey x, CensusKey y)
+            => ReferenceEquals(x.Model, y.Model) && x.Node == y.Node && ReferenceEquals(x.Verdict, y.Verdict);
+        public int GetHashCode(CensusKey obj)
+            => HashCode.Combine(RuntimeHelpers.GetHashCode(obj.Model), obj.Node, RuntimeHelpers.GetHashCode(obj.Verdict));
+    }
+
+    private static readonly HashSet<CensusKey> _cenSeen = new(CensusMax, CensusKeyComparer.Instance);
+    private static int _cenNoScene;
+
+    private static ushort CensusBit(string verdict) => verdict switch
+    {
+        "disabled" => 1 << 0,
+        "no-scene" => 1 << 1,
+        "other-scene" => 1 << 2,
+        "no-def" => 1 << 3,
+        "culled" => 1 << 4,
+        "faded" => 1 << 5,
+        "rate0" => 1 << 6,
+        "empty" => 1 << 7,
+        "live" => 1 << 8,
+        "no-texture" => 1 << 9,
+        _ => 0,
+    };
+
+    private static bool CensusAlreadyStamped(int part, string verdict)
+    {
+        if (_cenSeen.Count >= CensusMax) return true;
+        ushort bit = CensusBit(verdict);
+        return bit != 0
+            && (uint)part < (uint)_tables.CenMask.Length
+            && _tables.CenId[part] == SceneDb.Parts.IdAt(part).Value
+            && _tables.CenMark[part] == SceneDb.Parts.MarkAt(part)
+            && (_tables.CenMask[part] & bit) != 0;
+    }
 
     /// <summary>Say once what the walk decided about this part. <paramref name="verdict"/> must be a literal,
-    /// so the repeat test is a reference compare.</summary>
+    /// so the repeat test is a bitset guard before probing the hash set.</summary>
     private static bool Census(int part, string verdict)
     {
-        if (_cenN >= CensusMax || !SceneDb.Parts.LiveAt(part)) return false;
+        if (_cenSeen.Count >= CensusMax || !SceneDb.Parts.LiveAt(part)) return false;
+        ushort bit = CensusBit(verdict);
+        if (bit != 0 && (uint)part < (uint)_tables.CenMask.Length)
+        {
+            uint idVal = SceneDb.Parts.IdAt(part).Value;
+            long mark = SceneDb.Parts.MarkAt(part);
+            if (_tables.CenId[part] == idVal && _tables.CenMark[part] == mark)
+            {
+                if ((_tables.CenMask[part] & bit) != 0) return false;
+            }
+            else
+            {
+                _tables.CenId[part] = idVal;
+                _tables.CenMark[part] = mark;
+                _tables.CenMask[part] = 0;
+            }
+            _tables.CenMask[part] |= bit;
+        }
         ModelDef? m = SceneDb.PartModel[part];
         int n = SceneDb.PartNode[part];
-        for (int k = 0; k < _cenN; k++)
-            if (ReferenceEquals(_cenModel[k], m) && _cenNode[k] == n && ReferenceEquals(_cenVerdict[k], verdict))
-                return false;
-        _cenModel[_cenN] = m; _cenNode[_cenN] = n; _cenVerdict[_cenN] = verdict; _cenN++;
+        if (!_cenSeen.Add(new CensusKey(m, n, verdict))) return false;
         string node = m != null && (uint)n < (uint)m.Nodes.Length ? m.Nodes[n].Name : "?";
         _log?.Info($"EmitterSim: [db census] {m?.Name ?? "?"}/{node} part={part} obj={SceneDb.PartObj[part].Value} -> {verdict}");
         return true;
@@ -533,10 +909,26 @@ internal static unsafe partial class EmitterSim
                    + "column -- DbScene.SetAnimating exists and has no caller.");
     }
 
-    /// <summary>DB mode: the chunk object bound to each pool record (by record index), and whether it is in the
-    /// scene. The engine's <c>ChunkyParticle+0x78</c>: the record keeps its gob across death and rebirth.</summary>
-    private static DbId[] _chunkObj = Array.Empty<DbId>();
-    private static bool[] _chunkIn = Array.Empty<bool>();
+    private const byte ChunkInScene = 1, ChunkBorn = 2;
+
+    /// <summary>DB mode: the chunk object bound to each pool record (by record index) and its per-record flags.
+    /// The engine's <c>ChunkyParticle+0x78</c>: the record keeps its gob across death and rebirth.</summary>
+    private sealed class ChunkTableState
+    {
+        public DbId[] Obj = Array.Empty<DbId>();
+        public byte[] Flags = Array.Empty<byte>();
+        public readonly System.Collections.Generic.List<DbId> PendingDestroy = new();
+        public int DeferDepth;
+        public bool Flushing;
+    }
+    private static readonly ChunkTableState _chunks = new();
+
+    private static void MarkChunkBorn(IntPtr rec)
+    {
+        EnsureChunkTable();
+        int r = RecIndex(rec);
+        if ((uint)r < (uint)_chunks.Flags.Length) _chunks.Flags[r] |= ChunkBorn;
+    }
 
     private static int RecIndex(IntPtr rec) => (int)(((byte*)rec - _pool) / EngineLayout.ParticleStride);
 
@@ -546,23 +938,29 @@ internal static unsafe partial class EmitterSim
     private static void ChunkSync(ref Slot slot, in Emitter e)
     {
         if (e.ChunkName == null || e.ChunkName.Length == 0 || slot.Cap <= 0) return;
+        if (slot.Live == 0 && !slot.ChunkActive) return;
         EnsureChunkTable();
         bool spin = e.Spin != 0f;
+        bool anyActive = false;
         for (int i = 0; i < slot.Cap; i++)
         {
             IntPtr rec = _ptrs[slot.Base + i];
             int r = RecIndex(rec);
-            if ((uint)r >= (uint)_chunkObj.Length) continue;
-            DbId id = _chunkObj[r];
+            if ((uint)r >= (uint)_chunks.Obj.Length) continue;
+            DbId id = _chunks.Obj[r];
             bool valid = SceneDb.Objects.Valid(id);
             if (i >= slot.Live)
             {
-                if (valid && _chunkIn[r]) { DbInputs.ChunkScene?.Invoke(id, default); _chunkIn[r] = false; }
+                if (valid && (_chunks.Flags[r] & ChunkInScene) != 0)
+                    DbInputs.ChunkScene?.Invoke(id, default);
+                if (!valid && !id.IsNull) _chunks.Obj[r] = default;
+                _chunks.Flags[r] = 0;
                 continue;
             }
             Particle p = new(rec);
+            bool setRot = spin && p.Splat == 0;
             Quaternion rot = Quaternion.Identity;
-            if (spin && p.Splat == 0)
+            if (setRot)
             {
                 // RenderNothing's spin: axis Particle+0x4c, half-angle roll/2 -- CreateFromAxisAngle's own form.
                 Vector3 axis = p.SplatNormal;
@@ -572,44 +970,93 @@ internal static unsafe partial class EmitterSim
             {
                 id = DbInputs.SpawnChunk(e.Scene, e.ChunkName, Matrix4x4.CreateFromQuaternion(rot) * Matrix4x4.CreateTranslation(p.Pos));
                 if (id.IsNull) { _chunkRefused++; continue; }
-                _chunkObj[r] = id; _chunkIn[r] = true; _chunkSpawned++;
+                _chunks.Obj[r] = id;
+                _chunks.Flags[r] = ChunkInScene;
+                _chunkSpawned++;
+                anyActive = true;
+                // ChunkyParticle::initialize (Linux @0x5abed0, Windows RVA 0x663d0): Fountain and Explosion
+                // initialize every born chunk with ScaleObject(scale, 0) and PlayAnimation("impact", 1.0f,
+                // FadeOut, 0.0f); SingleEmitter constructs ChunkyParticle without calling initialize.
+                if (slot.Mode != ModeSingle) DbInputs.InitChunk(id, e.Scene, e.Scale);
                 continue;
             }
-            if (!_chunkIn[r]) { DbInputs.ChunkScene?.Invoke(id, e.Scene); _chunkIn[r] = true; }
-            DbInputs.ChunkPlace?.Invoke(id, p.Pos, rot);
+            bool inScene = (_chunks.Flags[r] & ChunkInScene) != 0;
+            bool born = (_chunks.Flags[r] & ChunkBorn) != 0;
+            if (!inScene || born)
+            {
+                // ExplosionEmitter::Update passes 1.0f on its recycle branch in vanilla, while
+                // FountainEmitter::Update passes the owner's adjusted scale on both fresh and recycled births.
+                // Applying e.Scale uniformly avoids shrinking later bursts on scaled explosion emitters.
+                if (slot.Mode != ModeSingle) DbInputs.InitChunk(id, e.Scene, e.Scale);
+                else if (!inScene) DbInputs.ChunkScene?.Invoke(id, e.Scene);
+                _chunks.Flags[r] = ChunkInScene;
+            }
+            anyActive = true;
+            DbInputs.ChunkPlace?.Invoke(id, p.Pos, rot, setRot);
         }
+        slot.ChunkActive = anyActive;
     }
 
     private static void EnsureChunkTable()
     {
-        if (_chunkObj.Length >= _ptrs.Length) return;
-        Array.Resize(ref _chunkObj, _ptrs.Length);
-        Array.Resize(ref _chunkIn, _ptrs.Length);
+        if (_chunks.Obj.Length >= _ptrs.Length) return;
+        Array.Resize(ref _chunks.Obj, _ptrs.Length);
+        Array.Resize(ref _chunks.Flags, _ptrs.Length);
     }
 
-    /// <summary>Free the chunk objects bound to the records behind pointer-table entries
-    /// <c>[from, from + n)</c> -- the slot's block is being dropped, so its pooled gobs go with it.</summary>
+    /// <summary>Detach chunk objects bound to pointer-table entries <c>[from, from + n)</c> and queue them
+    /// for deferred destruction so child emitter parts cannot invalidate live simulation state mid-step.</summary>
     private static void FreeChunks(int from, int n)
     {
-        if (_chunkObj.Length == 0 || _ptrs.Length == 0) return;
+        if (_chunks.Obj.Length == 0 || _ptrs.Length == 0) return;
         for (int k = from; k < from + n && k < _ptrs.Length; k++)
         {
-            int r = RecIndex(_ptrs[k]);
-            if ((uint)r >= (uint)_chunkObj.Length || _chunkObj[r].IsNull) continue;
-            if (SceneDb.Objects.Valid(_chunkObj[r])) DbInputs.ChunkDestroy?.Invoke(_chunkObj[r]);
-            _chunkObj[r] = default; _chunkIn[r] = false;
+            IntPtr p = _ptrs[k];
+            if (p == IntPtr.Zero) continue;
+            int r = RecIndex(p);
+            if ((uint)r >= (uint)_chunks.Obj.Length || _chunks.Obj[r].IsNull) continue;
+            DbId id = _chunks.Obj[r];
+            _chunks.Obj[r] = default; _chunks.Flags[r] = 0;
+            if (SceneDb.Objects.Valid(id)) _chunks.PendingDestroy.Add(id);
         }
     }
 
-    /// <summary>Every bound chunk object freed: the whole arena is being dropped (<see cref="EmptyHost"/>).</summary>
+    /// <summary>Detach every bound chunk object on area/table reset and queue for destruction.</summary>
     private static void FreeAllChunks()
     {
-        for (int r = 0; r < _chunkObj.Length; r++)
+        for (int r = 0; r < _chunks.Obj.Length; r++)
         {
-            if (_chunkObj[r].IsNull) continue;
-            if (SceneDb.Objects.Valid(_chunkObj[r])) DbInputs.ChunkDestroy?.Invoke(_chunkObj[r]);
-            _chunkObj[r] = default; _chunkIn[r] = false;
+            if (_chunks.Obj[r].IsNull) continue;
+            DbId id = _chunks.Obj[r];
+            _chunks.Obj[r] = default; _chunks.Flags[r] = 0;
+            if (SceneDb.Objects.Valid(id)) _chunks.PendingDestroy.Add(id);
         }
+    }
+
+    private static void FlushChunkDestroys()
+    {
+        if (_chunks.DeferDepth > 0 || _chunks.Flushing || _chunks.PendingDestroy.Count == 0) return;
+        _chunks.Flushing = true;
+        try
+        {
+            for (int i = 0; i < _chunks.PendingDestroy.Count; i++)
+            {
+                DbId id = _chunks.PendingDestroy[i];
+                if (SceneDb.Objects.Valid(id)) DbInputs.ChunkDestroy?.Invoke(id);
+            }
+            _chunks.PendingDestroy.Clear();
+        }
+        finally
+        {
+            _chunks.Flushing = false;
+        }
+    }
+
+    private static void ClearPtrs(int from, int n)
+    {
+        if (n <= 0 || from < 0 || from >= _ptrs.Length) return;
+        int len = Math.Min(n, _ptrs.Length - from);
+        _ptrs.Span.Slice(from, len).Clear();
     }
 
     /// <summary><see cref="Grow"/> copied <paramref name="had"/> live records to the block at
@@ -620,9 +1067,9 @@ internal static unsafe partial class EmitterSim
         for (int i = 0; i < had; i++)
         {
             int a = RecIndex(_ptrs[from + i]), b = RecIndex(_ptrs[to + i]);
-            if ((uint)a >= (uint)_chunkObj.Length || (uint)b >= (uint)_chunkObj.Length) continue;
-            _chunkObj[b] = _chunkObj[a]; _chunkIn[b] = _chunkIn[a];
-            _chunkObj[a] = default; _chunkIn[a] = false;
+            if ((uint)a >= (uint)_chunks.Obj.Length || (uint)b >= (uint)_chunks.Obj.Length) continue;
+            _chunks.Obj[b] = _chunks.Obj[a]; _chunks.Flags[b] = _chunks.Flags[a];
+            _chunks.Obj[a] = default; _chunks.Flags[a] = 0;
         }
         if (oldCap > had) FreeChunks(from + had, oldCap - had);
     }
@@ -667,12 +1114,14 @@ internal static unsafe partial class EmitterSim
     /// distance and, on Gob-local ties, ascending <c>MdlNodeEmitter</c> render order. Allocation-free.</summary>
     private static void SortDrawOrder()
     {
-        int n = _orderN;
+        TableState t = _tables;
+        int n = t.OrderN;
         if (n <= 1) return;
+        EnsureTabCapacity(n);
         for (int i = 0; i < n; i++)
         {
-            int s = _order[i];
-            _drawKeys[i] = new NativeDrawKey
+            int s = t.Order[i];
+            t.DrawKeys[i] = new NativeDrawKey
             {
                 Slot = (uint)s,
                 DistOrd = cxrs_emitter_dist_ord(_tab[s].Dist),
@@ -680,9 +1129,9 @@ internal static unsafe partial class EmitterSim
                 Order = _tab[s].Order,
             };
         }
-        fixed (NativeDrawKey* ptr = _drawKeys)
+        fixed (NativeDrawKey* ptr = t.DrawKeys)
             cxrs_emitter_sort_draw_keys(ptr, (nuint)n);
-        for (int i = 0; i < n; i++) _order[i] = (int)_drawKeys[i].Slot;
+        for (int i = 0; i < n; i++) t.Order[i] = (int)t.DrawKeys[i].Slot;
     }
 
     private static bool Before(int a, int b)
@@ -704,18 +1153,49 @@ internal static unsafe partial class EmitterSim
         return cxrs_emitter_draw_key_before(&ka, &kb) != 0;
     }
 
+    private static void EnsureTabCapacity(int minCap)
+    {
+        TableState t = _tables;
+        if (minCap <= t.Tab.Length) return;
+        int cap = t.Tab.Length;
+        while (cap < minCap && cap < MaxEmitters) cap = Math.Min(MaxEmitters, cap * 2);
+        if (cap <= t.Tab.Length) return;
+        var nextTab = new Slot[cap];
+        if (t.TabN > 0) Array.Copy(t.Tab, nextTab, Math.Min(t.TabN, t.Tab.Length));
+        t.Tab = nextTab;
+        if (t.Order.Length < cap)
+        {
+            var nextOrder = new int[cap];
+            if (t.OrderN > 0) Array.Copy(t.Order, nextOrder, Math.Min(t.OrderN, t.Order.Length));
+            t.Order = nextOrder;
+            t.DrawKeys = new NativeDrawKey[cap];
+        }
+    }
+
     /// <summary>The same search over DATABASE keys, backed by the Verus-verified Rust slot table.
     /// <paramref name="gen"/> is the owning object's handle generation so a re-tenanted part takes a fresh slot.</summary>
     private static int FindDb(int part, uint gen)
     {
-        cxrs_emitter_pool_set_frame(_emitterPool, _frame);
         NativeFindOutcome fo;
         int s = cxrs_emitter_pool_find_db(_emitterPool, part, gen, &fo);
         if (fo.Action == FindFull || s < 0) return -1;
-        _tabN = cxrs_emitter_pool_tab_n(_emitterPool);
-        if (fo.Action == FindHit) return s;
+        int tabN = cxrs_emitter_pool_tab_n(_emitterPool);
+        EnsureTabCapacity(Math.Max(tabN, s + 1));
+        _tabN = tabN;
+        if (fo.Action == FindHit)
+        {
+            if ((uint)part < (uint)_tables.SlotOfPart.Length) _tables.SlotOfPart[part] = s + 1;
+            return s;
+        }
         if (fo.Action == FindReclaimed) _reclaimed++;
-        if (_tab[s].Chunk && _tab[s].Cap > 0) FreeChunks(_tab[s].Base, _tab[s].Cap);
+        int oldPart = _tab[s].Part;
+        if ((uint)oldPart < (uint)_tables.SlotOfPart.Length && _tables.SlotOfPart[oldPart] == s + 1)
+            _tables.SlotOfPart[oldPart] = 0;
+        if (_tab[s].Cap > 0)
+        {
+            if (_tab[s].Chunk) FreeChunks(_tab[s].Base, _tab[s].Cap);
+            ClearPtrs(_tab[s].Base, _tab[s].Cap);
+        }
         Close(s);
         _tab[s] = default;
         _tab[s].Index = s;
@@ -723,19 +1203,29 @@ internal static unsafe partial class EmitterSim
         _tab[s].Gen = gen;
         _tab[s].Seen = _frame;
         _tab[s].Rng = Mix((uint)part * 0x9e3779b9u + gen + 1u);
+        if ((uint)part < (uint)_tables.SlotOfPart.Length) _tables.SlotOfPart[part] = s + 1;
+        FlushChunkDestroys();
         return s;
     }
 
     /// <summary>Blank a slot for a new tenant, keeping nothing of the old one's.</summary>
     private static void Reset(int s)
     {
-        if (_tab[s].Chunk && _tab[s].Cap > 0) FreeChunks(_tab[s].Base, _tab[s].Cap);
+        int oldPart = _tab[s].Part;
+        if ((uint)oldPart < (uint)_tables.SlotOfPart.Length && _tables.SlotOfPart[oldPart] == s + 1)
+            _tables.SlotOfPart[oldPart] = 0;
+        if (_tab[s].Cap > 0)
+        {
+            if (_tab[s].Chunk) FreeChunks(_tab[s].Base, _tab[s].Cap);
+            ClearPtrs(_tab[s].Base, _tab[s].Cap);
+        }
         Close(s);
         cxrs_emitter_pool_reset_slot(_emitterPool, s);
         _tab[s] = default;
         _tab[s].Index = s;
         _tab[s].Part = -1;
         _tab[s].Seen = _frame;
+        FlushChunkDestroys();
     }
 
     /// <summary>Release what a slot OWNS outside the pool -- today the DB-mode emitter texture. The particles
@@ -809,46 +1299,60 @@ internal static unsafe partial class EmitterSim
     /// <summary>Power-of-two block size clamped to <c>[1, MaxSlots]</c>, backed by the Verus-verified pool.</summary>
     private static int Block(int want) => (int)cxrs_emitter_round_block(want, MaxSlots);
 
-    /// <summary>Ensure the arena has room for <paramref name="want"/> additional particles, growing or resetting
-    /// the host buffer to match the verified Rust arena state.</summary>
+    /// <summary>Ensure the arena has room for <paramref name="want"/> additional particles, growing the host
+    /// buffer in place so live slots, particles, and chunks survive.</summary>
     private static bool Reserve(int want)
     {
         if (want < 0) want = 0;
         byte status = cxrs_emitter_pool_reserve_arena(_emitterPool, (uint)want);
         if (status == ReserveFail) return false;
-        return ApplyArenaStatus(status, cxrs_emitter_pool_arena_cap(_emitterPool));
+        if (ApplyArenaStatus(status, cxrs_emitter_pool_arena_cap(_emitterPool))) return true;
+        cxrs_emitter_pool_sync_arena_cap(_emitterPool, (uint)_tables.ArenaCap);
+        return false;
+    }
+
+    private static bool GrowArenaHost(int newCap)
+    {
+        int oldCap = _tables.ArenaCap;
+        if (newCap <= oldCap && _pool != null && _ptrs.Length >= newCap) return true;
+        if (!_ptrs.Grow(newCap)) return false;
+        byte* newPool = (byte*)NativeMemory.AllocZeroed((nuint)newCap, (nuint)EngineLayout.ParticleStride);
+        if (_pool != null && oldCap > 0)
+        {
+            int keep = Math.Min(oldCap, newCap);
+            NativeMemory.Copy(_pool, newPool, (nuint)keep * (nuint)EngineLayout.ParticleStride);
+            Span<IntPtr> ptrs = _ptrs.Span;
+            var newRecords = new Particle((IntPtr)newPool);
+            int scan = Math.Min(ptrs.Length, keep);
+            for (int k = 0; k < scan; k++)
+            {
+                IntPtr p = ptrs[k];
+                if (p == IntPtr.Zero) continue;
+                int r = RecIndex(p);
+                ptrs[k] = (uint)r < (uint)keep ? newRecords[r].Ptr : IntPtr.Zero;
+            }
+            NativeMemory.Free(_pool);
+        }
+        else if (_pool != null)
+        {
+            NativeMemory.Free(_pool);
+        }
+        _pool = newPool;
+        _tables.ArenaCap = newCap;
+        Particles.InvalidatePtrs();
+        _log?.Info($"EmitterSim: the particle arena grew to {newCap} particles "
+                 + $"({(long)newCap * EngineLayout.ParticleStride >> 20} MiB)");
+        return true;
     }
 
     private static bool ApplyArenaStatus(byte status, int cap)
     {
-        if (status == ReserveGrew)
-        {
-            byte* pool = (byte*)NativeMemory.AllocZeroed((nuint)cap, (nuint)EngineLayout.ParticleStride);
-            if (_pool != null) { NativeMemory.Free(_pool); EmptyHost(); }
-            _pool = pool;
-            if (!_ptrs.Take(cap)) return false;
-            _log?.Info($"EmitterSim: the particle arena grew to {cap} particles "
-                     + $"({(long)cap * EngineLayout.ParticleStride >> 20} MiB) -- one frame of missing particles");
-        }
-        else if (status == ReserveReset)
-        {
-            EmptyHost();
-            _poolResets++;
-            if (!_poolWarned)
-            {
-                _poolWarned = true;
-                _log?.Always($"EmitterSim: the particle arena hit its {MaxSlots}-particle ceiling and started over "
-                           + "-- one frame of missing particles, and it will repeat while the area stays this busy. "
-                           + "That ceiling is the draw path's record buffer (Particles.MaxRecs): a particle past it "
-                           + "could be stepped but never drawn (pool-reset= on the [emitsim] line counts it)");
-            }
-        }
+        if (status == ReserveGrew) return GrowArenaHost(cap);
         return true;
     }
 
-    /// <summary>Give this emitter a block big enough for the population its parameters imply, growing the
-    /// arena if it must. False means the arena is at its cap and this emitter draws nothing this frame.
-    /// </summary>
+    /// <summary>Give this emitter a block big enough for the population its parameters imply, reusing coalesced
+    /// free spans or growing the arena without dropping existing blocks.</summary>
     private static bool Grow(ref Slot slot, in Emitter e, float dt)
     {
         float rate = e.BirthRate, life = e.Life;
@@ -864,45 +1368,62 @@ internal static unsafe partial class EmitterSim
         if (go.Capped != 0) _capped++;
         if (status == ReserveFail) return false;
         if (status == ReserveOk && (int)go.NewCap == slot.Cap && (int)go.NewBase == slot.Base) return true;
-        if (!ApplyArenaStatus(status, (int)go.ArenaCap)) return false;
+        if (!ApplyArenaStatus(status, (int)go.ArenaCap))
+        {
+            int idx = slot.Index;
+            int oldPart = slot.Part;
+            if ((uint)oldPart < (uint)_tables.SlotOfPart.Length && _tables.SlotOfPart[oldPart] == idx + 1)
+                _tables.SlotOfPart[oldPart] = 0;
+            if (slot.Cap > 0)
+            {
+                if (slot.Chunk) FreeChunks(slot.Base, slot.Cap);
+                ClearPtrs(slot.Base, slot.Cap);
+            }
+            Close(idx);
+            cxrs_emitter_pool_reset_slot(_emitterPool, idx);
+            cxrs_emitter_pool_sync_arena_cap(_emitterPool, (uint)_tables.ArenaCap);
+            slot = default;
+            slot.Index = idx;
+            slot.Part = -1;
+            slot.Seen = _frame;
+            FlushChunkDestroys();
+            return false;
+        }
 
-        int at = (int)go.NewBase, newCap = (int)go.NewCap, had = (int)go.OldLive, from = (int)go.OldBase;
+        int at = (int)go.NewBase, newCap = (int)go.NewCap, had = (int)go.OldLive, from = (int)go.OldBase, oldCap = (int)go.OldCap;
         Span<IntPtr> all = _ptrs.Span;
         Span<IntPtr> pt = all.Slice(at, newCap);
         var records = new Particle((IntPtr)_pool);
         for (int i = 0; i < newCap; i++) pt[i] = records[at + i].Ptr;
         for (int i = 0; i < had; i++)
             NativeMemory.Copy((void*)all[from + i], (void*)pt[i], (nuint)EngineLayout.ParticleStride);
-        if (slot.Chunk && had > 0) MoveChunks(from, had, (int)go.OldCap, at);
+        if (slot.Chunk && oldCap > 0) MoveChunks(from, had, oldCap, at);
+        if (oldCap > 0) ClearPtrs(from, oldCap);
         slot.Base = at; slot.Cap = newCap; slot.Live = had;
+        FlushChunkDestroys();
         return true;
-    }
-
-    /// <summary>Drop every emitter's host-side block state after an arena grow or reset.</summary>
-    private static void EmptyHost()
-    {
-        FreeAllChunks();
-        for (int i = 0; i < _tabN; i++) { _tab[i].Base = 0; _tab[i].Cap = 0; _tab[i].Live = 0; _tab[i].Opened = false; }
-        _orderN = 0;
-        // Particles holds a RAW Particle* array per captured emitter and draws a one-frame-stale slot, so an
-        // arena that moved under it would be read after free. Dropping its table costs one frame of
-        // particles; not dropping it costs a crash on whichever emitter left the bucket last frame.
-        Particles.Forget();
     }
 
     /// <summary>Tombstone slots nothing has walked for a while, so an area the camera left stops holding pool
     /// blocks. Cheap and amortised: one slot per frame at most.</summary>
     private static void Reclaim()
     {
-        cxrs_emitter_pool_set_frame(_emitterPool, _frame);
         int i = cxrs_emitter_pool_reclaim_one(_emitterPool);
         if (i < 0) return;
-        if (_tab[i].Chunk && _tab[i].Cap > 0) FreeChunks(_tab[i].Base, _tab[i].Cap);
+        int oldPart = _tab[i].Part;
+        if ((uint)oldPart < (uint)_tables.SlotOfPart.Length && _tables.SlotOfPart[oldPart] == i + 1)
+            _tables.SlotOfPart[oldPart] = 0;
+        if (_tab[i].Cap > 0)
+        {
+            if (_tab[i].Chunk) FreeChunks(_tab[i].Base, _tab[i].Cap);
+            ClearPtrs(_tab[i].Base, _tab[i].Cap);
+        }
         Close(i);
         _tab[i] = default;
         _tab[i].Index = i;
         _tab[i].Part = -1;
         _tab[i].Seen = _frame;
+        FlushChunkDestroys();
     }
 
     /// <summary>A DATABASE part died (<c>DbInputs.PartDestroyed</c>, which the feed's own fold drives off
@@ -910,14 +1431,26 @@ internal static unsafe partial class EmitterSim
     /// so both go here rather than waiting for the stale sweep.</summary>
     internal static void ForgetDbPart(int part)
     {
+        WakeSleep(part);
+        if ((uint)part < (uint)_tables.CenMask.Length) _tables.CenMask[part] = 0;
+        Particles.ForgetPart(part);
         int s = cxrs_emitter_pool_forget_part(_emitterPool, part);
+        if ((uint)part < (uint)_tables.SlotOfPart.Length) _tables.SlotOfPart[part] = 0;
         if (s < 0) return;
-        if (_tab[s].Chunk && _tab[s].Cap > 0) FreeChunks(_tab[s].Base, _tab[s].Cap);
+        int oldPart = _tab[s].Part;
+        if ((uint)oldPart < (uint)_tables.SlotOfPart.Length && _tables.SlotOfPart[oldPart] == s + 1)
+            _tables.SlotOfPart[oldPart] = 0;
+        if (_tab[s].Cap > 0)
+        {
+            if (_tab[s].Chunk) FreeChunks(_tab[s].Base, _tab[s].Cap);
+            ClearPtrs(_tab[s].Base, _tab[s].Cap);
+        }
         Close(s);
         _tab[s] = default;
         _tab[s].Index = s;
         _tab[s].Part = -1;
         _tab[s].Seen = _frame;
+        FlushChunkDestroys();
     }
 
     /// <summary>The DB-mode emitter texture for this slot, acquiring it on first use. <c>TexKind.Auto</c>, like
@@ -926,6 +1459,7 @@ internal static unsafe partial class EmitterSim
     private static uint TexOf(ref Slot slot, int part)
     {
         if (slot.Tex != 0) return slot.Tex;
+        if ((uint)part >= (uint)SceneDb.PartModel.Length) return 0;
         ModelDef? m = SceneDb.PartModel[part];
         int n = SceneDb.PartNode[part];
         string? name = m != null && (uint)n < (uint)m.Nodes.Length ? m.Nodes[n].Emitter?.Texture : null;
@@ -951,17 +1485,24 @@ internal static unsafe partial class EmitterSim
     internal static void Reset()
     {
         _resets++;
+        FreeAllChunks();
+        ClearPtrs(0, _ptrs.Length);
         for (int i = 0; i < _tabN; i++)
         {
             Close(i);
             _tab[i] = default; _tab[i].Index = i; _tab[i].Part = -1;
         }
         cxrs_emitter_pool_reset_all(_emitterPool);
-        _tabN = 0; _orderN = 0; _dbFrame = -1;
-        // Same reason Empty() does it: Particles holds a raw Particle* array per captured emitter and draws a
-        // one-frame-stale slot, so rewinding the arena under it has to drop its table. The registry happens
-        // to revoke Particles too, but relying on that order would make this correct by luck.
+        cxrs_emitter_pool_set_frame(_emitterPool, _frame);
+        Array.Clear(_tables.SlotOfPart, 0, _tables.SlotOfPart.Length);
+        Array.Clear(_tables.SleepIdxPlus1, 0, _tables.SleepIdxPlus1.Length);
+        _tables.SleepCount = 0;
+        _tables.SleepFreeHead = -1;
+        _tabN = 0; _tables.OrderN = 0; _dbFrame = -1;
+        // Same reason InvalidatePtrs() protects against stale raw pointers: Particles holds a raw Particle*
+        // per captured emitter, and Reset drops every slot's memory at once.
         Particles.Forget();
+        FlushChunkDestroys();
     }
 
     /// <summary>Stats for the period line.</summary>
@@ -988,7 +1529,8 @@ internal static unsafe partial class EmitterSim
         // births actually dropped, which is the part that is a bug -- vanilla has no ceiling to drop them at.
         if (_capped != 0) s += $" capped={(float)_capped / f:F2}/frame (wanted up to {_capPeak}, arena {MaxSlots})";
         if (_capLost != 0) s += $" CAP-LOST={_capLost} births VANILLA WOULD HAVE DRAWN";
-        if (_poolResets != 0) s += $" pool-reset={_poolResets}";
+        int freeSpans = cxrs_emitter_pool_free_count(_emitterPool);
+        if (freeSpans != 0) s += $" free-spans={freeSpans}";
         if (_reclaimed != 0) s += $" reclaimed={_reclaimed}";
         if (_full != 0) s += $" table-full={_full}";
         if (_foreign != 0) s += $" foreign-scene={_foreign}";
@@ -1002,6 +1544,8 @@ internal static unsafe partial class EmitterSim
         if (_chunkSpawned != 0 || _chunkRefused != 0)
             s += $" chunk-spawned={_chunkSpawned}"
                + (_chunkRefused != 0 ? $" CHUNK-SPAWN-REFUSED={_chunkRefused}" : "");
+        if (_bounce.Hits != 0 || _bounce.Casts != 0)
+            s += $" bounce={_bounce.Hits}/{_bounce.Casts} (landed={_bounce.Landed})";
         if (_ungated != 0) s += $" UNGATED={(float)_ungated / f:F1}/frame (no scene animate column is written)";
         // Every revoke drops every emitter's particles AND Particles' capture table. One per area edge is
         // expected; one per frame means nothing ever accumulates and the period line would otherwise read
@@ -1020,10 +1564,11 @@ internal static unsafe partial class EmitterSim
     {
         _emitters = 0; _particles = 0; _spawned = 0; _died = 0; _chunk = 0;
         DbTargets = 0;
-        _p2pNoTarget = 0; _capped = 0; _poolResets = 0; _reclaimed = 0; _full = 0; _foreign = 0;
+        _p2pNoTarget = 0; _capped = 0; _reclaimed = 0; _full = 0; _foreign = 0;
         _capPeak = 0; _capLost = 0;
         _held = 0; _idle = 0; _fadeExit = 0; _rate0 = 0; _chunkLive = 0;
         _chunkSpawned = 0; _chunkRefused = 0; _windRefused = 0; _gustRefused = 0; _ungated = 0; _resets = 0;
+        _bounce.Casts = 0; _bounce.Hits = 0; _bounce.Landed = 0;
         _dtSum = 0f; _steps = 0;
     }
 

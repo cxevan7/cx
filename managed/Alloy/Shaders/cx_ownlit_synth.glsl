@@ -55,8 +55,12 @@ float CxCotangentFrame(vec3 N, vec3 dp1, vec3 dp2, vec2 du1, vec2 du2, out vec3 
 /// area, so grain finer than a pixel stays steady as the camera moves without softening what one sample resolves.
 vec4 CxColourTap(vec2 uv, vec2 dx, vec2 dy)
 {
+#ifdef CX_DEFERRED
+    return textureGrad(uTex, uv, dx, dy);
+#else
     vec2 off = 0.25 * (dx + dy);
     return 0.5 * (textureGrad(uTex, uv + off, 0.7071 * dx, 0.7071 * dy) + textureGrad(uTex, uv - off, 0.7071 * dx, 0.7071 * dy));
+#endif
 }
 
 /// The material's AO map at `uv`, white when it declares none. `occl` takes its R unless `off` is 1 (/ao map 0);
@@ -185,7 +189,7 @@ void main()
     vec4 earlyTex = vec4(-1.0);
     if ((uAlphaCut >= 0.0 || uOit != 0 || uSolid != 0) && (slots & CX_SLOT_ENV) == 0 && !CxPltOn(vDraw))
     {
-#ifdef CX_BLENDED_LIT
+#if defined(CX_BLENDED_LIT) || defined(CX_DEFERRED)
         earlyTex = texture(uTex, vUV, uLodBias);
         earlyA = earlyTex.a;
 #ifndef CX_CONTENT_PROGRAM
@@ -198,14 +202,15 @@ void main()
 #endif
 #endif
     }
+    float cxOitDz = -1.0;
 #if defined(CX_BLENDED_LIT) && !defined(CX_CONTENT_PROGRAM)
     // A layer lying past 0.55 behind the front blended surface (uOitDepth) takes under 0.14% of CxOitOut's weight,
     // so its lit colour cannot show: it hands over its revealage at the alpha the tail would write, and nothing else.
     if (uOit != 0 && uViz == 0 && earlyA >= 0.0)
     {
         float fd = texelFetch(uOitDepth, ivec2(gl_FragCoord.xy), 0).r;
-        float dz = fd > gl_FragCoord.z && fd > 1e-6 ? (1.0 - gl_FragCoord.z / fd) / max(gl_FragCoord.w, 1e-5) : 0.0;
-        if (dz > CX_OIT_BURIED) { frag = CxOitOut(vec4(vec3(0.0), earlyA * d.rot.w)); return; }
+        cxOitDz = fd > gl_FragCoord.z && fd > 1e-6 ? (1.0 - gl_FragCoord.z / fd) / max(gl_FragCoord.w, 1e-5) : 0.0;
+        if (cxOitDz > CX_OIT_BURIED) { frag = vec4(0.0); oReveal = clamp(earlyA * d.rot.w, 0.0, 1.0); return; }
     }
 #endif
     vec2 uv = vUV;
@@ -213,6 +218,7 @@ void main()
     vec2 tapDx = du1 * exp2(uLodBias), tapDy = du2 * exp2(uLodBias);
     vec3 V = normalize(uEyePos - vWorld);
     float surfAo = 1.0;   // the height map's own occlusion alone (stock's fAmbientOcclusionModifier)
+    float surfH = 0.5;    // the material's own height sample, shared with the weather splice
     float screenAo = 1.0; // the screen-space term alone: the one share of occl the direct terms take
     // #379: the screen-space term, a lighting input like the map (ADR 0061)
     // ...and only where the visibility at this pixel was computed from THIS surface. The buffer comes
@@ -262,7 +268,8 @@ void main()
             // IS the local self-occlusion, the blur shrinking with distance (OCCLUSION_VICINITT_RANGE 7.0
             // - log2 of the view depth), clamped to 0.9 and squared.
             float far = max(0.0, CX_OCCL_VICINITY - log2(max(vDepth, 1e-4)));
-            float o = textureGrad(uHeightTex, uv, tapDx * exp2(far), tapDy * exp2(far)).r - textureGrad(uHeightTex, uv, tapDx, tapDy).r;
+            surfH = textureGrad(uHeightTex, uv, tapDx, tapDy).r;
+            float o = textureGrad(uHeightTex, uv, tapDx * exp2(far), tapDy * exp2(far)).r - surfH;
             float a = 1.0 - clamp(o * (ai ? uAiBump : 1.0), 0.0, 0.9);
             surfAo = a * a;
             occl *= surfAo;
@@ -393,7 +400,7 @@ void main()
     // three samples.
     bool plt = CxPltOn(vDraw);
     float arriveBias = uLodBias + (1.0 - arrive) * (1.0 - arrive) * CX_ARRIVE_MIPS;
-#ifdef CX_BLENDED_LIT
+#if defined(CX_BLENDED_LIT) || defined(CX_DEFERRED)
     vec4 texel = plt ? CxPltResolve(uTex, uv, arriveBias, vDraw)
                : arrive < 1.0 ? textureGrad(uTex, uv, du1 * exp2(arriveBias), du2 * exp2(arriveBias))
                : earlyTex.a >= 0.0 && (slots & CX_SLOT_HEIGHT) == 0 ? earlyTex

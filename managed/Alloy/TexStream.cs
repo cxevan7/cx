@@ -61,6 +61,20 @@ internal static unsafe class TexStream
         _log?.Info($"TexStream: AurResetTexture(\"{source}\") -- the registry reloads it");
     }
 
+    /// <summary>Reset an engine-held texture directly via <c>AurResetTexture</c> without re-entering our hook.
+    /// Returns false if an area transition is open or the hook/name is unavailable. Game thread.</summary>
+    internal static bool ResetEngineTexture(string resref)
+    {
+        if (InTransition) return false;
+        AurResetTextureFn fn = _reset.Orig != null ? _reset.Orig : EngineFn.AurResetTexture;
+        if (fn == null || string.IsNullOrEmpty(resref) || resref.Length > ShaderResource.ResRefBytes) return false;
+        byte* buf = stackalloc byte[ShaderResource.ResRefBytes + 1];
+        for (int i = 0; i < resref.Length; i++) buf[i] = (byte)resref[i];
+        buf[resref.Length] = 0;
+        fn(buf);
+        return true;
+    }
+
     internal static void Install(ExtenderLog log, HookService hooks)
     {
         _log = log;
@@ -232,6 +246,7 @@ internal static unsafe class TexStream
         Array.Clear(_read); Array.Clear(_decode); Array.Clear(_upload);
         ResSources.Reset();
         _t.Active = true;
+        RustHost.ModelZonesSetInTransition(true);
         long offer0 = TexLoad.OfferTicks, busy0 = Interlocked.Read(ref TexLoad.BusyTicks), dem0 = CX.Services.Perf.EngineZonesService.DemandTicks,
              mdl0 = CX.Services.Perf.EngineZonesService.DemandMdlTicks, other0 = CX.Services.Perf.EngineZonesService.DemandOtherTicks, calls0 = CX.Services.Perf.EngineZonesService.DemandCalls;
         CX.Services.Perf.ModelZonesService.MarkLoadStart();
@@ -298,6 +313,7 @@ internal static unsafe class TexStream
     {
         var t = _t;
         _t.Active = false;
+        RustHost.ModelZonesSetInTransition(false);
         double f = Stopwatch.Frequency, ms = f / 1000;
         long end = Stopwatch.GetTimestamp();
         string Seg(int s, string what, long from, long to)

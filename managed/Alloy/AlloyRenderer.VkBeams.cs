@@ -27,6 +27,17 @@ public sealed unsafe partial class AlloyRenderer
 
     private static VkBeamState _vkBeam = new();
 
+    /// <summary>Drop the compiled light-beam program and its pipelines on <paramref name="vk"/>.</summary>
+    private static void VkBeamDropPrograms(VkBackend vk)
+    {
+        VkBeamState s = _vkBeam;
+        if (s.Dev != vk) return;
+        for (int i = 0; i < s.Pipes.Length; i++) { vk.Destroy(s.Pipes[i]); s.Pipes[i] = default; }
+        VkProgFree(vk, s.Prog);
+        s.Prog = null;
+        s.Tried = false;
+    }
+
     /// <summary>The beams into <paramref name="cl"/> as their own pass; false only when the uniform arena is full.</summary>
     private static bool VkBeamPass(VkBackend vk, CommandList cl, VkColourState c, in Matrix4x4 view, in Matrix4x4 proj,
                                    int* viewport, ExtenderLog log)
@@ -71,7 +82,8 @@ public sealed unsafe partial class AlloyRenderer
             drawn++;
         }
         ReadOnlySpan<ColorAttachment> colors = [new(c.Hdr, 0, 0, LoadOp.Load, StoreOp.Store, default), VkReactiveAttach(c)];
-        VkFlushPass(cl, side, arena0, new RenderPassDesc(colors, new DepthAttachment(c.Depth, 0, 0, LoadOp.Load, StoreOp.Store, WorldDepth.Clear)));
+        VkFlushPass(cl, side, arena0, new RenderPassDesc(colors, new DepthAttachment(c.Depth, 0, 0, LoadOp.Load, StoreOp.Store, WorldDepth.Clear)),
+                    writesDepth: false);
         if (!s.Live && drawn > 0)
         {
             s.Live = true;
@@ -85,7 +97,7 @@ public sealed unsafe partial class AlloyRenderer
     {
         if (s.Tried) return s.Prog != null;
         s.Tried = true;
-        s.Side = new CommandList("vulkan beams", 1 << 14, log);
+        s.Side ??= new CommandList("vulkan beams", 1 << 14, log);
         VkProgramText t = WorldDepth.Translate(Beams.VkVs, Beams.VkFs, VkPrograms.Units);
         VkProg? p = VkBuild(vk, t, "beams", false, log);
         if (p != null)
@@ -110,6 +122,13 @@ public sealed unsafe partial class AlloyRenderer
             d.Blend[0] = new AttachmentBlend(true, BlendFactor.SrcAlpha, BlendFactor.One, BlendFactor.SrcAlpha, BlendFactor.One);
             d.Blend[1] = ReactiveBlend(p);
             s.Pipes[f] = vk.CreatePipeline(in d);
+            if (s.Pipes[f].IsNull)
+            {
+                for (int k = 0; k <= f; k++) { vk.Destroy(s.Pipes[k]); s.Pipes[k] = default; }
+                VkProgFree(vk, p);
+                p = null;
+                break;
+            }
         }
         s.Prog = p;
         if (p == null) log.Always("AlloyRenderer: the Vulkan light-shaft program was REFUSED (logged above) -- no shafts on Vulkan this session");
