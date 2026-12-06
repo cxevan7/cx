@@ -60,9 +60,10 @@ public static unsafe partial class MeshArena
     /// one area, because the area left behind gives its places back. ponytail: a refusal may be fragmentation
     /// rather than a full block -- it counts either way, and the upgrade is a second buffer per format.</summary>
     private const int MaxVerts = 1 << 23;
-    /// <summary>Indices the shared element arena may hold (16M x 2 B = 32 MiB): scaled with
-    /// <see cref="MaxVerts"/>.</summary>
-    private const int MaxIndices = 16 << 20;
+    /// <summary>Indices the shared element arena may hold (64M x 2 B = 128 MiB, grown on demand). A real mesh
+    /// runs 5-8 indices per vertex with its LOD runs, so at 16M this filled long before the vertex sections and
+    /// every mesh after that drew nothing until an area change.</summary>
+    private const int MaxIndices = 64 << 20;
     /// <summary>A mesh past this cannot be addressed by a 16-bit index. The engine's own vertex count is a
     /// <c>ushort</c> (<c>MdlNodeTriMesh+0x284</c>), so no model file reaches it.</summary>
     private const int MaxMeshVerts = 65536;
@@ -1015,14 +1016,17 @@ public static unsafe partial class MeshArena
         int meshes = MeshCount;
         float share = meshes > 0 ? (float)holders / meshes : 0f;
         int overReleased, collisions, parked;
+        long elements;
         lock (_gate)
         {
+            elements = Occupied(_idx.Block);
             overReleased = cxrs_arena_book_over_released(_book);
             collisions = cxrs_arena_book_collisions(_book);
             parked = cxrs_arena_book_flight_parked_len(_book);
         }
         return $"arena {meshes} meshes / {holders} holders ({share:0.0}x shared), placed {Bytes(placed)} of {Bytes(held)} held"
                + (unshared > placed ? $" against {Bytes(unshared)} one-copy-per-holder -- {Bytes(unshared - placed)} saved" : "")
+               + $", elements {elements >> 20}M of {MaxIndices >> 20}M"
                + $", normals {_weldedFromParse} from the parse" + (_noNormals > 0 ? $" / {_noNormals} WITHOUT" : "")
                + (_freed > 0 ? $", {_freed} freed" : "")
                + (_refused > 0 ? $", REFUSED{why}" : "")
