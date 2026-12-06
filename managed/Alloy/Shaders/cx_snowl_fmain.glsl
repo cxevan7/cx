@@ -1,13 +1,26 @@
 // The snow layer's fragment main: fresh snow scatters light deep (a wrapped diffuse), glints where a crystal faces
 // the sun, takes the sky's blue in the shade, and greys where a print packed it.
-/// Glints per square metre of fresh snow, as a share of the hash cells that may flash.
-const float CX_SNOWL_GLINT = 0.012;
+/// Share of the hash cells that hold a crystal able to flash.
+const float CX_SNOWL_GLINT = 0.03;
 /// Hash cells per metre the glints are seeded on: a crystal is a few millimetres across.
 const float CX_SNOWL_GLINT_CELLS = 220.0;
+/// How tight a crystal's flash is around the mirror angle: lower flashes from more angles.
+const float CX_SNOWL_GLINT_POWER = 90.0;
+/// The crystal colours: plain white, icy blue and a pale cyan, picked per crystal.
+const vec3 CX_SNOWL_GLINT_ICE = vec3(0.62, 0.82, 1.0);
+const vec3 CX_SNOWL_GLINT_CYAN = vec3(0.72, 1.0, 0.98);
+/// The fine relief's strength (wind ripples and grain), and the distance it fades out over, metres.
+const float CX_SNOWL_DETAIL = 0.55;
+const float CX_SNOWL_DETAIL_FADE_M = 30.0;
+/// The blue of light scattered deep in snow: what fills prints, troughs and the shade.
+const vec3 CX_SNOWL_DEEP_BLUE = vec3(0.70, 0.82, 1.0);
 /// How much light packed snow loses: a trodden print is a grey hollow, not a white one.
 const float CX_SNOWL_PACKED_DARK = 0.22;
 
 float CxSnowHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+
+/// The fine relief at p: wind ripples (the noise's mound channel) over a finer grain.
+float CxSnowDetail(vec2 p, float lod) { vec4 n = CxWxNoise(p, lod); return n.w * 0.7 + n.y * 0.3; }
 
 void main()
 {
@@ -21,9 +34,23 @@ void main()
     vec3 V = normalize(uEyePos - vWorld);
     float lod = CxWxNoiseLod(vDepth * 0.0015);
     vec4 nz = CxWxNoise(vWorld.xy, lod);
+    // fine relief, bent into the normal and gone by the distance it would only shimmer; flattened where a print packed it
+    float near01 = 1.0 - smoothstep(0.0, CX_SNOWL_DETAIL_FADE_M, vDepth);
+    float cavity = 0.0;
+    if (near01 > 0.0)
+    {
+        const float de = 0.06;
+        float h0 = CxSnowDetail(vWorld.xy, lod);
+        vec2 grad = vec2(CxSnowDetail(vWorld.xy + vec2(de, 0.0), lod) - h0, CxSnowDetail(vWorld.xy + vec2(0.0, de), lod) - h0) / de;
+        float k = CX_SNOWL_DETAIL * near01 * (1.0 - vPacked) * 0.08;
+        N = normalize(N - vec3(grad * k, 0.0));
+        cavity = clamp(0.55 - h0, 0.0, 1.0) * near01;
+    }
     // the snow's own albedo knob, broken a little by the ground variation noise, and greyed where pressed
     float vary = 1.0 - uSnowLight.w * (nz.z - 0.5) * 0.25;
     vec3 albedo = vec3(0.93, 0.95, 1.0) * clamp(uWeatherLook.y, 0.0, 1.0) * vary * (1.0 - CX_SNOWL_PACKED_DARK * vPacked);
+    // light that travelled through snow comes out blue: deepest in a packed print, a little in a ripple's trough
+    albedo *= mix(vec3(1.0), CX_SNOWL_DEEP_BLUE, clamp(vPacked * 0.8 + cavity * 0.35, 0.0, 1.0));
     float ndlRaw = dot(N, uAreaDir);
     float ndl = max(ndlRaw, 0.0);
     bool near = vDepth <= uShade;
@@ -38,18 +65,23 @@ void main()
     const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
     vec3 fill = uFogSkyColor * (uSnowLight.y * skyView);
     fill *= min(1.0, dot(uAreaDiffuse, luma) * ndl / max(dot(fill, luma), 1e-4));
-    vec3 ambient = uAreaAmbient * skyView + fill * (1.0 - sh);
+    // the shade takes the sky's blue: a white ambient there read as grey card
+    vec3 ambient = uAreaAmbient * skyView * mix(vec3(1.0), CX_SNOWL_DEEP_BLUE, 0.35 * (1.0 - sh)) + fill * (1.0 - sh);
     if (uViz == 9) { frag = vec4(ambient + sun + points, 1.0); CxReflNone(); return; }
     vec3 lit = albedo * CxLitFloor(ambient + sun + points);
-    // glints: a sparse hash of crystals that flash where the half vector lines up, never in the shade or in a print
+    // glints: a hash of crystals, each its own colour, that flash where the half vector lines up -- full in the sun,
+    // a faint twinkle off the sky in the shade, never in a print, and thinned with distance before they would alias
     vec2 cellId = floor(vWorld.xy * CX_SNOWL_GLINT_CELLS);
     float seed = CxSnowHash(cellId);
-    if (seed > 1.0 - CX_SNOWL_GLINT && uSnowLook.x > 0.0)
+    if (seed > 1.0 - CX_SNOWL_GLINT && uSnowLook.x > 0.0 && near01 > 0.0)
     {
         vec3 H = normalize(uAreaDir + V);
-        vec3 facet = normalize(N + (vec3(CxSnowHash(cellId + 1.7), CxSnowHash(cellId + 3.1), 0.0) - 0.5) * 0.6);
-        float g = pow(clamp(dot(facet, H), 0.0, 1.0), 200.0);
-        lit += uAreaDiffuse * sh * g * uSnowLook.x * 6.0 * (1.0 - vPacked);
+        vec3 facet = normalize(N + (vec3(CxSnowHash(cellId + 1.7), CxSnowHash(cellId + 3.1), 0.0) - 0.5) * 0.7);
+        float g = pow(clamp(dot(facet, H), 0.0, 1.0), CX_SNOWL_GLINT_POWER);
+        float hue = CxSnowHash(cellId + 5.3);
+        vec3 tint = hue < 0.45 ? vec3(1.0) : hue < 0.8 ? CX_SNOWL_GLINT_ICE : CX_SNOWL_GLINT_CYAN;
+        float skyTwinkle = pow(clamp(dot(facet, V), 0.0, 1.0), CX_SNOWL_GLINT_POWER * 2.0) * 0.25;
+        lit += (uAreaDiffuse * sh * g * 6.0 + uFogSkyColor * skyView * skyTwinkle) * tint * uSnowLook.x * (1.0 - vPacked) * near01;
     }
     // the probe at a rough snow's weight: a soft sheen at grazing angles, no mirror
     if (uProbeMips > 0.0)
