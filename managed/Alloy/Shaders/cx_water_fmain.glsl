@@ -17,9 +17,6 @@
 // ponytail: no ripple sources. Add them when the engine's wind-source array has a reader (#340).
 
 float CxSqr(float x) { return x * x; }
-#ifdef CX_RT
-#include "cx_rtlib.glsl"
-#endif
 
 // water.clarity/shore/ripples/shine: CX's own terms over the stock port, each 0 = stock.
 const float CX_CLEAR_ALPHA = 0.75;     // the transparency a solid water texture takes at full clarity
@@ -421,16 +418,6 @@ void main()
         int reflIter = vDepth > 20.0 ? 6 : 10;
         vec4 vReflectedCoords = CxReflectionCoords(uFbDepth, uProj, uNearFar, vPosViewThis, vReflect, fDepthOffset, reflIter);
         float fReflectionMod = clamp(1.0 - vReflectedCoords.w, 0.0, 1.0);
-        // The miss and the reject both land on the SHADED surface, which is vanilla's flat-horizon
-        // look. alloy.raytrace: where the march left the screen, a real ray through the scene before that fallback
-        vec3 ReflectionMiss = ShadedColor;
-#ifdef CX_RT
-        vec3 rtHit;
-        if ((uRtA.x != 0u || uRtA.y != 0u) && fReflectionMod < 0.99 && uCapture == 0
-            && CxRtTrace(vWorld + vSurfaceNormalWorld * CX_RT_BIAS, normalize(mat3(transpose(uView)) * vReflect), 0.0, uEyePos, rtHit))
-            ReflectionMiss = rtHit;
-#endif
-        ColorReflection = ReflectionMiss;
         if (fReflectionMod > 0.001)
         {
             // stock's own test is on fReflectionMod >= 0 after its clamp, so the branch always runs: a ray that leaves
@@ -441,7 +428,9 @@ void main()
             fReflectionMod *= 1.0 - CxFogAlpha(-vReflectedCoords.z);
             ColorReflection = mix(vec3(0.0), ColorReflection,
                                   clamp(0.1 - 4.0 * dot(vReflectedNormal, vReflect), 0.0, 1.0));
-            ColorReflection = mix(ReflectionMiss, ColorReflection, fReflectionMod);
+            // The miss and the reject both land on the SHADED surface, which is vanilla's flat-horizon
+            // look. #129's probe fallback is exactly the custom shading this ticket removes.
+            ColorReflection = mix(ShadedColor, ColorReflection, fReflectionMod);
         }
     }
 

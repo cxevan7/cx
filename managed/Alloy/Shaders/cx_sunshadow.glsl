@@ -6,9 +6,6 @@ uniform sampler2DArrayShadow uSunShadow;
 // has one composition rule, not two. uSunDyn[i] is 1 when layer i holds a fresh dynamic bake this
 // frame and 0 otherwise.
 uniform sampler2DArrayShadow uSunDynShadow;
-/// shadow.raytrace: how much the STATIC map counts (1 = all); a stage whose rays answer for the static world takes it to 0
-/// and keeps the movers' map, so creatures -- not in the ray-traced scene -- still cast.
-float cxSunStaticW = 1.0;
 
 // CX-49: the soft sun filter -- a blocker search and a rotated disc at the penumbra it estimates -- compiles
 // ONLY into a stage whose head defines CX_SUN_SOFT. The sun lights every outdoor fragment, so the stages that
@@ -93,7 +90,7 @@ float CxSunTaps(int i, vec3 ndc, float slope, vec2 texel)
     float layer = float(i);
     float ref = ndc.z * 0.5 + 0.5 - uSunBias[i] * (1.0 + slope);
 #ifdef CX_BLENDED_LIT
-    float vs = mix(1.0, texture(uSunShadow, vec4(uv, layer, ref)), cxSunStaticW);
+    float vs = texture(uSunShadow, vec4(uv, layer, ref));
     float vd = 1.0;
     if (uSunDyn[i] > 0.5)
         if (vs > 0.0)
@@ -106,7 +103,7 @@ float CxSunTaps(int i, vec3 ndc, float slope, vec2 texel)
         float v0 = texture(uSunShadow, vec4(uv, layer, ref));
         if (v0 >= 1.0 && (uSunDyn[i] <= 0.5 || texture(uSunDynShadow, vec4(uv, layer, ref)) >= 1.0)) return 1.0;
     }
-    else if (cxSunState == 2 && cxSunStaticW >= 1.0)   // a lightmapped surface ignores the static map
+    else if (cxSunState == 2)
     {
         if (texture(uSunShadow, vec4(uv, layer, ref)) <= 0.0) return 0.0;
     }
@@ -118,12 +115,12 @@ float CxSunTaps(int i, vec3 ndc, float slope, vec2 texel)
                      + texture(uSunShadow, vec4(uv + vec2( o.x,  o.y), layer, ref)));
     float vd = 1.0;
     if (uSunDyn[i] > 0.5)
-        if (mix(1.0, vs, cxSunStaticW) > 0.0)
+        if (vs > 0.0)
             vd = 0.25 * (texture(uSunDynShadow, vec4(uv + vec2(-o.x, -o.y), layer, ref))
                        + texture(uSunDynShadow, vec4(uv + vec2( o.x, -o.y), layer, ref))
                        + texture(uSunDynShadow, vec4(uv + vec2(-o.x,  o.y), layer, ref))
                        + texture(uSunDynShadow, vec4(uv + vec2( o.x,  o.y), layer, ref)));
-    return min(mix(1.0, vs, cxSunStaticW), vd);
+    return min(vs, vd);
 #endif
 }
 
@@ -232,9 +229,9 @@ float CxSunFilter(int i, vec3 ndc, vec3 worldPos, float slope, vec2 texel, float
         int taps = min(int(uLocalPcss.z), CX_VOGEL_MAX);
         float rot = fract(CxShadowNoise(worldPos) + uLocalPcss.y);
         float vs = CxSunDisc(uSunShadow, uv, layer, ref, texel, rs, taps, rot);
-        if (vs <= 0.0 && cxSunStaticW >= 1.0) return 0.0;   // a lightmapped surface ignores the static map
+        if (vs <= 0.0) return 0.0;
         float vd = uSunDyn[i] > 0.5 ? CxSunDisc(uSunDynShadow, uv, layer, ref, texel, rs, taps, rot) : 1.0;
-        return min(mix(1.0, vs, cxSunStaticW), vd);
+        return min(vs, vd);
     }
 #endif
     return CxSunTaps(i, ndc, slope, texel);

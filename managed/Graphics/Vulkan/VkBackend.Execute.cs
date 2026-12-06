@@ -314,7 +314,6 @@ internal sealed unsafe partial class VkBackend
                 Op.BeginLabel => RecordLabel(r.Read<LabelCmd>(), ref r),
                 Op.EndLabel => RecordUnlabel(),
                 Op.Upscale => RunUpscale(r.Read<UpscaleCmd>()),
-                Op.RayBuild => RayBuild(),
                 Op.DepthOfField => RunDepthOfField(r.Read<DofCmd>()),
                 Op.CopyBuffer => CopyBuf(r.Read<CopyBufferCmd>()),
                 Op.DrawMeshTasks => DrawMesh(r.Read<DispatchCmd>()),
