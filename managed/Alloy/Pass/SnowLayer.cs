@@ -47,7 +47,7 @@ internal static unsafe class SnowLayer
     private const float CarveShare = 0.85f;
     /// <summary>The bank a print or a furrow pushes up beside it, as a share of the depth, and how far out its near and
     /// far taps read: the near ring shapes a print's lip, the far one a wading body's banks.</summary>
-    private const float RimShare = 0.6f, RimM = 0.08f, BankM = 0.2f;
+    private const float RimShare = 1.0f, RimM = 0.08f, BankM = 0.26f;
     /// <summary>The thinnest layer drawn: under it the ground's own snow cover shading carries the look, and a layer
     /// this close to the ground would fight its mesh.</summary>
     private const float MinLayerM = 0.02f;
@@ -256,12 +256,112 @@ internal static unsafe class SnowLayer
                 faces++;
             }
         }
+        int lifted = RaiseToTiles(s.Scene, height, w, h, ox, oy);
         var pairs = new GroundTexel[w * h];
         s.Snowable = Settle(height, snow, w, h, EdgeM * GroundTexelsPerM, pairs);
         s.Ground = pairs; s.W = w; s.H = h; s.OriginX = ox; s.OriginY = oy; s.Faces = faces;
         s.Gen++;
         s.Log?.Info($"SnowLayer: ground map {w}x{h} at {1f / GroundTexelsPerM:F2} m from {s.Owners.Count} walkmesh cell(s), {faces} face(s), "
-                  + $"{s.Snowable} texel(s) snow lies on, in {(Stopwatch.GetTimestamp() - t0) * 1000 / Stopwatch.Frequency} ms");
+                  + $"{lifted} texel(s) raised to the drawn ground, {s.Snowable} texel(s) snow lies on, in {(Stopwatch.GetTimestamp() - t0) * 1000 / Stopwatch.Frequency} ms");
+    }
+
+    /// <summary>How far above the walkmesh the drawn ground may lift the map: a tile's drawn drifts and humps stand
+    /// clear of its coarse walkmesh by this much, and anything higher (a wall top, a bridge) is not ground.</summary>
+    internal const float TileRiseM = 0.5f;
+    /// <summary>The steepest drawn face the snow follows, as the least up-share of its normal (60 degrees).</summary>
+    private const float TileUpMin = 0.5f;
+
+    /// <summary>Lift the walkmesh height to the area's DRAWN tile ground where that stands up to
+    /// <see cref="TileRiseM"/> above it, so the layer covers the ground mesh rather than being pierced by it.
+    /// Returns the texels lifted. Cold: once per area.</summary>
+    private static int RaiseToTiles(uint scene, float[] height, int w, int h, float ox, float oy)
+    {
+        var drawn = new float[w * h];
+        Array.Fill(drawn, float.NegativeInfinity);
+        var none = new byte[w * h];
+        var all = new Vector4(ox, oy, ox + w / GroundTexelsPerM, oy + h / GroundTexelsPerM);
+        Span<Vector3> tri = stackalloc Vector3[3];
+        for (int o = 0; o < SceneDb.MaxObjects; o++)
+        {
+            if (!SceneDb.Objects.LiveAt(o) || (SceneDb.ObjFlags[o] & ObjFlag.Tile) == 0 || SceneDb.ObjScene[o].Value != scene) continue;
+            int first = SceneDb.ObjPartFirst[o], n = SceneDb.ObjPartCount[o];
+            for (int p = first; p < first + n; p++)
+            {
+                ModelDef? m = SceneDb.PartModel[p];
+                int node = SceneDb.PartNode[p];
+                if (m == null || (uint)node >= (uint)m.Nodes.Length) continue;
+                NodeDef nd = m.Nodes[node];
+                if (nd.Kind != NodeKind.TriMesh || nd.Mesh is not { Render: true } mesh) continue;
+                Matrix4x4 world = SceneDb.PartWorld[p];
+                uint[] ix = mesh.Indices;
+                for (int k = 0; k + 2 < ix.Length; k += 3)
+                {
+                    if (ix[k] >= (uint)mesh.Positions.Length || ix[k + 1] >= (uint)mesh.Positions.Length || ix[k + 2] >= (uint)mesh.Positions.Length) continue;
+                    tri[0] = Vector3.Transform(mesh.Positions[ix[k]], world);
+                    tri[1] = Vector3.Transform(mesh.Positions[ix[k + 1]], world);
+                    tri[2] = Vector3.Transform(mesh.Positions[ix[k + 2]], world);
+                    Vector3 nrm = Vector3.Cross(tri[1] - tri[0], tri[2] - tri[0]);
+                    float len = nrm.Length();
+                    // either winding: a face's up-share, not its sign, says whether snow lies on it
+                    if (len < 1e-8f || MathF.Abs(nrm.Z) < TileUpMin * len) continue;
+                    Raster(drawn, none, w, h, ox, oy, GroundTexelsPerM, tri, false, all);
+                }
+            }
+        }
+        return Lift(height, drawn, w, h);
+    }
+
+    /// <summary>Take each drawn height that stands above the walkmesh by no more than <see cref="TileRiseM"/>, as a lift
+    /// widened one texel and softened over <see cref="LiftBlurPasses"/> box passes: a texel-by-texel lift stepped the
+    /// layer in 25 cm blocks. Returns the texels lifted. Pure: the self-check drives it.</summary>
+    internal static int Lift(float[] height, float[] drawn, int w, int h)
+    {
+        var lift = new float[w * h];
+        for (int i = 0; i < lift.Length; i++)
+        {
+            float z = drawn[i], g = height[i];
+            if (!float.IsNegativeInfinity(z) && !float.IsNegativeInfinity(g) && z > g && z - g <= TileRiseM) lift[i] = z - g;
+        }
+        var tmp = new float[w * h];
+        // widen first, so the softening never lets a hump's crest back through
+        Box(lift, tmp, w, h, max: true);
+        for (int k = 0; k < LiftBlurPasses; k++) Box(lift, tmp, w, h, max: false);
+        int lifted = 0;
+        for (int i = 0; i < lift.Length; i++)
+        {
+            if (lift[i] <= 0f || float.IsNegativeInfinity(height[i])) continue;
+            height[i] += lift[i];
+            lifted++;
+        }
+        return lifted;
+    }
+
+    /// <summary>Box passes the lift is softened over: each spreads it a texel further.</summary>
+    private const int LiftBlurPasses = 2;
+
+    /// <summary>One 3x3 pass over <paramref name="v"/> in place (<paramref name="tmp"/> is scratch of the same size): the
+    /// neighbourhood's maximum, or its mean.</summary>
+    private static void Box(float[] v, float[] tmp, int w, int h, bool max)
+    {
+        for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+        {
+            float acc = 0f;   // a lift is never negative, so 0 seeds the maximum too
+            int n = 0;
+            for (int dy = -1; dy <= 1; dy++)
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                int xx = x + dx, yy = y + dy;
+                if ((uint)xx >= (uint)w || (uint)yy >= (uint)h) continue;
+                int at = yy * w + xx;
+                float t = v[at];
+                acc = max ? MathF.Max(acc, t) : acc + t;
+                n++;
+            }
+            int here = y * w + x;
+            tmp[here] = max ? acc : acc / n;
+        }
+        Array.Copy(tmp, v, v.Length);
     }
 
     /// <summary>Raster triangle <paramref name="tri"/> (world) into the map, clipped to its walkmesh cell
@@ -454,6 +554,7 @@ internal static unsafe class SnowLayer
 
     /// <summary>The self-check map's texel at column <paramref name="x"/>, row <paramref name="y"/>.</summary>
     private static int Texel(int x, int y) => y * CheckSide + x;
+    private static int Texel(int x, int y, int w) => y * w + x;
     private const int CheckSide = 40;
 
     /// <summary>Off-device: the raster takes a face's plane where it is highest and keeps to its cell, the settle fills
@@ -495,6 +596,19 @@ internal static unsafe class SnowLayer
         float at0 = pairs[Texel(20, 20)].Share, at1 = pairs[Texel(21, 20)].Share, at2 = pairs[Texel(22, 20)].Share, far = pairs[Texel(30, 20)].Share;
         check.Expect(at0 == 0f && at1 > 0f && at1 < at2 && at2 < 1f && far == 1f,
             $"the depth thins toward ground snow does not lie on ({at0:F2} {at1:F2} {at2:F2} {far:F2})");
+        const int LW = 9;
+        var walk = new float[LW * LW];
+        var shown = new float[LW * LW];
+        Array.Fill(walk, 1f);
+        Array.Fill(shown, 0.5f);
+        int hump = Texel(4, 4, LW);
+        shown[hump] = 1.3f;                          // one hump a little over the walkmesh
+        shown[0] = 1f + TileRiseM + 0.1f;            // a wall top, far over it
+        Lift(walk, shown, LW, LW);
+        int next = Texel(5, 4, LW), edge = Texel(8, 4, LW);
+        float crest = walk[hump], beside = walk[next], away = walk[edge];
+        check.Expect(crest > 1.15f && beside > 1f && beside < crest && away == 1f && walk[0] == 1f,
+            $"a hump lifts the snow and its slope fades out over texels, not in one step; a wall top lifts nothing ({crest:F3} {beside:F3} {away:F3})");
         var at = new Vector2(103.3f, 51.7f);
         for (int k = 1; k < Rings; k++)
         {

@@ -7,6 +7,8 @@ in vec3 vNrm;
 in float vDepth;
 in float vPacked;
 in float vSnow;
+in float vBase;            // metres of snow before prints carve it: scales their slope
+flat in float vCarve;      // 1 on a ring prints carve
 #include "cx_featdecl.glsl"
 #include "cx_keyfogdecl.glsl"
 uniform int uViz;          // /alloy viz: 3 = sun visibility, 9 = the light arriving, as the lit stage's own

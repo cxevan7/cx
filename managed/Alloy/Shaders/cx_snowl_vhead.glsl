@@ -14,6 +14,8 @@ out vec3 vNrm;
 out float vDepth;
 out float vPacked;          // how pressed the snow is here, 0..1
 out float vSnow;            // metres of snow standing here
+out float vBase;            // metres of snow before prints carve it: scales their slope
+flat out float vCarve;      // 1 on a ring prints carve
 invariant gl_Position;
 vec2 cxClusterXY;
 #define CX_CLUSTER_XY cxClusterXY
