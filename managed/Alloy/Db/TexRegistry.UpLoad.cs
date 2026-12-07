@@ -9,6 +9,33 @@ namespace CX.Alloy.Db;
 /// thread, per-frame drain and landing. Kept out of <c>TexRegistry.Load.cs</c> so upstream merges meet one call per hook.</summary>
 internal static unsafe partial class TexRegistry
 {
+    /// <summary>The cell each slot was keyed under: the Rust table keeps its own copy and gives none back, and a derived
+    /// map's job reads it to know which map to build.</summary>
+    private static readonly int[] _cell = new int[MaxSlots];
+
+    /// <summary>Upstream's reset reload (in <c>ApplyResets</c>), kept as the fork's own copy so the upscale reload can share
+    /// it without changing upstream's loop.</summary>
+    private static bool ReloadLocked(int i)
+    {
+        NativeReset o = default;
+        cxrs_tex_reset_slot(_tbl, i, &o);
+        if (o.Retired != 0) { CleanupRetiredSlotLocked(i, queueResources: true); return false; }
+        if (o.Reloaded == 0) return false;
+        if (_handle[i] != 0) { _dyingHandles.Enqueue(_handle[i]); _handle[i] = 0; }
+        if (_name[i] != 0) { _graveyard.Enqueue(_name[i]); _name[i] = 0; }
+        _preview[i] = false;
+        _streamMask.Watch[i] = 0;
+        ResetImageProperties(i);
+        SyncSlotLocked(i);
+        if (o.EnqueueWaiting != 0) lock (_gate) _waiting.Enqueue(i);
+        NoteCovChangedLocked(i);
+        SyncTableLocked();
+        BumpInvalidateLocked();
+        MarkDependents(i);
+        _maskWatch[i] = true;
+        return true;
+    }
+
     private sealed partial class Job
     {
         /// <summary><see cref="Data"/> is a plain native allocation (alloy.upscale's rebuilt chain), not a prepared DDS buffer.</summary>

@@ -217,23 +217,14 @@ internal sealed unsafe partial class VkBackend : IDevice
         var app = new VkApplicationInfo { apiVersion = ApiFloor };
         VkResult made;
         _probe.DebugUtils = InstanceHas(DebugUtilsExt);
-        // NGX's instance extensions on Windows, those the loader offers and the list does not already hold
-        byte[][] ngx = Offered(NgxExtensions(instance: true), n => InstanceHas(n), SurfaceExt.ToArray(), WindowExt.ToArray(), DebugUtilsExt.ToArray());
         fixed (byte* se = SurfaceExt) fixed (byte* we = WindowExt) fixed (byte* du = DebugUtilsExt)
         {
-            byte** exts = stackalloc byte*[3 + ngx.Length];
-            exts[0] = se; exts[1] = we;
-            uint ne = 2;
-            if (_probe.DebugUtils) exts[ne++] = du;
-            var pins = new System.Runtime.InteropServices.GCHandle[ngx.Length];
-            for (int k = 0; k < ngx.Length; k++)
-            {
-                pins[k] = System.Runtime.InteropServices.GCHandle.Alloc(ngx[k], System.Runtime.InteropServices.GCHandleType.Pinned);
-                exts[ne++] = (byte*)pins[k].AddrOfPinnedObject();
-            }
+            // debug-utils last: the count drops it alone when the instance does not offer it
+            byte** exts = stackalloc byte*[3] { se, we, du };
+            uint ne = _probe.DebugUtils ? 3u : 2u;
             var ci = new VkInstanceCreateInfo { pApplicationInfo = &app, enabledExtensionCount = ne, ppEnabledExtensionNames = exts };
+            using NgxExtList ngxInst = NgxWidenInstance(ref ci);
             made = vkCreateInstance(&ci, null, out inst);
-            foreach (var h in pins) h.Free();
         }
         if (made != VkResult.Success) return "vkCreateInstance refused a Vulkan 1.3 instance with the window surface extensions";
         var vki = new VkInstanceApi(in inst);
@@ -392,31 +383,6 @@ internal sealed unsafe partial class VkBackend : IDevice
         return set.Contains(System.Text.Encoding.ASCII.GetString(name[..nlen]));
     }
 
-    /// <summary><paramref name="names"/> as NUL-terminated bytes, kept only where <paramref name="has"/> offers one and none of
-    /// <paramref name="taken"/> (the list's own, NUL-terminated) already names it.</summary>
-    private static byte[][] Offered(string[] names, Func<byte[], bool> has, params byte[][] taken)
-    {
-        var keep = new List<byte[]>();
-        foreach (string s in names)
-        {
-            byte[] b = System.Text.Encoding.ASCII.GetBytes(s + "\0");
-            bool dup = false;
-            foreach (byte[] t in taken) dup |= t.AsSpan().SequenceEqual(b);
-            foreach (byte[] k in keep) dup |= k.AsSpan().SequenceEqual(b);
-            if (!dup && has(b)) keep.Add(b);
-        }
-        return keep.ToArray();
-    }
-
-    /// <summary>Does the device carry <c>bufferDeviceAddress</c>? NGX's DLSS allocates through it.</summary>
-    private bool BufferDeviceAddress(VkPhysicalDevice d)
-    {
-        var f12 = new VkPhysicalDeviceVulkan12Features();
-        var f2 = new VkPhysicalDeviceFeatures2 { pNext = &f12 };
-        _vki.vkGetPhysicalDeviceFeatures2(d, &f2);
-        return f12.bufferDeviceAddress;
-    }
-
     /// <summary>The driver lists device extension <paramref name="name"/> (NUL-terminated) for this device.</summary>
     internal bool Offers(ReadOnlySpan<byte> name) => HasExt(_vki, _phys, name);
 
@@ -462,26 +428,10 @@ internal sealed unsafe partial class VkBackend : IDevice
         if (asyncFamily >= 0) qci[queues++] = new VkDeviceQueueCreateInfo { queueFamilyIndex = (uint)asyncFamily, queueCount = 1, pQueuePriorities = &prio };
         if (transferFamily >= 0) qci[queues++] = new VkDeviceQueueCreateInfo { queueFamilyIndex = (uint)transferFamily, queueCount = 1, pQueuePriorities = &prio };
         var f11 = new VkPhysicalDeviceVulkan11Features { shaderDrawParameters = true };
-        // NGX's device extensions on an NVIDIA GPU, those offered (NGX itself says at init if one it needs is missing);
-        // DLSS allocates by device address
-        VkPhysicalDeviceProperties vendorProps;
-        _vki.vkGetPhysicalDeviceProperties(phys, &vendorProps);
-        byte[][] ngxDev = [];
-        if (vendorProps.vendorID != NvidiaVendor) _ngxWhy = "this GPU is not NVIDIA's (DLSS needs an RTX card)";
-        else
-        {
-            string[] want = NgxExtensions(instance: false);
-            ngxDev = Offered(want, n => HasExt(_vki, phys, n), SwapchainExt.ToArray());
-            var missing = new List<string>();
-            foreach (string w in want) if (!HasExt(_vki, phys, System.Text.Encoding.ASCII.GetBytes(w + "\0"))) missing.Add(w);
-            if (missing.Count > 0) log.Always($"VkBackend: the driver does not offer NGX's {string.Join(", ", missing)}");
-            if (want.Length > 0 && ngxDev.Length == 0) _ngxWhy = "the driver offers none of NGX's device extensions -- update it";
-            else if (want.Length > 0 && !BufferDeviceAddress(phys)) { _ngxWhy = "the driver lacks bufferDeviceAddress -- update it"; ngxDev = []; }
-        }
-        _ngxOpened = ngxDev.Length > 0;
+        byte[][] ngxDev = NgxPlanDevice(phys, log);
         var f12 = new VkPhysicalDeviceVulkan12Features
         {
-            bufferDeviceAddress = _ngxOpened && BufferDeviceAddress(phys),
+            bufferDeviceAddress = _ngxAddresses,
             pNext = &f11, drawIndirectCount = true, runtimeDescriptorArray = true, descriptorBindingPartiallyBound = true,
             descriptorBindingVariableDescriptorCount = true, shaderSampledImageArrayNonUniformIndexing = true,
             descriptorBindingSampledImageUpdateAfterBind = true, timelineSemaphore = true,
@@ -567,8 +517,7 @@ internal sealed unsafe partial class VkBackend : IDevice
         fixed (byte* e3 = Eds3Ext) fixed (byte* gl = GplExt) fixed (byte* plib = PipelineLibraryExt)
         fixed (byte* mx = MeshExt) fixed (byte* mp = PriorityExt)
         {
-            byte** exts = stackalloc byte*[9 + ngxDev.Length];
-            exts[0] = sw;
+            byte** exts = stackalloc byte*[9] { sw, null, null, null, null, null, null, null, null };
             uint n = 1;
             if (layerExt) exts[n++] = vl;
             if (_memBudget) exts[n++] = mb;
@@ -576,22 +525,14 @@ internal sealed unsafe partial class VkBackend : IDevice
             if (_canLibraries) { exts[n++] = gl; exts[n++] = plib; }
             if (_mesh) exts[n++] = mx;
             if (_memPriority) exts[n++] = mp;
-            var ngxPins = new System.Runtime.InteropServices.GCHandle[ngxDev.Length];
-            for (int k = 0; k < ngxDev.Length; k++)
-            {
-                ngxPins[k] = System.Runtime.InteropServices.GCHandle.Alloc(ngxDev[k], System.Runtime.InteropServices.GCHandleType.Pinned);
-                exts[n++] = (byte*)ngxPins[k].AddrOfPinnedObject();
-            }
             var dci = new VkDeviceCreateInfo
             {
                 pNext = &feats, queueCreateInfoCount = queues, pQueueCreateInfos = qci,
                 enabledExtensionCount = n, ppEnabledExtensionNames = exts,
             };
+            using NgxExtList ngxD = NgxWiden(ref dci.ppEnabledExtensionNames, ref dci.enabledExtensionCount, ngxDev);
             Check(_vki.vkCreateDevice(phys, &dci, null, out device), "vkCreateDevice");
-            foreach (var h in ngxPins) h.Free();
         }
-        log.Always(_ngxOpened ? $"VkBackend: opened with NGX's {ngxDev.Length} device extension(s) for DLSS"
-                              : $"VkBackend: DLSS unavailable on this device: {_ngxWhy}");
         _device = device;
         _vkd = new VkDeviceApi(_vki, in device);
         _tl = cxrs_vk_timeline_new();
@@ -601,7 +542,7 @@ internal sealed unsafe partial class VkBackend : IDevice
         _async = asyncFamily >= 0 ? OpenLane((uint)asyncFamily, "async") : null;
         _transfer = transferFamily >= 0 ? OpenLane((uint)transferFamily, "transfer") : null;
 
-        _vma = CreateAllocator(inst, capMib, f12.bufferDeviceAddress);
+        _vma = CreateAllocator(inst, capMib);
         log.Always(_memPriority ? $"VkBackend: {PriorityOnTag} -- the driver keeps what draws every frame in VRAM before the textures"
                                 : $"VkBackend: {PriorityAbsentTag} -- the driver lacks VK_EXT_memory_priority, so it picks what leaves VRAM itself");
         _stagePool = MakeStagePool();
@@ -683,7 +624,7 @@ internal sealed unsafe partial class VkBackend : IDevice
     /// <inheritdoc cref="_memBudget"/>
     public bool MemoryBudget => _memBudget;
 
-    private VmaAllocator CreateAllocator(VkInstance inst, long capMib, bool addresses)
+    private VmaAllocator CreateAllocator(VkInstance inst, long capMib)
     {
         // VMA resolves the rest of Vulkan itself from the two loaders it is handed
         delegate* unmanaged<void> gipa = vkGetInstanceProcAddr(inst, "vkGetInstanceProcAddr"u8);
@@ -698,7 +639,7 @@ internal sealed unsafe partial class VkBackend : IDevice
             physicalDevice = _phys, device = _device, instance = inst, vulkanApiVersion = ApiFloor, pVulkanFunctions = &fns,
             flags = (_memBudget ? VmaAllocatorCreateFlags.EXTMemoryBudget : VmaAllocatorCreateFlags.None)
                   | (_memPriority ? VmaAllocatorCreateFlags.EXTMemoryPriority : VmaAllocatorCreateFlags.None)
-                  | (addresses ? VmaAllocatorCreateFlags.BufferDeviceAddress : VmaAllocatorCreateFlags.None),
+                  | (_ngxAddresses ? VmaAllocatorCreateFlags.BufferDeviceAddress : VmaAllocatorCreateFlags.None),
         };
         ulong* limits = stackalloc ulong[(int)VK_MAX_MEMORY_HEAPS];
         if (HeapLimits(capMib, limits)) ci.pHeapSizeLimit = limits;

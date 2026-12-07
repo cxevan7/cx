@@ -85,9 +85,6 @@ internal static unsafe partial class TexRegistry
     /// <summary>The resref, lower-cased, kept for the log, for the identity compare at a hash hit, and for
     /// the reload after a context loss.</summary>
     private static readonly string?[] _resref = new string?[MaxSlots];
-    /// <summary>The cell the slot was keyed under: the Rust table keeps its own copy and gives none back, and a derived
-    /// map's job reads it to know which map to build.</summary>
-    private static readonly int[] _cell = new int[MaxSlots];
     /// <summary>What the slot's alpha channel MEANS, for the draw classification. Derived from the DECODED
     /// pixels on the worker, once, and kept across a context loss: it is a property of the content, not of
     /// the name it was uploaded under.</summary>
@@ -364,37 +361,29 @@ internal static unsafe partial class TexRegistry
             for (int i = 1; i < high; i++)
             {
                 if (_resref[i] is not string name || cxrs_tex_slot_detached(_tbl, i) != 0 || !_resetNames.Contains(name)) continue;
-                if (ReloadLocked(i)) reloaded = true;
+                NativeReset o = default;
+                cxrs_tex_reset_slot(_tbl, i, &o);
+                if (o.Retired != 0) { CleanupRetiredSlotLocked(i, queueResources: true); continue; }
+                if (o.Reloaded == 0) continue;
+                if (_handle[i] != 0) { _dyingHandles.Enqueue(_handle[i]); _handle[i] = 0; }
+                if (_name[i] != 0) { _graveyard.Enqueue(_name[i]); _name[i] = 0; }
+                _preview[i] = false;
+                _streamMask.Watch[i] = 0;
+                ResetImageProperties(i);
+                SyncSlotLocked(i);
+                if (o.EnqueueWaiting != 0) lock (_gate) _waiting.Enqueue(i);
+                NoteCovChangedLocked(i);
+                SyncTableLocked();
+                BumpInvalidateLocked();
+                MarkDependents(i);
+                _maskWatch[i] = true;
+                reloaded = true;
             }
             _resetApplied.Clear();
             _resetApplied.UnionWith(_resetNames);
             _resetNames.Clear();
         }
         OverrideReset.Apply(_resetApplied, reloaded);
-    }
-
-    /// <summary>Slot <paramref name="i"/>'s image dropped and read again through the normal queue, its TexId kept: a newer
-    /// revision, so a job already in flight for the old image is thrown away when it lands; a slot nothing holds is
-    /// retired instead. True when it reloads. Caller holds <see cref="_lock"/>.</summary>
-    private static bool ReloadLocked(int i)
-    {
-        NativeReset o = default;
-        cxrs_tex_reset_slot(_tbl, i, &o);
-        if (o.Retired != 0) { CleanupRetiredSlotLocked(i, queueResources: true); return false; }
-        if (o.Reloaded == 0) return false;
-        if (_handle[i] != 0) { _dyingHandles.Enqueue(_handle[i]); _handle[i] = 0; }
-        if (_name[i] != 0) { _graveyard.Enqueue(_name[i]); _name[i] = 0; }
-        _preview[i] = false;
-        _streamMask.Watch[i] = 0;
-        ResetImageProperties(i);
-        SyncSlotLocked(i);
-        if (o.EnqueueWaiting != 0) lock (_gate) _waiting.Enqueue(i);
-        NoteCovChangedLocked(i);
-        SyncTableLocked();
-        BumpInvalidateLocked();
-        MarkDependents(i);
-        _maskWatch[i] = true;
-        return true;
     }
 
     /// <summary>Slots whose next landing or failure changes what a caster masks with: a reset's reloads, and the
