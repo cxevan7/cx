@@ -46,7 +46,7 @@ internal static unsafe partial class TexRegistry
     private const long OutByteCap = 32L << 20;
     private const long HoldOutByteCap = 128L << 20;
 
-    private sealed class Job
+    private sealed partial class Job
     {
         public int Slot;
         public uint Gen;
@@ -94,22 +94,6 @@ internal static unsafe partial class TexRegistry
         public bool EnvMap;
         public long Bytes;
         public string? Why;
-        /// <summary><see cref="Data"/> is a plain native allocation (alloy.upscale's rebuilt chain), not a prepared DDS buffer.</summary>
-        public bool Native;
-        /// <summary>An upscale upgrade: <see cref="UpSource"/> is the original chain it rebuilds, and its upload replaces the
-        /// slot's finished image once.</summary>
-        public bool Upgrade;
-        /// <summary>A derived normal map's slot (<see cref="NormalCell"/>): decoded by <see cref="DecodeNormal"/>.</summary>
-        public bool Normal;
-        /// <summary>...and its derived height map (<see cref="HeightCell"/>), built alongside.</summary>
-        public bool Height;
-        /// <summary>...or its derived roughness map (<see cref="RoughCell"/>).</summary>
-        public bool Rough;
-        public byte[]? UpSource;
-        public ulong UpKey;
-        /// <summary>What the upgrade did, for cx.log.</summary>
-        public string? UpNote;
-        public DdsReader.Fmt UpFmt;
         /// <summary>Failure was transient (e.g. NWSync SQLITE_BUSY) and should retry rather than sticking on the white stand-in.</summary>
         public bool Retry;
         /// <summary>Transient lock failure that <see cref="Tick"/> re-enqueues automatically for already-held slots.</summary>
@@ -149,13 +133,6 @@ internal static unsafe partial class TexRegistry
                                          byte Holes = 0, byte Graded = 0, bool Upgrade = false, bool AutoRetry = false);
 
     private static readonly Queue<Job> _in = new(), _out = new();
-    /// <summary>alloy.upscale's background upgrades: a job no other queue is waiting behind, and its finished uploads.
-    /// Never counted in <see cref="InFlight"/>, so no loading screen waits on one.</summary>
-    private static readonly Queue<Job> _inUp = new(), _outUp = new();
-    /// <summary>Upgrades said on cx.log so far, and how many are said before it goes quiet.</summary>
-    private sealed class UpLog { public int Count; }
-    private static readonly UpLog _upLog = new();
-    private const int UpgradeLogCap = 25;
     /// <summary>The fast queue: every new load's first pass, ahead of every full one (<see cref="Job.Fast"/>).
     /// Not bounded by <see cref="MaxPending"/> -- what it holds is a preview's few KB.</summary>
     private static readonly Queue<Job> _inFast = new(), _outFast = new();
@@ -254,11 +231,9 @@ internal static unsafe partial class TexRegistry
         lock (_lock) { gen = _gen[i]; rev = cxrs_tex_slot_revision(_tbl, i); }
         Job j = Rent();
         j.Slot = i; j.Gen = gen; j.Revision = rev; j.Resref = resref; j.Kind = _kind[i];
-        j.Data = null; j.Chained = false; j.Cuts = _cuts[i]; j.Why = null; j.Retry = false; j.AutoRetry = false; j.W = j.H = j.Levels = 0; j.Bytes = 0; j.Channels = 0; j.Fast = fast; j.Tail = false; j.Native = false; j.Upgrade = false; j.UpSource = null;
+        j.Data = null; j.Chained = false; j.Cuts = _cuts[i]; j.Why = null; j.Retry = false; j.AutoRetry = false; j.W = j.H = j.Levels = 0; j.Bytes = 0; j.Channels = 0; j.Fast = fast; j.Tail = false;
         j.TxiLoc = default; j.RawLoc = default;
-        j.Normal = _cell[i] is NormalCell or HeightCell or RoughCell;
-        j.Height = _cell[i] == HeightCell;
-        j.Rough = _cell[i] == RoughCell;
+        OfferUp(j, i);
         j.Pixels = null; j.FullW = 0; j.Ripple = null;
         j.GridX = 1; j.GridY = 1; j.Cycle = false; j.Fps = 1f; j.DataTexture = false; j.Arturo = default;
         j.Compressed = false; j.GenMips = false; j.Cov = TexCoverage.Unknown; j.CovHoles = 0; j.CovGraded = 0; j.PltLayers = 0; j.MeanOk = false;
@@ -540,23 +515,7 @@ internal static unsafe partial class TexRegistry
                     }
                 }
             }) { IsBackground = true, Priority = ThreadPriority.BelowNormal, Name = w == 0 ? "cx-tex" : $"cx-tex-{w}" }.Start();
-        // the upscale and normal-map rebuilds on a thread of their own: one waits on the GPU for seconds, and a load
-        // worker held by one left the UI's own textures queued behind it
-        new Thread(static () =>
-        {
-            while (true)
-            {
-                Job j;
-                lock (_gate)
-                {
-                    while (_inUp.Count == 0) Monitor.Wait(_gate);
-                    j = _inUp.Dequeue();
-                }
-                try { if (j.Normal) NormalWork(j); else UpgradeWork(j); }
-                catch (Exception e) { j.Why = $"{e.GetType().Name}: {e.Message}"; }
-                lock (_gate) _outUp.Enqueue(j);
-            }
-        }) { IsBackground = true, Name = "cx-tex-up", Priority = ThreadPriority.BelowNormal }.Start();
+        StartUpWorker();
     }
 
     /// <summary>The worker: read and decode. No GL, no engine memory -- everything it reads was copied for it
@@ -1018,25 +977,7 @@ internal static unsafe partial class TexRegistry
                 lock (_gate) _async.Count = _async.Pending.Count;
             }
         }
-        // one upscale upgrade a frame, behind everything a load is waiting on
-        {
-            Job? up = null;
-            lock (_gate) if (_outUp.Count > 0) up = _outUp.Dequeue();
-            if (up != null)
-            {
-                try
-                {
-                    // the first few outcomes, and every distinct failure, on cx.log: an upgrade that never lands is invisible otherwise
-                    if (up.Why != null) { if (LoudOnce("upgrade:" + up.Why)) _log?.Always($"TexRegistry: the rebuild of \"{up.Resref}\" failed -- {up.Why}"); }
-                    else
-                    {
-                        if (_upLog.Count++ < UpgradeLogCap) _log?.Always($"TexRegistry: \"{up.Resref}\" {up.UpNote}");
-                        Finish(up);
-                    }
-                }
-                finally { Recycle(up); }
-            }
-        }
+        DrainUpgrade();
         ApplySamplerWishes();
         StepCycles();
         StepRipples();
@@ -1358,20 +1299,7 @@ internal static unsafe partial class TexRegistry
         if (!upgrade) TexNote(id, cov, envMap, covWhy);
         lock (_lock)
         {
-            int at = id.Index;
-            if (upgrade && !Valid(id)) { _graveyard.Enqueue(name); DropValue(handle); return; }
-            if (upgrade && _name[at] != 0 && !_preview[at])
-            {
-                // the upscaled image takes the finished one's place once, through the reload's reset so its bytes leave
-                // the budget; a slot gone idle keeps what it has
-                if (cxrs_tex_slot_state(_tbl, at) != (byte)TexState.Resident) { _graveyard.Enqueue(name); DropValue(handle); return; }
-                NativeReset r = default;
-                cxrs_tex_reset_slot(_tbl, at, &r);
-                if (r.Retired != 0) { CleanupRetiredSlotLocked(at, queueResources: true); _graveyard.Enqueue(name); DropValue(handle); return; }
-                if (_handle[at] != 0) { _dyingHandles.Enqueue(_handle[at]); _handle[at] = 0; }
-                if (_name[at] != 0) { _graveyard.Enqueue(_name[at]); _name[at] = 0; }
-                cxrs_tex_set_pend(_tbl, at, PendNone);
-            }
+            if (upgrade && !TakeUpgradeSlotLocked(id, name, handle)) return;
             NativeLand o = default;
             cxrs_tex_land(_tbl, id.Value, bytes, handle != 0 ? 1 : 0, &o);
             if (o.RejectDup != 0) { _graveyard.Enqueue(name); DropValue(handle); return; }   // a second upload for one slot: keep the first
