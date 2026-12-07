@@ -147,6 +147,7 @@ internal static unsafe class DbTriggers
     }
 
     private static ExtenderLog? _log;
+    internal static ExtenderLog? Log => _log;
     private static int _saidCreate;
     private static long _created, _asked, _askedWithBit, _hits;
 

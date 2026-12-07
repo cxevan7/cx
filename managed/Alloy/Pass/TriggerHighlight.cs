@@ -73,29 +73,48 @@ internal static unsafe class TriggerHighlight
     {
         _count = 0; _points = 0;
         int n = Db.DbTriggers.Count;
+        // the idle tint's alpha is fixed: the hovered alpha fades with the cursor and would make every idle one flash
+        float idleW = IdleFallback.W * IdleStrength.V;
         for (int i = 0; i < n && _count < MaxTriggers; i++)
         {
             Db.DbTriggers.Entry t = Db.DbTriggers.At(i);
             if (!Hovered(t)) continue;
-            _idle.Colour = t.Colour;
+            _idle.Colour = t.Colour with { W = IdleFallback.W };
             if (t.Height > 0f) _idle.Height = t.Height;
-            Stage(t, t.Colour, t.Height);
+            // never dimmer than its idle tint, so a fading hover does not dip below the rest
+            Stage(t, always ? t.Colour with { W = MathF.Max(t.Colour.W, idleW) } : t.Colour, t.Height);
         }
         if (always)
         {
-            Vector4 idle = _idle.Colour with { W = _idle.Colour.W * IdleStrength.V };
-            for (int i = 0; i < n && _count < MaxTriggers; i++)
+            Vector4 idle = _idle.Colour with { W = idleW };
+            int bucket = 0;
+            for (int i = 0; i < n; i++)
             {
                 Db.DbTriggers.Entry t = Db.DbTriggers.At(i);
-                if (Hovered(t) || !Db.SceneDb.Scenes.Valid(t.Scene) || !Db.SceneDb.SceneIsWorld[t.Scene.Index]) continue;
+                // only the engine's highlight bucket: area transitions, never generic triggers
+                if (!InBucket(t) || !Db.SceneDb.Scenes.Valid(t.Scene) || !Db.SceneDb.SceneIsWorld[t.Scene.Index]) continue;
+                bucket++;
+                if (Hovered(t) || _count >= MaxTriggers) continue;
                 Stage(t, idle, t.Height > 0f ? t.Height : _idle.Height);
+            }
+            if (n != _said.Prisms || bucket != _said.Bucket)
+            {
+                _said.Prisms = n; _said.Bucket = bucket;
+                Db.DbTriggers.Log?.Info($"TriggerHighlight: {bucket} of {n} trigger prism(s) are in the engine's highlight bucket and show always");
             }
         }
         if (_count > 0) Enrolled++;
     }
 
+    /// <summary>What the bucket line last said on cx.log, so it is said once per change.</summary>
+    private sealed class SaidState { public int Prisms = -1, Bucket = -1; }
+    private static readonly SaidState _said = new();
+
+    /// <summary>The engine's highlight bucket (<c>DoHighlightTriggers</c>' own filter): the transitions it can light.</summary>
+    private static bool InBucket(Db.DbTriggers.Entry t) => t.Highlighted && t.Half;
+
     /// <summary>The game lights a trigger by giving it a visible alpha: the one under the cursor.</summary>
-    private static bool Hovered(Db.DbTriggers.Entry t) => t.Highlighted && t.Half && t.Colour.W > 0f;
+    private static bool Hovered(Db.DbTriggers.Entry t) => InBucket(t) && t.Colour.W > 0f;
 
     /// <summary>Stage one trigger's outline, z band, xy box and colour; skipped when it would pass the point cap.</summary>
     private static void Stage(Db.DbTriggers.Entry t, Vector4 colour, float h)

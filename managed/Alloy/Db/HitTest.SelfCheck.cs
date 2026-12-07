@@ -698,6 +698,17 @@ public static unsafe partial class HitTestCheck
         // Always-on lights an unhovered transition only in a world scene: this one's scene is none.
         TriggerHighlight.Enroll(always: true);
         if (TriggerHighlight.Enrolled != enrolled + 1) ok = Fail(log, "always-on lit a transition outside any world scene");
+        // ...and only the engine's highlight bucket: a generic trigger's prism in a world scene stays dark.
+        DbTriggers.ClearForCheck();
+        DbTriggers.AddForCheck(new[] { new Vector3(0, 0, 0), new Vector3(2, 0, 0), new Vector3(2, 2, 0) }, world.Scene, 0x9999);
+        DbTriggers.Entry generic = DbTriggers.At(0);
+        generic.Outline = new[] { new Vector3(0, 0, 0), new Vector3(2, 0, 0), new Vector3(2, 2, 0) };
+        generic.Height = 1f;
+        TriggerHighlight.Enroll(always: true);
+        if (TriggerHighlight.Enrolled != enrolled + 1) ok = Fail(log, "always-on lit a trigger outside the engine's highlight bucket");
+        generic.Highlighted = true; generic.Half = true;
+        TriggerHighlight.Enroll(always: true);
+        if (TriggerHighlight.Enrolled != enrolled + 2) ok = Fail(log, "always-on did not light an unhovered transition in a world scene");
         DbTriggers.ClearForCheck();
         TriggerHighlight.Enroll(always: false);
 
