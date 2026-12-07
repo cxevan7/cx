@@ -117,9 +117,9 @@ internal sealed unsafe partial class VkBackend
         var names = new byte[n][];
         for (uint k = 0; k < n; k++)
         {
-            int len = 0;
-            while (list[k][len] != 0) len++;
-            names[k] = new ReadOnlySpan<byte>(list[k], len + 1).ToArray();
+            ReadOnlySpan<byte> name = MemoryMarshal.CreateReadOnlySpanFromNullTerminated(list[k]);
+            names[k] = new byte[name.Length + 1];
+            name.CopyTo(names[k]);
         }
         return names;
     }
@@ -135,7 +135,7 @@ internal sealed unsafe partial class VkBackend
         foreach (byte[] e in extra)
         {
             byte* b = (byte*)owner.Alloc((nuint)e.Length);
-            e.CopyTo(new Span<byte>(b, e.Length));
+            Marshal.Copy(e, 0, (IntPtr)b, e.Length);
             wide[n++] = b;
         }
         list = wide;

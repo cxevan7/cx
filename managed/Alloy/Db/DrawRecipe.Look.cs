@@ -141,7 +141,8 @@ internal static unsafe partial class DrawRecipe
     internal static byte LeafWhy(int r) => (uint)r < Max ? _leafWhy[r] : LeafWhyNone;
 
     /// <summary>Painted-water recipes said on cx.log so far, to <see cref="WaterLogCap"/>.</summary>
-    private static int _waterLogged;
+    private sealed class LookLog { public int Water; }
+    private static readonly LookLog _lookLog = new();
 
     /// <summary>A freshly allocated recipe carries no look.</summary>
     private static void ResetLook(int r)
@@ -160,7 +161,7 @@ internal static unsafe partial class DrawRecipe
         _leaf[r] = LeafOf(r);
         bool wasWater = _waterLook[r];
         _waterLook[r] = WaterLookOf(r);
-        if (_waterLook[r] && !wasWater && System.Threading.Interlocked.Increment(ref _waterLogged) <= WaterLogCap)
+        if (_waterLook[r] && !wasWater && System.Threading.Interlocked.Increment(ref _lookLog.Water) <= WaterLogCap)
             Log?.Always($"DrawRecipe: painted water found -- texture '{TexName(r, 0)}' on {_model[r]?.Name} "
                         + (WaterFaces(_mesh[r]!) ? "(water material)" : TexRegistry.TxiRipple(Tex(r, 0)) ? "(ripple .txi)" : "(by name)"));
     }

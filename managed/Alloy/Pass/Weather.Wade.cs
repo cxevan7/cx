@@ -128,7 +128,9 @@ internal static unsafe partial class Weather
         const float tpm = TrackSize / TrackPeriodM;
         if (d <= 0.01f) return;
         int tx = FloorDiv(gx), ty = FloorDiv(gy);
-        ref TrackTexel e = ref t[(gy - ty * TrackSize) * TrackSize + gx - tx * TrackSize];
+        int lx = gx - tx * TrackSize, ly = gy - ty * TrackSize;
+        Span<TrackTexel> row = t.AsSpan(ly * TrackSize, TrackSize);
+        ref TrackTexel e = ref row[lx];
         if (d < TexelShows(in e, tx, ty, now, rate)) return;
         if ((e.TileX != tx || e.TileY != ty) && TexelShows(in e, (int)e.TileX, (int)e.TileY, now, rate) > 0f)
         {
