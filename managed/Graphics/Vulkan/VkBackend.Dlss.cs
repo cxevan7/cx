@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using CX.Framework;
 using System.Runtime.InteropServices;
 using CX.Rhi;
 using Vortice.Vulkan;
@@ -46,6 +48,107 @@ internal sealed unsafe partial class VkBackend
 
     /// <summary>NVIDIA's PCI vendor id: NGX's extensions are asked for only on its devices.</summary>
     private const uint NvidiaVendor = 0x10DE;
+
+    /// <summary>The device takes <c>bufferDeviceAddress</c> because NGX's DLSS allocates through it.</summary>
+    private bool _ngxAddresses;
+
+    /// <summary><paramref name="names"/> as NUL-terminated bytes, kept only where <paramref name="has"/> offers one and none of
+    /// <paramref name="taken"/> (the list's own, NUL-terminated) already names it.</summary>
+    private static byte[][] Offered(string[] names, Func<byte[], bool> has, params byte[][] taken)
+    {
+        var keep = new List<byte[]>();
+        foreach (string s in names)
+        {
+            byte[] b = System.Text.Encoding.ASCII.GetBytes(s + "\0");
+            bool dup = false;
+            foreach (byte[] t in taken) dup |= t.AsSpan().SequenceEqual(b);
+            foreach (byte[] k in keep) dup |= k.AsSpan().SequenceEqual(b);
+            if (!dup && has(b)) keep.Add(b);
+        }
+        return keep.ToArray();
+    }
+
+    /// <summary>Does the device carry <c>bufferDeviceAddress</c>? NGX's DLSS allocates through it.</summary>
+    private bool BufferDeviceAddress(VkPhysicalDevice d)
+    {
+        var f12 = new VkPhysicalDeviceVulkan12Features();
+        var f2 = new VkPhysicalDeviceFeatures2 { pNext = &f12 };
+        _vki.vkGetPhysicalDeviceFeatures2(d, &f2);
+        return f12.bufferDeviceAddress;
+    }
+
+    /// <summary>NGX's instance extensions on Windows, appended to <paramref name="ci"/>'s list where the loader offers
+    /// them and the list does not already hold them. The returned list must outlive <c>vkCreateInstance</c>.</summary>
+    private static NgxExtList NgxWidenInstance(ref VkInstanceCreateInfo ci)
+    {
+        byte[][] taken = Names(ci.ppEnabledExtensionNames, ci.enabledExtensionCount);
+        byte[][] ngx = Offered(NgxExtensions(instance: true), n => InstanceHas(n), taken);
+        return NgxWiden(ref ci.ppEnabledExtensionNames, ref ci.enabledExtensionCount, ngx);
+    }
+
+    /// <summary>NGX's device extensions on an NVIDIA GPU, those offered (NGX itself says at init if one it needs is
+    /// missing); sets <see cref="_ngxOpened"/> and <see cref="_ngxAddresses"/> and says the outcome on cx.log.</summary>
+    private byte[][] NgxPlanDevice(VkPhysicalDevice phys, ExtenderLog log)
+    {
+        VkPhysicalDeviceProperties vendorProps;
+        _vki.vkGetPhysicalDeviceProperties(phys, &vendorProps);
+        byte[][] ngxDev = [];
+        if (vendorProps.vendorID != NvidiaVendor) _ngxWhy = "this GPU is not NVIDIA's (DLSS needs an RTX card)";
+        else
+        {
+            string[] want = NgxExtensions(instance: false);
+            ngxDev = Offered(want, n => HasExt(_vki, phys, n), SwapchainExt.ToArray());
+            var missing = new List<string>();
+            foreach (string w in want) if (!HasExt(_vki, phys, System.Text.Encoding.ASCII.GetBytes(w + "\0"))) missing.Add(w);
+            if (missing.Count > 0) log.Always($"VkBackend: the driver does not offer NGX's {string.Join(", ", missing)}");
+            if (want.Length > 0 && ngxDev.Length == 0) _ngxWhy = "the driver offers none of NGX's device extensions -- update it";
+            else if (want.Length > 0 && !BufferDeviceAddress(phys)) { _ngxWhy = "the driver lacks bufferDeviceAddress -- update it"; ngxDev = []; }
+        }
+        _ngxOpened = ngxDev.Length > 0;
+        _ngxAddresses = _ngxOpened && BufferDeviceAddress(phys);
+        log.Always(_ngxOpened ? $"VkBackend: opening with NGX's {ngxDev.Length} device extension(s) for DLSS"
+                              : $"VkBackend: DLSS unavailable on this device: {_ngxWhy}");
+        return ngxDev;
+    }
+
+    /// <summary>The NUL-terminated names of a create-info's extension list.</summary>
+    private static byte[][] Names(byte** list, uint n)
+    {
+        var names = new byte[n][];
+        for (uint k = 0; k < n; k++)
+        {
+            ReadOnlySpan<byte> name = MemoryMarshal.CreateReadOnlySpanFromNullTerminated(list[k]);
+            names[k] = new byte[name.Length + 1];
+            name.CopyTo(names[k]);
+        }
+        return names;
+    }
+
+    /// <summary>Points <paramref name="list"/> at a native copy of itself with <paramref name="extra"/> appended; the copy
+    /// lives until the returned owner is disposed. No change when there is nothing to add.</summary>
+    private static NgxExtList NgxWiden(ref byte** list, ref uint n, byte[][] extra)
+    {
+        var owner = new NgxExtList();
+        if (extra.Length == 0) return owner;
+        byte** wide = (byte**)owner.Alloc((nuint)((n + (uint)extra.Length) * (uint)sizeof(byte*)));
+        for (uint k = 0; k < n; k++) wide[k] = list[k];
+        foreach (byte[] e in extra)
+        {
+            byte* b = (byte*)owner.Alloc((nuint)e.Length);
+            Marshal.Copy(e, 0, (IntPtr)b, e.Length);
+            wide[n++] = b;
+        }
+        list = wide;
+        return owner;
+    }
+
+    /// <summary>The native blocks a widened extension list holds, freed together. Device creation only: cold.</summary>
+    private sealed class NgxExtList : IDisposable
+    {
+        private readonly List<IntPtr> _blocks = new();
+        public void* Alloc(nuint bytes) { void* p = NativeMemory.Alloc(bytes); _blocks.Add((IntPtr)p); return p; }
+        public void Dispose() { foreach (IntPtr p in _blocks) NativeMemory.Free((void*)p); _blocks.Clear(); }
+    }
 
     /// <summary>The device's DLSS context and the sizes it was made for; a refusal holds for the device's life.</summary>
     private sealed class DlssState
