@@ -690,13 +690,16 @@ public static unsafe partial class HitTestCheck
         lit.Outline = new[] { new Vector3(0, 0, 0), new Vector3(2, 0, 0), new Vector3(2, 2, 0) };
         lit.Highlighted = true; lit.Half = true; lit.Height = 1f; lit.Colour = new Vector4(1f, 1f, 1f, 0.5f);
         long enrolled = TriggerHighlight.Enrolled;
-        TriggerHighlight.Enroll();
+        TriggerHighlight.Enroll(always: false);
         if (TriggerHighlight.Enrolled != enrolled + 1) ok = Fail(log, "a lit prism was not enrolled from its copied state");
         lit.Colour.W = 0f;
-        TriggerHighlight.Enroll();
+        TriggerHighlight.Enroll(always: false);
         if (TriggerHighlight.Enrolled != enrolled + 1) ok = Fail(log, "a prism with alpha 0 was enrolled");
+        // Always-on lights an unhovered transition only in a world scene: this one's scene is none.
+        TriggerHighlight.Enroll(always: true);
+        if (TriggerHighlight.Enrolled != enrolled + 1) ok = Fail(log, "always-on lit a transition outside any world scene");
         DbTriggers.ClearForCheck();
-        TriggerHighlight.Enroll();
+        TriggerHighlight.Enroll(always: false);
 
         // A grafted body piece reports its creature: the game reads the hit object's external type off it.
         DbId nearUp = SceneDb.ObjAttachTo[world.Near.Index];

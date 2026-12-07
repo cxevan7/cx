@@ -9,18 +9,15 @@ const float CX_SNOWL_GLINT_POWER = 90.0;
 /// The crystal colours: plain white, icy blue and a pale cyan, picked per crystal.
 const vec3 CX_SNOWL_GLINT_ICE = vec3(0.62, 0.82, 1.0);
 const vec3 CX_SNOWL_GLINT_CYAN = vec3(0.72, 1.0, 0.98);
-/// The fine relief's strength (wind ripples and grain), and the distance it fades out over, metres.
-const float CX_SNOWL_DETAIL = 0.8;
+/// The distance glints fade out over, metres.
 const float CX_SNOWL_DETAIL_FADE_M = 30.0;
 /// The blue of light scattered deep in snow: what fills prints, troughs and the shade.
 const vec3 CX_SNOWL_DEEP_BLUE = vec3(0.70, 0.82, 1.0);
 /// How much light packed snow loses: a trodden print is a grey hollow, not a white one.
 const float CX_SNOWL_PACKED_DARK = 0.22;
 
-/// Lump fields as (per metre, share of cells holding one, slope strength): fine grains and soft drifted bumps on
-/// all snow, and coarse and middling clumps where a print's wall and bank were kicked up.
-const vec3 CX_SNOWL_GRAIN = vec3(90.0, 1.0, 0.6);
-const vec3 CX_SNOWL_BUMP = vec3(9.0, 0.45, 0.4);
+/// Lump fields as (per metre, share of cells holding one, slope strength): coarse and middling clumps where a
+/// print's wall and bank were kicked up.
 const vec3 CX_SNOWL_CLUMP = vec3(20.0, 0.8, 0.75);
 const vec3 CX_SNOWL_CRUMB = vec3(48.0, 0.85, 0.5);
 
@@ -62,9 +59,6 @@ vec4 CxSnowLumps(vec2 p, float cells, float keep)
 /// How much of a lump field to keep at this pixel: gone before a lump would be under two pixels across.
 float CxSnowLumpFade(float pxPerM, float cells) { return 1.0 - smoothstep(0.25, 0.5, cells / max(pxPerM, 1e-3)); }
 
-/// The fine relief at p: wind ripples (the noise's mound channel) over a finer grain.
-float CxSnowDetail(vec2 p, float lod) { vec4 n = CxWxNoise(p, lod); return n.w * 0.7 + n.y * 0.3; }
-
 void main()
 {
     // pixels per metre, taken before any discard so the quad's derivatives stay whole
@@ -88,39 +82,36 @@ void main()
         N = normalize(vec3(-slope, 1.0));
     }
     vec3 V = normalize(uEyePos - vWorld);
-    float lod = CxWxNoiseLod(vDepth * 0.0015);
-    vec4 nz = CxWxNoise(vWorld.xy, lod);
-    // fine relief, bent into the normal and gone by the distance it would only shimmer; flattened where a print packed it
-    float near01 = 1.0 - smoothstep(0.0, CX_SNOWL_DETAIL_FADE_M, vDepth);
-    float cavity = 0.0;
-    if (near01 > 0.0)
-    {
-        const float de = 0.06;
-        float h0 = CxSnowDetail(vWorld.xy, lod);
-        vec2 grad = vec2(CxSnowDetail(vWorld.xy + vec2(de, 0.0), lod) - h0, CxSnowDetail(vWorld.xy + vec2(0.0, de), lod) - h0) / de;
-        float k = CX_SNOWL_DETAIL * near01 * (1.0 - packed) * 0.08;
-        N = normalize(N - vec3(grad * k, 0.0));
-        cavity = clamp(0.55 - h0, 0.0, 1.0) * near01;
-    }
-    // the snow as many grains rather than one mush: fine grains everywhere, coarse clumps where it was kicked up,
-    // the gaps between them bluer and each lump its own shade
-    float lumpShade = 1.0;
+    // the ground cover's own wind relief and tint (cx_wx_litsplice), so the layer and the snow lying beside it read
+    // as one sheet; pressed flat where a print packed it
+    float px = 1.0 / pxPerM;
+    float lod = CxWxNoiseLod(px);
     float fresh = 1.0 - packed * 0.7;
-    // per field: (cells, keep, slope strength, how blue its gaps go); grains and bumps on fresh snow, clumps where kicked
-    vec4 fields[4] = vec4[4](vec4(CX_SNOWL_GRAIN, 0.25), vec4(CX_SNOWL_BUMP, 0.1), vec4(CX_SNOWL_CLUMP, 0.45), vec4(CX_SNOWL_CRUMB, 0.3));
-    for (int k = 0; k < 4; k++)
+    float h0 = CxSnowHeight(CxWxNoise(vWorld.xy, lod), uSnowLight.w, 0.0);
+    float reliefFade = smoothstep(45.0, 26.0, vDepth) * clamp(uSnowPom.x / 0.25, 0.0, 2.0) * fresh;
+    if (uSnowLook.y > 0.0 && reliefFade > 0.01)
     {
-        float w = CxSnowLumpFade(pxPerM, fields[k].x) * (k < 2 ? fresh : kicked);
+        float st = max(0.045, px * 0.75);
+        vec2 g = vec2(CxSnowHeight(CxWxNoise(vWorld.xy + vec2(st, 0.0), lod), uSnowLight.w, 0.0) - h0,
+                      CxSnowHeight(CxWxNoise(vWorld.xy + vec2(0.0, st), lod), uSnowLight.w, 0.0) - h0) * (0.18 / st);
+        N = normalize(N - vec3(g * (uSnowLook.y * 3.4 * reliefFade), 0.0));
+    }
+    float occl = mix(1.0, 0.80 + 0.24 * h0, clamp(reliefFade * uSnowLook.y, 0.0, 1.0));
+    float near01 = 1.0 - smoothstep(0.0, CX_SNOWL_DETAIL_FADE_M, vDepth);
+    // kicked-up snow on a print's wall and bank breaks into clumps, the gaps between them bluer, each its own shade
+    float cavity = 0.0, lumpShade = 1.0;
+    vec4 fields[2] = vec4[2](vec4(CX_SNOWL_CLUMP, 0.45), vec4(CX_SNOWL_CRUMB, 0.3));
+    for (int k = 0; k < 2 && kicked > 0.0; k++)
+    {
+        float w = CxSnowLumpFade(pxPerM, fields[k].x) * kicked;
         if (w <= 0.0) continue;
         vec4 l = CxSnowLumps(vWorld.xy, fields[k].x, fields[k].y);
         N = normalize(N - vec3(l.yz * fields[k].z * w, 0.0));
         cavity += (1.0 - l.x) * fields[k].w * w;
         lumpShade += (l.w - 0.5) * 0.08 * w;
     }
-    // the snow's own albedo knob, broken a little by the ground variation noise, and greyed where pressed
-    float vary = 1.0 - uSnowLight.w * (nz.z - 0.5) * 0.25;
-    vec3 albedo = vec3(0.93, 0.95, 1.0) * clamp(uWeatherLook.y, 0.0, 1.0) * vary * lumpShade * (1.0 - CX_SNOWL_PACKED_DARK * packed);
-    // light that travelled through snow comes out blue: deepest in a packed print, a little in a ripple's trough
+    vec3 albedo = CxSnowTint(clamp(uWeatherLook.y, 0.0, 1.0), h0, 0.0) * lumpShade * (1.0 - CX_SNOWL_PACKED_DARK * packed);
+    // light that travelled through snow comes out blue: deepest in a packed print, a little between clumps
     albedo *= mix(vec3(1.0), CX_SNOWL_DEEP_BLUE, clamp(packed * 0.8 + cavity * 0.35, 0.0, 1.0));
     float ndlRaw = dot(N, uAreaDir);
     float ndl = max(ndlRaw, 0.0);
@@ -137,7 +128,7 @@ void main()
     vec3 fill = uFogSkyColor * (uSnowLight.y * skyView);
     fill *= min(1.0, dot(uAreaDiffuse, luma) * ndl / max(dot(fill, luma), 1e-4));
     // the shade takes the sky's blue: a white ambient there read as grey card
-    vec3 ambient = uAreaAmbient * skyView * mix(vec3(1.0), CX_SNOWL_DEEP_BLUE, 0.35 * (1.0 - sh)) + fill * (1.0 - sh);
+    vec3 ambient = occl * (uAreaAmbient * skyView * mix(vec3(1.0), CX_SNOWL_DEEP_BLUE, 0.35 * (1.0 - sh)) + fill * (1.0 - sh));
     if (uViz == 9) { frag = vec4(ambient + sun + points, 1.0); CxReflNone(); return; }
     vec3 lit = albedo * CxLitFloor(ambient + sun + points);
     // glints: a hash of crystals, each its own colour, that flash where the half vector lines up -- full in the sun,

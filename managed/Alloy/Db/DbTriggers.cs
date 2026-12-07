@@ -50,6 +50,7 @@ internal static unsafe class DbTriggers
     internal static void Install(ExtenderLog log, HookService hooks)
     {
         if (!Renderer.On) return;
+        TriggerHighlight.Touch();
         _log = log;
         _hooks.Create = hooks.ChainAurPartTriggerCreate(&OnCreate, 0);
         _hooks.Delete = hooks.ChainAurPartTriggerDelete(&OnDelete, 0);
