@@ -12,7 +12,7 @@ namespace CX.Alloy;
 internal static unsafe partial class PostStack
 {
     /// <summary>One stack stage on Vulkan: its program and the two terms the stack sets on it.</summary>
-    private sealed class StageVk
+    private sealed partial class StageVk
     {
         public GuiVkProg? P;
         public bool Tried;
@@ -24,22 +24,17 @@ internal static unsafe partial class PostStack
         public int Rt = -1;
         /// <summary>The taa stage's precipitation terms; unused by every other stage.</summary>
         public TaaStage.WxLocs Wx = new(-1, PostChain.GradeLocs.None);
-        /// <summary>A plugin stage's uniform locations, in <see cref="PluginStage.Uniforms"/> order, and its debug label.</summary>
-        public int[] Plug = [];
-        public byte[]? Label;
     }
 
     /// <summary>The stack on one device, replaced whole with the device: the stages, the ping-pong pair, the velocity
     /// target, the TAA history and FSR's output.</summary>
-    private sealed class StackVkState
+    private sealed partial class StackVkState
     {
         public VkBackend? Dev;
         public readonly StageVk[] Stages = NewStages();
         /// <summary>Fused sharpen+vibrance stage used when both are active and neither is overridden by content.</summary>
         public StageVk SharpVib = new();
         public bool SharpVibStock;
-        /// <summary>One per <see cref="PluginStages.All"/> entry, grown when the registry is.</summary>
-        public StageVk[] Plugins = [];
         /// <summary>Cached stock-override flags for folding gamma/vibrance into the resolve without per-frame allocations.</summary>
         public bool FoldChecked, FoldChainUp, GammaStock, VibFsStock, VibStock;
         public ImageId A, B, Vel, Hist0, Hist1, FsrOut, FsrExposure;
@@ -227,17 +222,7 @@ internal static unsafe partial class PostStack
                 live |= 1 << i;
             }
         }
-        PluginStage[] plugs = PluginStages.All;
-        if (s.Plugins.Length != plugs.Length) s.Plugins = NewPluginStages(s.Plugins, plugs.Length);
-        uint plive = 0;
-        if (Post.Stack.V)
-            for (int j = 0; j < plugs.Length; j++)
-            {
-                if (!plugs[j].On.V) continue;
-                StageVk v = s.Plugins[j];
-                if (!v.Tried) BuildPlugin(vk, plugs[j], v, log);
-                if (v.P != null) plive |= 1u << j;
-            }
+        uint plive = PluginsLive(vk, s, log);
         if (missing != s.Missing)
         {
             s.Missing = missing;
@@ -302,24 +287,7 @@ internal static unsafe partial class PostStack
         int left = System.Numerics.BitOperations.PopCount((uint)live) - (fuseSharpVib ? 1 : 0) + System.Numerics.BitOperations.PopCount(plive);
         for (int i = 0; i < _stages.Length; i++)
         {
-            // the plugins grade the image the built-in stages leave, ahead of the anti-aliaser
-            if (i == TaaAt)
-                for (int j = 0; j < plugs.Length; j++)
-                {
-                    if ((plive & 1u << j) == 0) continue;
-                    StageVk pv = s.Plugins[j];
-                    bool plast = --left == 0;
-                    ImageId pinto = plast ? vk.Screen() : write;
-                    cl.BeginLabel(pv.Label ??= System.Text.Encoding.UTF8.GetBytes("plugin " + plugs[j].Id));
-                    PostChainVk.Open(pv.P!);
-                    LooseBlock.Set(pv.Dither, plast ? PostChain.DitherLsb : 0f);
-                    for (int u = 0; u < pv.Plug.Length; u++) LooseBlock.Set(pv.Plug[u], plugs[j].Uniforms[u].Value.V);
-                    int pat = PostChainVk.Close(cl, pv.P!);
-                    PostChainVk.Draw(cl, pv.P!, PostChainVk.FormatOf(pinto), PostChainVk.Blend.None, pinto, plast ? LoadOp.Clear : LoadOp.DontCare,
-                                     plast ? rect : new Rect(0, 0, s.W, s.H), pat, new PostChainVk.Inputs(read, default, depth), log);
-                    cl.EndLabel();
-                    (read, write) = (write, read);
-                }
+            if (i == TaaAt) DrawPlugins(vk, cl, s, plive, rect, depth, ref read, ref write, ref left, log);
             if ((live & 1 << i) == 0) continue;
             if (fuseSharpVib && i == VibranceAt) continue;
             Stage st = _stages[i];
@@ -477,29 +445,7 @@ internal static unsafe partial class PostStack
         }
     }
 
-    /// <summary><paramref name="had"/>'s plugin stages kept and new ones added up to <paramref name="n"/>.</summary>
-    private static StageVk[] NewPluginStages(StageVk[] had, int n)
-    {
-        var a = new StageVk[n];
-        for (int i = 0; i < n; i++) a[i] = i < had.Length ? had[i] : new StageVk();
-        return a;
-    }
-
-    /// <summary>Plugin <paramref name="p"/>'s program: the stack's head and main around its body. A refusal is said once
-    /// and sits the plugin out for the session.</summary>
-    private static void BuildPlugin(VkBackend vk, PluginStage p, StageVk v, ExtenderLog log)
-    {
-        v.Tried = true;
-        v.P = PostChainVk.Program(vk, PostChain.FullscreenVs, PluginStages.Fragment(p), $"plugin {p.Id}", g =>
-        {
-            v.Dither = g.Loc("uDither");
-            v.Plug = new int[p.Uniforms.Length];
-            for (int u = 0; u < v.Plug.Length; u++) v.Plug[u] = g.Loc(p.Uniforms[u].Name);
-        }, log);
-        if (v.P == null) log.Always($"PostStack: the {p.Id} plugin's stage did not build on Vulkan (logged above) -- it sits the session out");
-    }
-
-        /// <summary>The stack's two 8-bit display-space images: the display size, or the render size when upsampling.</summary>
+    /// <summary>The stack's two 8-bit display-space images: the display size, or the render size when upsampling.</summary>
     private static bool Pair(VkBackend vk, StackVkState s, int w, int h, ExtenderLog log)
     {
         if (!s.A.IsNull && s.W == w && s.H == h) return true;
