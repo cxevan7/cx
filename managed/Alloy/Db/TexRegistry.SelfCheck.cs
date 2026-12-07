@@ -374,8 +374,10 @@ internal static unsafe partial class TexRegistry
         // record left sampling a dead handle -- which is why this asserts the bump on each edge rather than
         // trusting the writers to remember.
         int serial0 = TableSerial;
+        int inv0 = InvalidateSerial;
         TexId t1 = Insert("cx_selfcheck_t", TexKind.Plain);
         Expect(TableSerial != serial0, "an acquire did not move TableSerial");
+        Expect(InvalidateSerial == inv0, "a fresh acquire moved InvalidateSerial -- unrelated settled records would re-resolve");
         // CX-188: and the memo's FINALITY predicate, on the three states that reach it. A loading slot is
         // not final -- its arrival is what the memo waits for -- and getting that backwards freezes the white
         // stand-in on every part waiting for a texture; a null id and a failed load ARE final, and getting
@@ -383,21 +385,58 @@ internal static unsafe partial class TexRegistry
         Expect(Final(default), "a null texture id is not final, so a part with no diffuse re-resolves for ever");
         Expect(!Final(t1), "a LOADING slot is final, so its arrival would never repair the record");
         serial0 = TableSerial;
-        Land(t1, 4242u, 16);
+        inv0 = InvalidateSerial;
+        Land(t1, 4242u, 16, cov: TexCoverage.Opaque);
         Expect(TableSerial != serial0, "an arrival did not move TableSerial");
+        Expect(InvalidateSerial == inv0, "a streaming arrival moved InvalidateSerial -- every settled static batch would bust");
         Expect(!Final(t1), "a RESIDENT slot is final -- only a null id and a failed load are");
         serial0 = TableSerial;
+        inv0 = InvalidateSerial;
         _handle[t1.Index] = 0xC0FFEE03u;   // not-an-offset: a stand-in handle value, never dereferenced
         cxrs_tex_set_handle_flag_for_check(_tbl, t1.Index, 1);
         DropHandle(t1.Index);
         Expect(TableSerial != serial0, "a dropped handle did not move TableSerial");
+        Expect(InvalidateSerial != inv0, "a dropped handle did not move InvalidateSerial");
         serial0 = TableSerial;
+        inv0 = InvalidateSerial;
         Fail(t1.Index, "the self-check's own failure");
         Expect(TableSerial != serial0, "a failed load did not move TableSerial");
+        Expect(InvalidateSerial == inv0, "a streaming failure moved InvalidateSerial");
         Expect(Final(t1), "a FAILED slot is not final, so every part on it re-resolves for ever");
         serial0 = TableSerial;
+        inv0 = InvalidateSerial;
         Retire(t1.Index);
         Expect(TableSerial != serial0, "a retire did not move TableSerial");
+        Expect(InvalidateSerial != inv0, "a retire did not move InvalidateSerial");
+
+        // Streaming shadow mask watches: an opaque arrival causes zero shadow invalidation, while cutout and
+        // anyArrival (blended/faded/coverage/content) arrivals report ONLY the changed TexId without tripping
+        // explicit TakeMaskLanded (which drives blanket ShadowInvalidate).
+        var streamMoved = new List<TexId>();
+        TakeStreamMaskChanged(streamMoved);
+        TakeMaskLanded();
+        TexId smOpaque = Insert("cx_selfcheck_sm_opaque", TexKind.Plain);
+        WatchStreamMask(smOpaque, anyArrival: false);
+        Land(smOpaque, 0xB1u, 16, cov: TexCoverage.Opaque);
+        Expect(!TakeMaskLanded() && !TakeStreamMaskChanged(streamMoved),
+            "an opaque streaming arrival triggered shadow mask invalidation");
+        // Already-resident slot must not re-arm a stream mask watch.
+        WatchStreamMask(smOpaque, anyArrival: true);
+        Expect(_streamMask.Watch[smOpaque.Index] == 0, "an already-resident texture armed a stream mask watch");
+        TexId smCutout = Insert("cx_selfcheck_sm_cutout", TexKind.Plain);
+        WatchStreamMask(smCutout, anyArrival: false);
+        Land(smCutout, 0xB2u, 16, cov: TexCoverage.Cutout);
+        Expect(!TakeMaskLanded() && TakeStreamMaskChanged(streamMoved) && streamMoved.Count == 1 && streamMoved[0] == smCutout,
+            "a cutout streaming arrival did not route through localized stream mask notification");
+        TexId smBlend = Insert("cx_selfcheck_sm_blend", TexKind.Plain);
+        WatchStreamMask(smBlend, anyArrival: true);
+        Land(smBlend, 0xB3u, 16, cov: TexCoverage.Opaque);
+        Expect(!TakeMaskLanded() && TakeStreamMaskChanged(streamMoved) && streamMoved.Count == 1 && streamMoved[0] == smBlend,
+            "an anyArrival streaming watch did not notify on opaque arrival");
+        Retire(smOpaque.Index);
+        Retire(smCutout.Index);
+        Retire(smBlend.Index);
+        TakeStreamMaskChanged(streamMoved);
 
         // Progressive streaming: a preview draws while the slot keeps LOADING, so the part waiting on it is told
         // twice -- once for the preview, once for the full chain that replaces it.
@@ -446,6 +485,7 @@ internal static unsafe partial class TexRegistry
         ok &= RuntimeOverrideCheck(log);
         ok &= SamplerOverrideCheck(log);
         ok &= DependentDedupAndRemintCheck(log);
+        ok &= BusyRetryAndWorkerTxiCheck(log);
 
         // a handle to an evicted slot resolves to nothing: the whole reason no holder needs a death notice
         Retire(a.Index);
@@ -635,6 +675,58 @@ internal static unsafe partial class TexRegistry
             foreach (int q in queued) _samplerQ.Enqueue(q);
         }
         log.Info(check.Ok ? "TexRegistry.DependentDedupAndRemint.SelfCheck: passed" : "TexRegistry.DependentDedupAndRemint.SelfCheck: FAILED");
+        return check.Ok;
+    }
+
+    /// <summary>Transient NWSync <c>SQLITE_BUSY</c> failures stay in <see cref="TexState.Loading"/> with bounded
+    /// backoff instead of permanently stranding on the white stand-in, and stale worker <c>.txi</c> parses do not
+    /// overwrite a reset slot's sampler or material state.</summary>
+    private static bool BusyRetryAndWorkerTxiCheck(ExtenderLog log)
+    {
+        var check = new Checker(log, "TexRegistry.BusyRetryAndWorkerTxi.SelfCheck");
+        Clock wasClk = UseRetryClock(Clock.Stepped());
+        var savedBusy = _busyRetry.Pending.ToArray();
+        var savedWaiting = _waiting.ToArray();
+        _busyRetry.Pending.Clear();
+        TexId t = Insert("cx_busy_retry", TexKind.Plain);
+        int i = t.Index;
+        try
+        {
+            uint rev = cxrs_tex_slot_revision(_tbl, i);
+            for (int attempt = 1; attempt <= MaxBusyRetries; attempt++)
+            {
+                lock (_lock) cxrs_tex_set_pend(_tbl, i, PendFlight);
+                FileArrival(new Landed(t, rev, 0, 0, 0, TexCoverage.Unknown, false, false,
+                                       "NWSync store was locked (SQLITE_BUSY)", Retry: true, AutoRetry: true));
+                check.Expect(StateOf(t) == TexState.Loading && _busyRetry.Pending.Count == 1,
+                             $"busy attempt {attempt} should keep slot Loading and queue backoff retry");
+                _busyRetry.Pending.Clear();
+            }
+            lock (_lock) cxrs_tex_set_pend(_tbl, i, PendFlight);
+            FileArrival(new Landed(t, rev, 0, 0, 0, TexCoverage.Unknown, false, false,
+                                   "NWSync store was locked (SQLITE_BUSY)", Retry: true, AutoRetry: true));
+            check.Expect(StateOf(t) == TexState.Failed && _busyRetry.Attempts[i] == 0,
+                         "exhausted busy retries should transition to Failed (retryable on Acquire)");
+
+            // Stale worker .txi parse after an override reset must not overwrite the new revision's sampler/material.
+            QueueReset("cx_busy_retry");
+            ApplyResets();
+            var staleJob = new Job { Slot = i, Gen = t.Gen, Revision = rev };
+            ApplyWorkerTxiText(staleJob, "clamp 3\nmipmap 0\nblending additive\ndecal 1\n");
+            check.Expect(!_clamp[i] && _mipmap[i] && _txiBlend[i] == 0 && !_txiDecal[i],
+                         "a stale worker .txi write corrupted a reset slot's sampler or material state");
+        }
+        finally
+        {
+            _busyRetry.Attempts[i] = 0;
+            _busyRetry.Pending.Clear();
+            foreach (BusyRetryEntry e in savedBusy) _busyRetry.Pending.Add(e);
+            _waiting.Clear();
+            foreach (int w in savedWaiting) _waiting.Enqueue(w);
+            if (Valid(t)) Retire(i);
+            UseRetryClock(wasClk);
+        }
+        log.Info(check.Ok ? "TexRegistry.BusyRetryAndWorkerTxi.SelfCheck: passed" : "TexRegistry.BusyRetryAndWorkerTxi.SelfCheck: FAILED");
         return check.Ok;
     }
 }

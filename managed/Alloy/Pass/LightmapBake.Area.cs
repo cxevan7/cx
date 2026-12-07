@@ -219,7 +219,7 @@ internal static unsafe partial class LightmapBake
 
     /// <summary>Frames the hold's sweep waits for the plan's answer before it mints rects of its own: a rect minted
     /// first refuses the whole plan, and the read began at LoadArea's return, so it is normally in by the edge.</summary>
-    private const int AreaWaitFrames = 30;
+    private const int AreaWaitFrames = 90;
     private static int _areaWantFrame;
     /// <summary>The sweep stands still while the plan's answer is outstanding, hold or not, up to <see cref="AreaWaitFrames"/>.</summary>
     private static bool AreaAwaited => _areaWant && _frame - _areaWantFrame < AreaWaitFrames;
@@ -397,15 +397,17 @@ internal static unsafe partial class LightmapBake
         if (up.Next < plan.Unions.Length) return;
         up.Done = true;
         int probed = 0;
+        _probes.Pending.Clear();
         for (int ri = 0; ri < _rectN; ri++)
         {
             ref Rect r = ref _rects[ri];
             if (!r.Adopted || r.State != RState.Probing) continue;
             // no union of the plan covers it: the per-rect index may still hold its key from another area's
             // page blob, and a miss there queues it for the bake exactly as a newcomer's probe does
-            _cache.Probe(ri, r.Key, r.W, r.H);
+            _probes.Pending.Add(new BakeCache.ProbeReq(ri, r.Key, r.W, r.H));
             probed++;
         }
+        FlushProbeBatch();
         _areaProbed = probed;
         _log?.Info($"LightmapBake: area bake cache uploaded -- {plan.Unions.Length} union(s) on {plan.Layers} pages, {_landed} rects landed"
                  + (probed > 0 ? $", {probed} rect(s) no union covered are probed per rect" : "")

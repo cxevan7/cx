@@ -13,13 +13,19 @@ namespace CX.Alloy;
 internal static unsafe partial class LightmapBake
 {
     /// <summary>Light steps one Vulkan frame takes at most: the scratch cubes the shadow bracket bakes them into.
-    /// ponytail: the hold's 32 a frame would need 32 cubes resident; 8 keeps the array at 8 x 6 faces.</summary>
-    private const int VkCubes = 8;
+    /// Halved to 8 under <see cref="VramLadder.HalfScratch"/> to stay inside tight VRAM budgets.</summary>
+    private const int VkCubes = 16;
+    private const int VkCubesHalf = 8;
+    private static int ActiveCubes => VramLadder.HalfScratch ? VkCubesHalf : VkCubes;
+    /// <summary>Encode bands per frame under the loading hold: one full page encodes in a single frame.</summary>
+    private const int HoldEncodeBands = PageSize / EncodeRows;
 
     /// <summary>Everything the Vulkan bake owns on one device, replaced whole with the device.</summary>
-    /// <summary>Frames with no bake or readback before their memory goes back (~0.5 s at 60 fps): long enough to
-    /// cover a frame-to-frame settle without holding hundreds of MiB of scratch after.</summary>
-    private const int ScratchIdleFrames = 30;
+    /// <summary>Frames with no bake, pending queue, or readback before their memory goes back (~30-60 s at
+    /// 60-120 fps): keeps scratch resident across walking distance refinement and AOI light re-bakes instead of
+    /// freeing and reallocating ~480 MiB every few seconds; <see cref="VramLadder"/> still frees idle scratch
+    /// immediately under VRAM pressure and <see cref="ReleaseIdle"/> frees it at the main menu.</summary>
+    private const int ScratchIdleFrames = 3600;
 
     /// <summary>Columns the half scratch holds: half the page and the gutters of the largest rect's cell, so every
     /// rect fits one band. Columns, not rows: a device pads an image's height to its tiles, its row pitch far less.</summary>
@@ -108,12 +114,13 @@ internal static unsafe partial class LightmapBake
         q.QN = 0;
         if (!Enabled || _bakePage < 0 || q.Layers == 0 || !q.Built) return;
         int size = BakeCubeSize;
-        int steps = Math.Min(Hold ? HoldLightsPerFrame : BackgroundLightsPerFrame, VkCubes);
+        int cubes = ActiveCubes;
+        int steps = Math.Min(Hold ? HoldLightsPerFrame : BackgroundLightsPerFrame, cubes);
         for (int k = 0; k < steps && _bakeLight + k < _bakeLights.Count; k++)
         {
             int l = _bakeLights[_bakeLight + k];
             Vector4 pr = _setPosR[l];
-            if (!CasterPass.VkBakeCube(k, VkCubes, size, new Vector3(pr.X, pr.Y, pr.Z), BakeNear, pr.W)) { _bakeSkips++; break; }
+            if (!CasterPass.VkBakeCube(k, cubes, size, new Vector3(pr.X, pr.Y, pr.Z), BakeNear, pr.W)) { _bakeSkips++; break; }
             q.QLight[k] = l;
             q.QN = k + 1;
         }
@@ -132,7 +139,8 @@ internal static unsafe partial class LightmapBake
         try
         {
             RunInner(frame);
-            if (_bakePage >= 0 || _vkb.ReadQueued || _vkb.Draining) _vkb.ScratchIdle = 0;
+            if (_bakePage >= 0 || _pending > 0 || _toPack.Count > 0 || _rekeyPending || _vkb.ReadQueued || _vkb.Draining)
+                _vkb.ScratchIdle = 0;
             else if (++_vkb.ScratchIdle >= ScratchIdleFrames) VkFreeScratch();
             // the pages leave this slot readable: a lit bind inside the colour pass cannot place their barrier
             BakeVkState s = _vkb;
@@ -324,7 +332,7 @@ internal static unsafe partial class LightmapBake
     private static void VkSteps()
     {
         BakeVkState q = _vkb;
-        int bands = Math.Min(Hold ? HoldLightsPerFrame : BackgroundLightsPerFrame, VkCubes);
+        int bands = Hold ? HoldEncodeBands : 1;
         if (_bakePage < 0) { if (!BeginPage()) return; }
         else if (q.QN > 0 && q.QPage == _bakePage && q.QFrom == _bakeLight && q.QSet == SetHash && !CasterPass.VkBakeCubes.IsNull)
             for (int k = 0; k < q.QN && _bakeLight < _bakeLights.Count; k++)

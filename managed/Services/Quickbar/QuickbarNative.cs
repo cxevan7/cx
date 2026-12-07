@@ -181,13 +181,51 @@ internal static unsafe partial class QuickbarNative
     public static IntPtr Button(IntPtr panel, int b)
         => panel == IntPtr.Zero || (uint)b >= Buttons ? IntPtr.Zero : new CPanelQuickBar(panel).Button(b);
 
-    private static int Index(IntPtr button)
+    /// <summary>Slot index (0..35) of <paramref name="button"/> within <paramref name="panel"/>, or -1 when outside it.</summary>
+    internal static int Index(IntPtr panel, IntPtr button)
     {
-        IntPtr panel = Panel();
-        if (panel == IntPtr.Zero) return -1;
+        if (panel == IntPtr.Zero || button == IntPtr.Zero) return -1;
         long off = (long)button - (long)panel - EngineLayout.QuickbarButtons;
         int stride = EngineLayout.QuickbarButtonStride;
         return off < 0 || off % stride != 0 || off / stride >= Buttons ? -1 : (int)(off / stride);
+    }
+
+    private static int Index(IntPtr button) => Index(Panel(), button);
+
+    /// <summary>Pure occlusion and routing decision for dropping onto either the CX quickbar or the native quickbar:
+    /// an engine modal, another CX window covering the point, or (for the native bar) a covering NUI window declines.</summary>
+    internal static int ResolveDropSlot(
+        bool modalUp, Window? over, bool cxShowing, int cxSlot, bool nuiCovers, int nativeSlot)
+    {
+        if (modalUp || (over != null && !QuickbarService.IsBar(over))) return -1;
+        if (cxShowing) return cxSlot;
+        return nuiCovers ? -1 : nativeSlot;
+    }
+
+    /// <summary>Quickbar slot (0..35) under screen point (<paramref name="sx"/>, <paramref name="sy"/>) on either
+    /// the CX quickbar (when shown) or the native quickbar, or -1 when none or occluded by another window/modal.</summary>
+    internal static int SlotAtScreen(int sx, int sy)
+    {
+        bool modalUp = Native.ModalPanelUp();
+        Window? over = UiHost.HitTest(sx, sy);
+        bool cxShowing = QuickbarService.CxShowing;
+        if (modalUp || (over != null && !QuickbarService.IsBar(over))) return -1;
+        int cxSlot = cxShowing ? QuickbarService.SlotAt(sx, sy) : -1;
+        bool nuiCovers = !cxShowing && UiInputService.NuiCovers(sx, sy);
+        int nativeSlot = !cxShowing && !nuiCovers ? NativeSlotAt(sx, sy) : -1;
+        return ResolveDropSlot(modalUp, over, cxShowing, cxSlot, nuiCovers, nativeSlot);
+    }
+
+    private static int NativeSlotAt(int sx, int sy)
+    {
+        if (!EngineLayout.KeyOk || EngineFn.GuiObjectHitCheck == null) return -1;
+        IntPtr gmp = Native.Sym(SymbolMap.GuiMan);
+        IntPtr gm = gmp == IntPtr.Zero ? IntPtr.Zero : *(IntPtr*)gmp;
+        IntPtr panel = Panel();
+        if (gm == IntPtr.Zero || panel == IntPtr.Zero) return -1;
+        var man = new CGuiMan(gm);
+        IntPtr obj = man.GuiObjectHitCheck(sx, man.VpHeight - sy, 1, 1);
+        return Index(panel, obj);
     }
 
     internal static bool HasItem(uint oid) => oid != 0 && oid != Inventory.InventoryModel.Invalid;
@@ -339,16 +377,29 @@ internal static unsafe partial class QuickbarNative
         return true;
     }
 
+    /// <summary>Pure gate for <see cref="Press"/> matching <c>CClientExoAppInternal::HandleInputEvent</c>:
+    /// requires a live button, the Options panel shut, and either no player creature or a commandable one
+    /// (<c>AiFlags != 0</c>). <see cref="Native.ModalPanelUp"/> is intentionally omitted so hotkeys like
+    /// Examine work while <c>CGuiExaminePanel</c> is open; typing modals are already filtered by
+    /// <c>keyboard_mode_active</c> before <c>FireChords</c>.</summary>
+    internal static bool CanPress(IntPtr button, bool optionsOpen, bool hasCreature, bool aiActive)
+        => button != IntPtr.Zero && !optionsOpen && (!hasCreature || aiActive);
+
     /// <summary>Press button <paramref name="b"/> as its key would: the stock key's own gates first -- no player creature,
-    /// or one the player commands (<c>HandleInputEvent</c>'s test), and the Options panel shut.</summary>
+    /// or one the player commands (<c>HandleInputEvent</c>'s test), and the Options panel shut.
+    /// <see cref="Native.ModalPanelUp"/> is intentionally omitted here to match <c>CClientExoAppInternal::HandleInputEvent</c>
+    /// (so hotkeys like Examine work while <c>CGuiExaminePanel</c> is open, while typing modals are already filtered by
+    /// <c>keyboard_mode_active</c> before <c>FireChords</c>).</summary>
     public static void Press(int b)
     {
         IntPtr button = Button(b);
-        if (button == IntPtr.Zero || GameGate.OptionsOpen || Native.ModalPanelUp()) return;
+        bool optionsOpen = GameGate.OptionsOpen;
+        if (button == IntPtr.Zero || optionsOpen) return;
         IntPtr app = PlayerIdentity.App();
         uint me = app == IntPtr.Zero ? Inventory.InventoryModel.Invalid : new CClientExoApp(app).Internal.PlayerCreatureId;
         IntPtr cre = me == Inventory.InventoryModel.Invalid ? IntPtr.Zero : EngineFn.GetGameObject(app, me);
-        if (cre != IntPtr.Zero && new CNWCCreature(cre).AiFlags == 0) return;
+        bool aiActive = cre == IntPtr.Zero || new CNWCCreature(cre).AiFlags != 0;
+        if (!CanPress(button, optionsOpen, cre != IntPtr.Zero, aiActive)) return;
         EngineFn.QuickButtonHandleLeftButton(button);
     }
 
@@ -417,6 +468,102 @@ internal static unsafe partial class QuickbarNative
             case 0x2b: EngineFn.QuickbarSetCancelPoly(panel, s, c.Param); break;
             case 0x2c: EngineFn.QuickButtonSetSla(p, c.Spell); break;
         }
+    }
+
+    /// <summary>Snapshot all 36 quickbar slots that <see cref="Movable"/> supports into <paramref name="dst"/>.
+    /// Returns the number of entries written.</summary>
+    internal static int ReadSnapshot(Span<CxQbSlotEntry> dst)
+    {
+        IntPtr panel = Panel();
+        if (panel == IntPtr.Zero) return 0;
+        int n = 0;
+        for (int i = 0; i < Buttons && n < dst.Length; i++)
+        {
+            IntPtr p = Button(panel, i);
+            if (p == IntPtr.Zero) continue;
+            Content c = Take(p);
+            if (c.Type == 0 || !Movable(c.Type)) continue;
+            dst[n++] = new CxQbSlotEntry
+            {
+                Slot = (byte)i,
+                Type = c.Type,
+                Item = c.Item,
+                Item2 = c.Item2,
+                Param = c.Param,
+                Target = c.Target,
+                Spell = c.Spell,
+            };
+        }
+        return n;
+    }
+
+    /// <summary>Apply a saved quickbar snapshot atomically using <c>SendGate</c>, clearing slots omitted from the
+    /// snapshot (except non-movable macro/DM slots) and syncing only changed buttons to the server.</summary>
+    internal static int ApplySnapshot(ReadOnlySpan<CxQbSlotEntry> entries)
+    {
+        if (!_s.SwapReady) return 0;
+        IntPtr panel = Panel();
+        if (panel == IntPtr.Zero) return 0;
+
+        Span<Content> target = stackalloc Content[Buttons];
+        for (int i = 0; i < entries.Length; i++)
+        {
+            ref readonly CxQbSlotEntry e = ref entries[i];
+            if (e.Slot < Buttons && Movable(e.Type))
+                target[e.Slot] = new Content(e.Type, e.Item, e.Item2, e.Param, e.Spell, e.Target);
+        }
+
+        Span<bool> changed = stackalloc bool[Buttons];
+        int count = 0;
+        var qp = new CPanelQuickBar(panel);
+        int gate = qp.SendGate;
+        qp.SendGate = 0;
+        try
+        {
+            for (int i = 0; i < Buttons; i++)
+            {
+                IntPtr p = Button(panel, i);
+                if (p == IntPtr.Zero) continue;
+                Content cur = Take(p);
+                if (!Movable(cur.Type)) continue;
+                if (cur == target[i]) continue;
+                Put(panel, i, p, target[i]);
+                changed[i] = true;
+                count++;
+            }
+        }
+        finally { qp.SendGate = gate; }
+
+        for (int i = 0; i < Buttons; i++)
+        {
+            if (!changed[i]) continue;
+            IntPtr p = Button(panel, i);
+            if (p != IntPtr.Zero) EngineFn.QuickbarSendButton(panel, p);
+        }
+        return count;
+    }
+
+    /// <summary>Assign a packed spell (or SLA) directly to quickbar <paramref name="slot"/> and sync to the server.
+    /// Suppresses <c>SendGate</c> around the setter so its internal <c>ClearSlot</c> does not send a separate empty update.</summary>
+    internal static bool AssignSpell(int slot, long packedSpellId, bool isSla = false)
+    {
+        if (!EngineLayout.KeyOk || (uint)slot >= Buttons) return false;
+        if (EngineFn.QuickbarSendButton == null) return false;
+        if (isSla ? EngineFn.QuickButtonSetSla == null : EngineFn.QuickButtonSetSpell == null) return false;
+        IntPtr panel = Panel();
+        IntPtr p = Button(panel, slot);
+        if (panel == IntPtr.Zero || p == IntPtr.Zero) return false;
+        var qp = new CPanelQuickBar(panel);
+        int gate = qp.SendGate;
+        qp.SendGate = 0;
+        try
+        {
+            if (isSla) EngineFn.QuickButtonSetSla(p, packedSpellId);
+            else EngineFn.QuickButtonSetSpell(p, packedSpellId);
+        }
+        finally { qp.SendGate = gate; }
+        EngineFn.QuickbarSendButton(panel, p);
+        return true;
     }
 
     /// <summary>The item's inventory size in cells (1x1 when it or its base item is gone).</summary>

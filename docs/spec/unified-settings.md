@@ -423,6 +423,10 @@ scrollbar, which the text width reserves and the thumb hit-test shares.
 | chat.markup | Colour emotes, speech and OOC | T | **off** | U | L | Typing | While you type, `*emotes*`, "speech" and ((out of character)) text take their own colours, so a missing closing `*` shows before you send. |
 | chat.mouse | Place the cursor with the mouse | T | on | U | L | Editing | Click in the typing bar to move the cursor, drag to select, double-click to select a word, triple-click for the whole line. Shift+click extends the selection. |
 | chat.drafts | Keep unsent lines | T | on | U | L | Editing | Escape closes the input without losing what you typed; it is back the next time you open chat. Each tab keeps its own unsent line. |
+| chat.stickyshout | Shout | T | off | U | L | Sticky channels | Stay on Shout after sending a message instead of returning to Talk (or the last sticky channel). |
+| chat.stickywhisper | Whisper | T | off | U | L | Sticky channels | Stay on Whisper after sending a message instead of returning to Talk (or the last sticky channel). |
+| chat.stickyparty | Party | T | off | U | L | Sticky channels | Stay on Party after sending a message instead of returning to Talk (or the last sticky channel). |
+| chat.stickydm | DM | T | off | U | L | Sticky channels | Stay on DM after sending a message instead of returning to Talk (or the last sticky channel). |
 | chat.histsave | Remember sent lines between sessions | T | on | U | L | History | Lines you sent stay in the Up-arrow history after a restart, in `cx-chat-history.txt` beside `cx.cfg`; turning this off deletes the file. |
 | chat.pairs | Close brackets and quotes | T | on | A | L | Typing | `(` `[` `"` or `*` adds the closing mark; typing it again steps over it; with text selected the mark wraps it. |
 | chat.counter | Show a character count | T | off | A | L | Typing | A running count of the characters in the line, at the right end of the typing bar. A line holds up to 4000. |
@@ -654,6 +658,33 @@ flow in slot order; no rows is vanilla order, *Reset layout* drops the root kind
 | inventory.typeface / outline | — | D | default · off | C | L | Text | the inventory's element text rows; its text size follows its own *Size* row |
 | inventory.x / y / placed | — | S, T | window state | H | | — | |
 
+#### Spellbook (`spellbook`)
+
+| Key | Label | Kind | Values / default | Tier | Live | Section | Help |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| spellbook.enabled | Enable the Spellbook & casting tools | T | **off** | U | L | — | Replaces the stock spellbook with a sharp, globally searchable spellbook with memorization loadouts, plus optional NWN2-style Quickcast widget and configurable multi-page Spell Radial. |
+| spellbook.size | Size | S | 0.75–3 × step 0.05 · 1 | U | L | — | Scale over the UI font scale for the spellbook, quickcast, and spell radial. |
+| spellbook.abovenui | Draw above NUI | T | off | U | L | — | Draws over the server's NUI windows and takes the clicks where they overlap. Off, a NUI window covers it. |
+| spellbook.sounds | UI sound effects | T | on | U | L | — | Play crisp GUI audio cues on hover sweep, page switch, assignment, and cast. |
+| spellbook.anim | Smooth animations | T | on | U | L | — | Fast tactile command-center animations for radial bloom, hover spring, and cast pulse. |
+| spellbook.quickcast | Enable Quickcast widget | T | on | U | L | Quickcast widget | Floating NWN2-style quickcast widget showing currently castable spells grouped by level with remaining uses, search, exclusions, and contextual target filtering. |
+| spellbook.qckey | Toggle Quickcast | K | unbound | U | L | Quickcast widget | Hotkey to show or hide the Quickcast widget. |
+| spellbook.qccontext | Contextual target filter | D | Off / Dim incompatible / Hide incompatible · Dim incompatible | U | L | Quickcast widget | Highlight spells suited to your current hovered or locked target and dim or hide incompatible ones. |
+| spellbook.qcreadyonly | Ready spells only | T | on | U | L | Quickcast widget | Hide spells with 0 casts remaining in the Quickcast widget. |
+| spellbook.qccompact | Compact icon grid | T | on | U | L | Quickcast widget | Show spells as a dense icon grid instead of labelled rows. |
+| spellbook.qclock | Lock Quickcast window | T | off | U | L | Quickcast widget | Prevents accidentally dragging or closing the Quickcast widget. |
+| spellbook.qcopacity | Background opacity | S | 0–1 step 0.05 · 0.9 | U | L | Quickcast widget | Background opacity of the Quickcast widget (0 = transparent background, 1 = opaque). |
+| spellbook.radial | Enable Spell Radial | T | on | U | L | Spell radial | Dedicated pie-ring spellcasting radial with custom pages, infinite-sector mouse flick casting, and 1-8 keybind casting. |
+| spellbook.radkey | Open Spell Radial | K | unbound | U | L | Spell radial | Key or modifier+mouse chord to open the Spell Radial at the cursor (e.g. Shift+Mouse3, Mouse4, R). |
+| spellbook.radcontext | Radial target awareness | D | Off / Dim incompatible / Highlight recommended · Dim incompatible | U | L | Spell radial | Dim incompatible wedges or highlight recommended ones based on your hovered/locked target. |
+| spellbook.radradius | Radial radius | S | 90–220 px step 5 · 135 | U | L | Spell radial | Outer radius of the Spell Radial ring in design pixels. |
+| spellbook.typeface / outline | — | D | default · off | C | L | Text | the spellbook's element text rows; its text size follows its own *Size* row |
+| spellbook.x / y / placed / qcx / qcy / qcw / qch / qcplaced / qcopen | — | S, T | window state | H | | — | |
+| `spellbook.ml<key>.*` | — | memorization loadouts (`KnobBag "ml"`) | | H | | — | per-(server, character) saved spellbook spreads |
+| `spellbook.rp<key>.*` | — | radial profiles (`KnobBag "rp"`) | | H | | — | per-(server, character) configured multi-page spell radial wedges |
+| `spellbook.rn<key>.*` | — | radial page names (`KnobBag "rn"`) | | H | | — | per-(server, character) custom page names for each radial profile |
+| `spellbook.ex<key>.*` | — | quickcast exclusions (`KnobBag "ex"`) | | H | | — | per-(server, character) excluded spell IDs for Quickcast |
+
 **Units:** "pt" = 1 design px before GUI scale, no DPI maths; the ladder is 6–32 pt everywhere
 (`TextRig.MinFontPx` 6 … `MaxFontPx` 32; the atlas ceiling is 96 px effective). Box sizes and
 distances stay design px.
@@ -778,6 +809,7 @@ so it adds no submenu content.
 | ao.direct / cutout / maxpx / blur / on / map | — | T, S | as declared | C | L | — | the direct term, cutout coverage, the screen-radius cap (ladders on `quality.ao`), the blur, the bypass and the material AO map switch |
 | lightmap.enabled | Baked static lighting | T | on | **C** | L | — | cfg-only: static geometry gets its lights baked into a lightmap as the area loads, and the frame stops re-shading it. Off is the live light loop. |
 | lightmap.density | Lightmap density | S | 2–32 px/m · 8 | A | L | — | Lightmap texels per metre of world. Each instance's rectangle is capped at a quarter page; a change re-bakes the area. |
+| lightmap.gi | Baked indirect bounce | S | 0–1 step 0.05 · 0.35 | A | L | — | Strength of baked 1-bounce indirect fill and static crevice occlusion in shadowed areas. 0 is direct static lighting only; a change re-bakes the area. |
 | lightmap.bounce | Bounce light | S | 0–0.5 step 0.05 · 0.15 | U | L | — | Light from placed lamps and torches bounces once off nearby surfaces, softly filling the shadows and corners inside each light's reach. Never reaches past it, so dark areas stay dark. 0 is off; a change re-bakes the area. |
 | lightmap.movers | Creature shadows from baked lights | T | on | A | L | — | A creature standing under a baked light casts its shadow on the baked surface. Off is cheaper. |
 | lightmap.vram / window / near / tiers / hold / movertaps / disk | — | T, S | as declared | C | L | — | the page pool's memory budget, the baked radius round the player, the density tiers, the loading hold, the creature-shadow diagnostic, the chart cache size |

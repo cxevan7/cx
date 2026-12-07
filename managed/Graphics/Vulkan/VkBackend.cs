@@ -50,6 +50,8 @@ internal sealed unsafe partial class VkBackend : IDevice
         /// <summary>The alias allocation it is bound into: its group's own, or one the group moved off while this
         /// frame was using it.</summary>
         public VmaAllocation Home;
+        /// <summary>The transfer-queue timeline value of the last async copy into this image; 0 when none.</summary>
+        public long TransferAt;
     }
 
     private sealed class VkBuf(VkBuffer buffer, VmaAllocation alloc, BufferDesc desc)
@@ -97,6 +99,8 @@ internal sealed unsafe partial class VkBackend : IDevice
         public string Device = "";
         /// <summary>The last <see cref="Open"/> enabled VK_EXT_debug_utils on its instance.</summary>
         public bool DebugUtils;
+        public VkPhysicalDevice ExtPhys;
+        public HashSet<string>? ExtSet;
     }
 
     /// <summary>The chosen device's vendor, as GL names it -- what an engine with no GL context is told it runs on.</summary>
@@ -168,6 +172,8 @@ internal sealed unsafe partial class VkBackend : IDevice
     private readonly HandleTable<VertexLayoutDesc> _layouts = new();
     /// <summary>Deaths waiting out the timeline value of the last submit that could reach them.</summary>
     private readonly List<(long At, Action Free)> _dead = new();
+    /// <summary>Deaths waiting out an in-flight async transfer timeline value before entering graphics retirement.</summary>
+    private readonly List<(long TransferAt, Action Free)> _deadTransfer = new();
     private int _faults;
     /// <summary>The reason the last refusal gave, whether or not it still reached the log.</summary>
     private string _lastFault = "";
@@ -363,14 +369,27 @@ internal sealed unsafe partial class VkBackend : IDevice
 
     private static bool HasExt(VkInstanceApi vki, VkPhysicalDevice d, ReadOnlySpan<byte> name)
     {
-        uint n = 0;
-        vki.vkEnumerateDeviceExtensionProperties(d, null, &n, null);
-        var props = new VkExtensionProperties[n];
-        fixed (VkExtensionProperties* p = props) vki.vkEnumerateDeviceExtensionProperties(d, null, &n, p);
-        for (int i = 0; i < n; i++)
-            fixed (byte* e = props[i].extensionName)
-                if (new ReadOnlySpan<byte>(e, name.Length).SequenceEqual(name)) return true;
-        return false;
+        HashSet<string>? set = _probe.ExtPhys == d ? _probe.ExtSet : null;
+        if (set == null)
+        {
+            uint n = 0;
+            vki.vkEnumerateDeviceExtensionProperties(d, null, &n, null);
+            var props = new VkExtensionProperties[n];
+            fixed (VkExtensionProperties* p = props) vki.vkEnumerateDeviceExtensionProperties(d, null, &n, p);
+            set = new HashSet<string>((int)n, StringComparer.Ordinal);
+            for (int i = 0; i < n; i++)
+                fixed (byte* e = props[i].extensionName)
+                {
+                    int len = 0;
+                    while (len < 256 && e[len] != 0) len++;
+                    set.Add(System.Text.Encoding.ASCII.GetString(e, len));
+                }
+            _probe.ExtPhys = d;
+            _probe.ExtSet = set;
+        }
+        int nlen = name.Length;
+        while (nlen > 0 && name[nlen - 1] == 0) nlen--;
+        return set.Contains(System.Text.Encoding.ASCII.GetString(name[..nlen]));
     }
 
     /// <summary><paramref name="names"/> as NUL-terminated bytes, kept only where <paramref name="has"/> offers one and none of
@@ -868,7 +887,10 @@ internal sealed unsafe partial class VkBackend : IDevice
         if (g.Group != null) Leave(g);
         _deadImages[_deadImageAt] = (i.Value, g.Desc.Label);
         _deadImageAt = (_deadImageAt + 1) % DeadKept;
-        LaterThanBindless(() => Free(g));
+        if (g.TransferAt > 0 && _transfer != null && !TransferPassed(g.TransferAt))
+            _deadTransfer.Add((g.TransferAt, () => LaterThanBindless(() => Free(g))));
+        else
+            LaterThanBindless(() => Free(g));
     }
 
     /// <summary>What a refusal calls an image id that no longer resolves: its label while it is among the last
@@ -900,7 +922,7 @@ internal sealed unsafe partial class VkBackend : IDevice
     {
         if (!OnThread("Destroy") || !_shaders.Remove(s.Value, out VkShader v)) return;
         DropLibraries(s);
-        _vkd.vkDestroyShaderModule(v.Module);
+        RetireShaderModule(s, v.Module);
     }
 
     public void Destroy(PipelineId p)
@@ -932,6 +954,17 @@ internal sealed unsafe partial class VkBackend : IDevice
         int n = 0;
         while (n < _dead.Count && Passed(_dead[n].At)) _dead[n++].Free();
         if (n > 0) _dead.RemoveRange(0, n);
+        if (_deadTransfer.Count > 0 && _transfer is QueueLane tr)
+        {
+            long done = RefreshLane(TimelineLane.Transfer, tr.Timeline);
+            int keep = 0;
+            for (int i = 0; i < _deadTransfer.Count; i++)
+            {
+                if (_deadTransfer[i].TransferAt <= done) _deadTransfer[i].Free();
+                else _deadTransfer[keep++] = _deadTransfer[i];
+            }
+            if (keep < _deadTransfer.Count) _deadTransfer.RemoveRange(keep, _deadTransfer.Count - keep);
+        }
     }
 
     /// <summary>Context loss or shutdown: wait the queue out and free every Vulkan object, the swapchain and the
@@ -947,6 +980,8 @@ internal sealed unsafe partial class VkBackend : IDevice
         DisposeDlss();
         DisposeDof();
         SavePipelineCache(wait: true);
+        foreach (var d in _deadTransfer) d.Free();
+        _deadTransfer.Clear();
         foreach (var d in _dead) d.Free();
         _dead.Clear();
         foreach (var d in _bindless.Behind) d.Free();
@@ -965,6 +1000,9 @@ internal sealed unsafe partial class VkBackend : IDevice
         var compiled = new HashSet<PipeObj>();
         foreach (VkPipe v in _pipelines.Live())
             if (compiled.Add(v.Obj)) _vkd.vkDestroyPipeline(v.Obj.Handle);
+        foreach (VkPipeline p in _warmCompute.Values) _vkd.vkDestroyPipeline(p);
+        _warmCompute.Clear();
+        MergeWarmComputeCaches();
         foreach (Slot s in _slots)
             if (s.Stage.IsNotNull) Vma.vmaDestroyBuffer(_vma, s.Stage, s.StageAlloc);
         _vkd.vkDestroySemaphore(_timeline);
@@ -976,6 +1014,7 @@ internal sealed unsafe partial class VkBackend : IDevice
         _vkd.vkDestroySampler(_nearest);
         foreach (UploadBlock b in _upload.Blocks) Vma.vmaDestroyBuffer(_vma, b.Buffer, b.Alloc);
         foreach (UploadBlock b in _upload.Spare) Vma.vmaDestroyBuffer(_vma, b.Buffer, b.Alloc);
+        DisposeAsyncUploads();
         Vma.vmaDestroyPool(_vma, _stagePool);
         _vkd.vkDestroyPipelineLayout(_pipeLayout);
         if (_pipeCache.IsNotNull) _vkd.vkDestroyPipelineCache(_pipeCache);

@@ -36,9 +36,11 @@ internal static partial class MeshChart
             var fresh = Cube(4);
             fresh.Content = ContentKey(fresh);
             check.Expect(Deserialize(Serialize(cube), fresh) == null, "the ledger round trip refused its own bytes");
-            check.Expect(fresh.OutVerts == cube.OutVerts && fresh.Out0N == cube.Out0N && fresh.W == cube.W
-              && fresh.ChartUv.AsSpan(0, fresh.OutVerts * 2).SequenceEqual(cube.ChartUv.AsSpan(0, cube.OutVerts * 2)),
-              "the ledger round trip changed the chart");
+            check.Expect(fresh.OutVerts == cube.OutVerts && fresh.Out0N == cube.Out0N && fresh.Out1N == cube.Out1N && fresh.Out2N == cube.Out2N && fresh.W == cube.W
+              && fresh.ChartUv.AsSpan(0, fresh.OutVerts * 2).SequenceEqual(cube.ChartUv.AsSpan(0, cube.OutVerts * 2))
+              && fresh.Out1.AsSpan(0, fresh.Out1N).SequenceEqual(cube.Out1.AsSpan(0, cube.Out1N))
+              && fresh.Out2.AsSpan(0, fresh.Out2N).SequenceEqual(cube.Out2.AsSpan(0, cube.Out2N)),
+              "the ledger round trip changed the chart or LODs");
             byte[] blob = Serialize(cube);
             byte[] old = (byte[])blob.Clone(); BitConverter.GetBytes(LedgerVersion + 1).CopyTo(old, 4);
             check.Expect(Deserialize(old, fresh) == "version", "an older file is not refused as 'version'");
@@ -82,6 +84,38 @@ internal static partial class MeshChart
             long left = Prune(dir, 250);
             check.Expect(left == 200 && !File.Exists(Path.Combine(dir, "0.bin")) && File.Exists(Path.Combine(dir, "2.bin")),
               "the prune did not keep the budget oldest-first");
+
+            // Single-pass bake prune (.lmp + .lma) leaves .bin charts untouched
+            string keepBin = Path.Combine(dir, "keep.bin");
+            string oldLmp = Path.Combine(dir, "a.lmp");
+            string midLma = Path.Combine(dir, "b.lma");
+            string newLmp = Path.Combine(dir, "c.lmp");
+            File.WriteAllBytes(keepBin, new byte[150]);
+            File.WriteAllBytes(oldLmp, new byte[100]);
+            File.WriteAllBytes(midLma, new byte[100]);
+            File.WriteAllBytes(newLmp, new byte[100]);
+            File.SetLastWriteTimeUtc(keepBin, t0.AddMinutes(-10));
+            File.SetLastWriteTimeUtc(oldLmp, t0.AddMinutes(-5));
+            File.SetLastWriteTimeUtc(midLma, t0.AddMinutes(-4));
+            File.SetLastWriteTimeUtc(newLmp, t0.AddMinutes(-3));
+            long bakeLeft = PruneBakeBudget(dir, 250);
+            check.Expect(bakeLeft == 200 && !File.Exists(oldLmp) && File.Exists(midLma) && File.Exists(newLmp) && File.Exists(keepBin),
+              "PruneBakeBudget did not prune .lmp/.lma oldest-first while preserving .bin charts");
+
+            // Async chart prune waits out LightmapBake.Hold without blocking caller, then prunes .bin once Hold drops
+            bool prevHold = LightmapBake.Hold;
+            try
+            {
+                LightmapBake.Hold = true;
+                QueueLedgerPrune(dir, 100, budgetOverride: 250);
+                check.Expect(File.Exists(keepBin), "background chart prune ran synchronously during Hold");
+                LightmapBake.Hold = false;
+                check.Expect(WaitPruneIdleForCheck(3000), "background chart prune did not complete after Hold cleared");
+                check.Expect(!File.Exists(keepBin) && File.Exists(Path.Combine(dir, "2.bin")) && File.Exists(newLmp),
+                  "background chart prune did not trim oldest .bin charts while leaving .lmp files intact");
+            }
+            finally { LightmapBake.Hold = prevHold; }
+
             Directory.Delete(dir, recursive: true);
         }
         catch (Exception e) { check.Expect(false, $"the prune check could not run ({e.Message})"); }

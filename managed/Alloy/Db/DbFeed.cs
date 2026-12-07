@@ -22,7 +22,7 @@ public static partial class DbFeed
     /// <summary>Chart offers one frame's fold may make: each takes the arena lock and allocates a job's
     /// arrays, and an area's whole tile set would otherwise go in one fold. Under the loading screen nothing
     /// is drawn for the copies to hitch, and at 8 a frame the drip WAS the warm load (2.2 s for 2,143 cache hits).</summary>
-    private static int DbChartOffersPerFrame => LightmapBake.Hold ? 128 : 8;
+    private static int DbChartOffersPerFrame => LightmapBake.Hold ? 512 : 8;
     private static ExtenderLog? _log;
     private static bool _saidNoDraw;
     /// <summary>Inside the off-device self-check: its refusals are being PROVED, not reported.</summary>
@@ -152,7 +152,16 @@ public static partial class DbFeed
         FrameZones.Add(FrameZones.Zone.ChartDrip, t);
         t = FrameZones.Now;
         DrawRecipe.Pump();
-        if (DrawRecipe.Reclassify() > 0 | PltClassMoved() | ContentSettledMoved()) AlloyRenderer.DbReclassified();
+        int recMoved = DrawRecipe.Reclassify();
+        bool contentMoved = ContentSettledMoved();
+        bool pltMoved = PltClassMoved();
+        if (contentMoved || (recMoved > 0 && DrawRecipe.LastMovedFull))
+            AlloyRenderer.DbReclassified();
+        else
+        {
+            if (recMoved > 0) AlloyRenderer.DbReclassified(DrawRecipe.LastMovedRecipes);
+            if (pltMoved) AlloyRenderer.DbReclassifiedPlt();
+        }
         FrameZones.Add(FrameZones.Zone.RecipePump, t);
     }
 
@@ -228,6 +237,7 @@ public static partial class DbFeed
         var (tRetired, tHeld) = TexRegistry.ModuleEdge();
         MtrDef.Forget();
         MtrFeed.ModuleEdge();
+        WaveAsync.ModuleEdge();
         CX.Alloy.Seam.TexSeam.ModuleEdge();
         ResLocate.ClearPaths();
         log?.Info($"dbfeed: module edge -- models {mEvicted} evicted, {mHeld} still held (dropped from lookup); "

@@ -57,7 +57,7 @@ public sealed unsafe partial class ChatService
 
 
     // SDL keycodes. Printable ones are their codepoint; nav keys carry SDLK_SCANCODE_MASK (0x40000000).
-    private const uint KeyReturn = 0x0D, KeyEsc = 0x1B, KeyBackspace = 0x08, KeyDelete = 0x7F;  // not-an-offset: SDL key/event code
+    private const uint KeyReturn = 0x0D, KeyKpEnter = 0x40000058, KeyEsc = 0x1B, KeyBackspace = 0x08, KeyDelete = 0x7F;  // not-an-offset: SDL key/event code
     private const uint KeyA = 0x61, KeyC = 0x63, KeyV = 0x76, KeyX = 0x78, KeyY = 0x79, KeyZ = 0x7A, KeyTab = 0x09;  // not-an-offset: SDL key/event code
     private const uint KeyRight = 0x4000004F, KeyLeft = 0x40000050, KeyDown = 0x40000051, KeyUp = 0x40000052;  // not-an-offset: SDL key/event code
     private const uint KeyHome = 0x4000004A, KeyEnd = 0x4000004D;  // not-an-offset: SDL key/event code
@@ -216,23 +216,20 @@ public sealed unsafe partial class ChatService
             else if (_layout?.Focused is ChatWindow win && !string.IsNullOrEmpty(text))
             {
                 var (switchTo, tellTarget, rest) = ChatCommands.Parse(text);
-                Channel prev = win.SendChannel;
-                if (switchTo is Channel nc) win.SendChannel = nc;
-                if (!string.IsNullOrEmpty(rest))
+                Channel sendCh = switchTo ?? win.SendChannel;
+                bool sent = !string.IsNullOrEmpty(rest);
+                if (sent)
                 {
                     string? tellName = null;
-                    if (win.SendChannel == Channel.Tell)
+                    if (sendCh == Channel.Tell)
                     {
                         tellName = TellTarget.ResolveName(win.Active, tellTarget, _playerResolver);
                         _log?.Info($"[chat] tell resolve: target=\"{tellTarget}\" pin=\"{win.Active.PinnedName}\" name={tellName ?? "(null)"}");
                     }
-                    _log?.Info($"[chat] submit: ch={win.SendChannel} fi={_layout!.FocusedIndex} tab={win.ActiveTab} pin=\"{win.Active.PinnedName}\" tell={tellName ?? "-"}");
-                    Send(win.SendChannel, tellName, rest);
+                    _log?.Info($"[chat] submit: ch={sendCh} fi={_layout!.FocusedIndex} tab={win.ActiveTab} pin=\"{win.Active.PinnedName}\" tell={tellName ?? "-"}");
+                    Send(sendCh, tellName, rest);
                 }
-                // Tell is ephemeral on unpinned tabs (each send names its target), so a /t switch never
-                // sticks there; pinned Tell tabs are dedicated to one target and keep it.
-                if (win.SendChannel == Channel.Tell && win.Active.PinnedName.Length == 0)
-                    win.SendChannel = prev == Channel.Tell ? Channel.Talk : prev;
+                win.AfterSubmit(sendCh, sent, ChatKnobs.IsSticky);
             }
         }
         else { ParkDraft(); Edit.Clear(); }
@@ -316,10 +313,9 @@ public sealed unsafe partial class ChatService
         {
             switch (key)
             {
-                case KeyReturn:    _settings.CommitEdit(_focused); break;
+                case KeyReturn: case KeyKpEnter: _settings.CommitEdit(_focused); break;
                 case KeyEsc:       _settings.CancelEdit(); break;
-                case KeyBackspace: _settings.EditBackspace(); break;
-                // other keys (nav/ctrl) are ignored while typing a number
+                default:           _settings.Panel.Key(key, mods); break;
             }
             if (_settings.FontChanged && _focused != null) { _settings.FontChanged = false; EnsureFace(_focused); }   // Enter on the size / typeface list
             DirtyAll();

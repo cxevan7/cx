@@ -74,7 +74,7 @@ public sealed unsafe class KnobPanelService : IExtenderService
             OnMouseButton = (down, button, x, y) => OnMouseButton(panel, w, down, button, x, y),
             OnMouseMotion = (x, y) => OnMouseMotion(panel, w, x, y),
             OnMouseWheel = dy => panel.Open && Visible && panel.MouseWheel(dy),
-            OnKey = (sdlKey, _) => OnKey(panel, w, sdlKey),
+            OnKey = (sdlKey, mods) => OnKey(panel, w, sdlKey, mods),
             OnText = payload => OnText(panel, payload),
             HitTestOverride = (px, py) => panel.Open && Visible && panel.Contains(px, py),
             PopupOpen = () => panel.Drop.Open || panel.Tip.Alpha > 0f,
@@ -173,7 +173,11 @@ public sealed unsafe class KnobPanelService : IExtenderService
     private static bool OnMouseButton(KnobPanel panel, Window window, bool down, int button, int x, int y)
     {
         if (!panel.Open || !Visible) return false;
-        if (button != 1) return (down && panel.KeyButton(-button)) || panel.Contains(x, y);
+        int mods = EngineFn.SdlGetModState != null ? EngineFn.SdlGetModState() : 0;
+        if (down && panel.WaitingAny && panel.KeyButton(-button, mods))
+            return true;
+        if (button != 1)
+            return panel.Contains(x, y);
         if (!down) return panel.MouseUp();
         Refit();
         bool wasEditing = panel.Editing;
@@ -192,12 +196,12 @@ public sealed unsafe class KnobPanelService : IExtenderService
         return r && panel.Open && Visible;
     }
 
-    /// <summary>While open the window owns the keyboard, so every key lands here. Escape closes; Enter and
-    /// Backspace drive a field edit; typed characters arrive as text.</summary>
-    private static bool OnKey(KnobPanel panel, Window window, uint sdlKey)
+    /// <summary>While open the window owns the keyboard, so every key lands here. Escape closes; Enter,
+    /// Backspace and navigation keys drive a field edit; typed characters arrive as text.</summary>
+    private static bool OnKey(KnobPanel panel, Window window, uint sdlKey, int sdlMods)
     {
         if (!panel.Open) return false;
-        if (!panel.Key(sdlKey)) Close(panel, window);
+        if (!panel.Key(sdlKey, sdlMods)) Close(panel, window);
         return true;
     }
 
@@ -221,6 +225,7 @@ public sealed unsafe class KnobPanelService : IExtenderService
         if (!_panel.Open) return;
         if (left) { Close(); return; }
         if (!Visible) return;
+        if (_panel.WaitingAny && EngineFn.SdlGetModState != null) _panel.PollHeldModifier(EngineFn.SdlGetModState());
         Refit();
         if (_epoch != TextRig.AtlasEpoch)
         {

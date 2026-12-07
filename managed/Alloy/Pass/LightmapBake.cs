@@ -28,7 +28,7 @@ internal static unsafe partial class LightmapBake
     private const int HoldLightsPerFrame = 32, BackgroundLightsPerFrame = 4;
     /// <summary>Frames the queue must stand still before a page's bake opens: rects enrol as parts do, a
     /// few a frame, and a page finished per trickle is a finish pass and a readback per frame.</summary>
-    private const int SettleFrames = 30, HoldSettleFrames = 4;
+    private const int SettleFrames = 30, HoldSettleFrames = 2;
     internal const uint BindChart = SsboSlots.Chart;
     internal const uint UnitA = 20, UnitB = 21, UnitC = 22;
     /// <summary>Bytes per page texel over the three planes: A (BC6H irradiance) and B (BC7 direction) at one
@@ -151,8 +151,10 @@ internal static unsafe partial class LightmapBake
 
     /// <summary>Enrol at a tier: the baseline from the sweep and the staging loop, a finer one from
     /// <see cref="RefineSweep"/>. The slot's record is left as it is -- a refining slot keeps reading its baseline
-    /// rect until the fine one lands, and a slot falling back to its landed baseline takes it at once.</summary>
-    private static void Enrol(int i, int vao, int item, int tier)
+    /// rect until the fine one lands, and a slot falling back to its landed baseline takes it at once. When
+    /// <paramref name="coarsenNew"/> is set (during <see cref="Rekey"/>), an unchanged key still keeps its existing
+    /// fine rect, while a changed key far behind the player re-bakes at its current distance tier.</summary>
+    private static void Enrol(int i, int vao, int item, int tier, bool coarsenNew = false)
     {
         if (!MeshChart.Atlas(vao, item, out int w, out int h, out ulong content, out Vector3 bmin, out Vector3 bmax)) return;
         if (!AlloyRenderer.SlotPlacement(i, out _, out _, out Matrix4x4 model)) return;
@@ -172,13 +174,27 @@ internal static unsafe partial class LightmapBake
         LogKeySample(content, model, c, r, key);
         if (_byKey.TryGetValue(key, out int ri))
         {
-            _slotRect[i] = ri;
-            (_owners[ri] ??= new List<int>(2)).Add(i);
-            if (_rects[ri].Slot < 0) _rects[ri].Slot = i;
-            if (_rects[ri].State == RState.Landed) WriteRecord(i, ri);
-            if (_rects[ri].Adopted && !_rects[ri].Claimed) Claimed(ri);
-            Enrolled(minted: false);   // CX-54: a standing rect is not an arrival -- see Enrolled
+            AttachSlot(i, ri);
             return;
+        }
+        if (coarsenNew && _win.On)
+        {
+            int distTier = Math.Min(Math.Max(tier, DesiredTier((c - _win.C).Length())), Baseline);
+            if (distTier != tier)
+            {
+                tier = distTier;
+                halved = tier + _areaHalve;
+                s = density / MeshChart.AtlasTexelsPerUnit * MathF.Max(sx, 1e-3f) / (1 << halved);
+                rw = (int)MathF.Ceiling(w * s); rh = (int)MathF.Ceiling(h * s);
+                if (rw > MaxRect || rh > MaxRect) { s *= (float)MaxRect / Math.Max(rw, rh); rw = (int)MathF.Ceiling(w * s); rh = (int)MathF.Ceiling(h * s); }
+                if (rw <= 0 || rh <= 0) { _slotRect[i] = -2; return; }
+                key = Halve(key0, halved);
+                if (_byKey.TryGetValue(key, out ri))
+                {
+                    AttachSlot(i, ri);
+                    return;
+                }
+            }
         }
         if (_free.Count == 0 && _rectN == MaxRects) { _slotRect[i] = -2; _refused++; return; }
         ri = NewRect();
@@ -189,6 +205,16 @@ internal static unsafe partial class LightmapBake
         _slotRect[i] = ri;
         _toPack.Add(ri); _newAt = _frame; if (_areaAdopted) _areaNew++;
         Enrolled(minted: true);
+    }
+
+    private static void AttachSlot(int i, int ri)
+    {
+        _slotRect[i] = ri;
+        (_owners[ri] ??= new List<int>(2)).Add(i);
+        if (_rects[ri].Slot < 0) _rects[ri].Slot = i;
+        if (_rects[ri].State == RState.Landed) WriteRecord(i, ri);
+        if (_rects[ri].Adopted && !_rects[ri].Claimed) Claimed(ri);
+        Enrolled(minted: false);   // CX-54: a standing rect is not an arrival -- see Enrolled
     }
 
     /// <summary>Diagnostic: does this slot have a baked lightmap record? A class-1 part with none is
@@ -248,15 +274,19 @@ internal static unsafe partial class LightmapBake
         return Mix(h, (long)ShadowLook());
     }
 
+    /// <summary>Bumped whenever the baked texel payload or bake-time shadow filtering changes.</summary>
+    private const long BakeLookVersion = 4;
+
     /// <summary>Every dial the bake stage reads: a change to any of them is a different look, so a different key.</summary>
     private static ulong ShadowLook()
     {
-        ulong h = FnvOffset;
+        ulong h = Mix(FnvOffset, BakeLookVersion);
         h = Mix(h, VramLadder.CubeNamed);
         // the floor KNOB, not AlloyLights.ShadowFloor: that is the knob scaled by the area ambient, which
         // drifts -- keyed at 1e-3 it moved every session's keys off the last one's files (0 of 7426 hit, run 7)
         h = Mix(h, Q(AlloyLights.ShadowSoft, 0.01f)); h = Mix(h, Q(Shadows.Floor.V, 1e-3f));
-        h = Mix(h, Q(AlloyLights.ShadowNearWorld, 0.01f));
+        h = Mix(h, Q(AlloyLights.ShadowNearWorld, 0.01f)); h = Mix(h, Q(AlloyLights.ShadowSource, 1e-3f));
+        h = Mix(h, Q(Lightmap.Gi.V, 1e-2f));
         Vector2 at = AlloyLights.Atten;
         h = Mix(h, Q(at.X, 1e-3f)); h = Mix(h, Q(at.Y, 1e-3f));
         h = Mix(h, Q(Lighting.Gain.V, 1e-3f)); h = Mix(h, Q(Lighting.Radius.V, 1e-3f)); h = Mix(h, Q(Lighting.Falloff.V, 1e-3f));
@@ -396,6 +426,7 @@ internal static unsafe partial class LightmapBake
     /// landing allocates its own again.</summary>
     internal static void ReleaseIdleReads()
     {
+        _cache.ReleaseIdle();
         if (_vkb.ReadQueued || _vkb.Draining) return;
         for (int i = 0; i < ReadBufs; i++) if (_cache.Busy[i] == 0) _readBufs[i] = null!;
     }
@@ -481,23 +512,30 @@ internal static unsafe partial class LightmapBake
     /// Hits uploaded per frame, in bytes: 1282 re-keyed rects answered in one frame was a 795 ms frame of
     /// TexSubImage3D (run 21). Under the hold the backdrop hides the hitch, so a page lands in four frames.</summary>
     private const long AdoptBytesPerFrame = 8L << 20, HoldAdoptBytesPerFrame = 32L << 20;
+    private const double AdoptBudgetMs = 2.0;
     private static void Adopt()
     {
         long uploaded = 0, budget = Hold ? HoldAdoptBytesPerFrame : AdoptBytesPerFrame;
         long t0 = Held ? Stopwatch.GetTimestamp() : 0;
+        long deadline = Hold ? long.MaxValue : Stopwatch.GetTimestamp() + (long)(AdoptBudgetMs * Stopwatch.Frequency / 1000.0);
         int adopted = 0;
-        while (uploaded < budget && _cache.TryTake(out int ri, out ulong key, out byte[]? data, out int x, out int y, out int uw, out int uh))
+        while (uploaded < budget && (adopted == 0 || Stopwatch.GetTimestamp() < deadline)
+               && _cache.TryTake(out int ri, out ulong key, out BakeCache.UnionBuf? union, out int x, out int y, out int uw, out int uh))
         {
-            StampProbe();
-            // the key guards a stale answer: a Revoke between the probe and the answer re-numbers the rects
-            if (ri >= _rectN || _rects[ri].State != RState.Probing || _rects[ri].Key != key) continue;
-            ref Rect r = ref _rects[ri];
-            if (data == null) { r.State = RState.Queued; _queuedAt = _frame; continue; }
-            CellOf(r, out int cx, out int cy, out int cw, out int ch);
-            int ux = x - Gutter, uy = y - Gutter;
-            uploaded += (long)cw * ch * TexelBytes;
-            VkUpload(data, r.Page, cx, cy, cw, ch, ux, uy, uw, uh);
-            Land(ri, true); _pending--; adopted++;
+            try
+            {
+                StampProbe();
+                // the key guards a stale answer: a Revoke between the probe and the answer re-numbers the rects
+                if (ri >= _rectN || _rects[ri].State != RState.Probing || _rects[ri].Key != key) continue;
+                ref Rect r = ref _rects[ri];
+                if (union == null) { r.State = RState.Queued; _queuedAt = _frame; continue; }
+                CellOf(r, out int cx, out int cy, out int cw, out int ch);
+                int ux = x - Gutter, uy = y - Gutter;
+                uploaded += (long)cw * ch * TexelBytes;
+                VkUpload(union.Data, r.Page, cx, cy, cw, ch, ux, uy, uw, uh);
+                Land(ri, true); _pending--; adopted++;
+            }
+            finally { union?.Release(); }
         }
         if (t0 != 0) StampAdopt(Stopwatch.GetTimestamp() - t0, adopted, uploaded, uploaded >= budget);
     }

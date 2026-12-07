@@ -33,7 +33,7 @@ public sealed unsafe partial class InventoryService : IExtenderService
     private static bool _layoutDirty = true, _ready, _masterOff, _facesMissing;
     private const string FaceOwner = "inventory";
 
-    private sealed class ScaleState { public float AppliedScale = float.NaN; }
+    private sealed class ScaleState { public float AppliedScale = float.NaN; public bool ModalWas; public int EquipSeq; }
     private static readonly ScaleState _scale = new();
 
     /// <summary>Design px of the window's two faces, × the window scale.</summary>
@@ -173,6 +173,7 @@ public sealed unsafe partial class InventoryService : IExtenderService
         InventoryNative.RefreshLabels(_inv.Model, force: true);
         InventoryNative.Status(true);
         _inv.Model.Restart(-1);
+        _scale.EquipSeq = InventoryNative.EquipSeq;
         AskBag(_inv.Page, System.Diagnostics.Stopwatch.GetTimestamp());
     }
 
@@ -256,6 +257,7 @@ public sealed unsafe partial class InventoryService : IExtenderService
             case InvActKind.CloseLoot: InventoryNative.UseObject(a.Other); return;
             case InvActKind.Aim:
                 InventoryNative.DoubleClick(a.Oid);
+                _inv.MarkPending(a);
                 return;
             case InvActKind.Refused:
                 if (a.Text.Length > 0) InventoryNative.Feedback(a.Text);
@@ -263,7 +265,10 @@ public sealed unsafe partial class InventoryService : IExtenderService
                 return;
             case InvActKind.Gold: OpenGold(); return;
             case InvActKind.Drop: DropInWorld(a); return;
-            case InvActKind.Target: _log?.Info($"[inv] target fire: {InventoryNative.FireTarget(a.Oid)}"); return;
+            case InvActKind.Target:
+                _log?.Info($"[inv] target fire: {InventoryNative.FireTarget(a.Oid)}");
+                _inv.MarkPending(a);
+                return;
             case InvActKind.Refresh: Refresh(); return;
         }
         string name = a.Kind.ToString().ToLowerInvariant();
@@ -412,10 +417,19 @@ public sealed unsafe partial class InventoryService : IExtenderService
         if (!Faces()) return;
 
         long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        bool modal = Native.ModalPanelUp();
+        if (_scale.ModalWas && !modal) _inv.Model.Stale();
+        _scale.ModalWas = modal;
         InventoryNative.Fill(_inv.Model);
         bool lootWas = _inv.LootShown;
         InventoryNative.FillLoot(_inv.Loot, panel, now, Ticks(QuietSec));
         if (lootWas != _inv.LootShown) Layout(vw, vh);
+        int equipSeq = InventoryNative.EquipSeq;
+        if (_inv.Model.Awaiting < 0 && equipSeq != _scale.EquipSeq)
+        {
+            _scale.EquipSeq = equipSeq;
+            _inv.RefreshBackpackForEquip();
+        }
         BagStream(now);
         LootStream(panel, now);
         _inv.ApplyPending();

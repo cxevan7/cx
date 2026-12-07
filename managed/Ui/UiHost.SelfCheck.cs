@@ -25,13 +25,18 @@ public static partial class UiHost
         var saved = new List<Window>(_windows);
         Window? focused = Focused;
         int z = _zCounter, back = _backZ;
+        Window?[] grabs = _grab.Snapshot();
+        uint nuiHeld = UiInputService.SwapNuiHeld(0);
         _windows.Clear();
+        _grab.Clear();
         try { body(); }
         finally
         {
             _windows.Clear(); _windows.AddRange(saved);
             Focused = focused;
             _zCounter = z; _backZ = back;
+            _grab.Restore(grabs);
+            UiInputService.SwapNuiHeld(nuiHeld);
         }
     }
 
@@ -326,6 +331,10 @@ public static partial class UiHost
                 check.Expect(gateCalls == 4 && gateLast && upper.WantsKeyboard, "a release while another window owns the keyboard leaves the gate up");
                 RequestKeyboard(upper, false);
                 check.Expect(gateCalls == 5 && !gateLast, "the last owner's release drops the gate");
+                RequestKeyboard(upper, false);
+                RequestKeyboard(lo, false);
+                check.Expect(gateCalls == 5 && !upper.WantsKeyboard && !lo.WantsKeyboard,
+                    "releasing a window that does not own the keyboard never fires KeyboardGate(false) over vanilla text input");
                 KeyboardGate = null;
 
                 // Chord suppression + fall-through fire.
@@ -359,6 +368,28 @@ public static partial class UiHost
                     "hover-to-focus: a CX window above NUI takes focus over the NUI window under it");
                 upper.Layer = UiLayer.BelowNui;
                 HoverToFocus = false;
+
+                // Pointer grab: DispatchGrabMotion and release deliver directly to the grabbing BelowNui window even under an AboveNui window.
+                int loGrabMotion = 0, loGrabRel = 0, upGrabMotion = 0, upGrabRel = 0;
+                upper.Layer = UiLayer.AboveNui;
+                lo.OnMouseButton = (d, b, x, y) => { if (!d) loGrabRel++; return true; };
+                lo.OnMouseMotion = (x, y) => { loGrabMotion++; return true; };
+                upper.OnMouseButton = (d, b, x, y) =>
+                {
+                    if (x < 50) return false;
+                    if (!d) upGrabRel++;
+                    return true;
+                };
+                upper.OnMouseMotion = (x, y) => { upGrabMotion++; return true; };
+                ClearPointerGrabs();
+                check.Expect(DispatchMouseButton(true, 1, 10, 10) && HasPointerGrab, "BelowNui window acquires pointer grab on press");
+                check.Expect(DispatchGrabMotion(75, 10) && loGrabMotion == 1 && upGrabMotion == 0,
+                    "DispatchGrabMotion delivers directly to the grabbing BelowNui window under an overlapping AboveNui window");
+                check.Expect(DispatchMouseButton(false, 1, 75, 10) && !HasPointerGrab && loGrabRel == 1 && upGrabRel == 0,
+                    "release delivers directly to the grabbing BelowNui window and clears the grab");
+                check.Expect(DispatchMouseMotion(75, 10) && upGrabMotion == 1 && loGrabMotion == 1,
+                    "after release, motion resumes normal topmost-first dispatch to the AboveNui window");
+                upper.Layer = UiLayer.BelowNui;
 
                 Unregister(lo); created.Remove(lo);
                 Unregister(upper); created.Remove(upper);

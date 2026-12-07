@@ -345,8 +345,23 @@ internal sealed partial class InventoryWindow
                     w.DrawTip(tip, sa);
                     check.Expect(so.VertexCount == bare && tip.VertexCount > 0,
                         $"a shown item tooltip draws in its own batch, not the window's: over {bare} -> {so.VertexCount}, tip {tip.VertexCount}");
+
+                    // While targeting (use-item / cast-spell cursor), Tick cuts an active tooltip and HoverTip suppresses new ones.
+                    w.Targeting = static () => true;
+                    w.Tick();
+                    tip.Clear();
+                    w.DrawTip(tip, sa);
+                    bool cutOnTarget = !w._tip.Hovering && tip.VertexCount == 0;
+                    w.MouseMove(Cx(2), Cy(0));
+                    t += Stopwatch.Frequency * 5;
+                    tip.Clear();
+                    w.DrawTip(tip, sa);
+                    bool suppressedWhileTargeting = !w._tip.Hovering && tip.VertexCount == 0;
+                    check.Expect(cutOnTarget && suppressedWhileTargeting,
+                        $"targeting cuts an active CX hover tooltip and suppresses new ones (cut {cutOnTarget}, suppressed {suppressedWhileTargeting})");
+                    w.Targeting = static () => false;
                 }
-                finally { Tooltip.Clock = tipClock; w.MouseMove(5000f, 5000f); }
+                finally { Tooltip.Clock = tipClock; w.Targeting = static () => false; w.MouseMove(5000f, 5000f); }
             }
 
             acts.Clear();
@@ -472,7 +487,7 @@ internal sealed partial class InventoryWindow
                          && Glyphs(blo, loose.X, loose.Y + loose.H / 2f, loose.X + loose.W, loose.Y + loose.H) == 4,
                          "in the loot too: a single item shows no count, a stack of 10 does");
             int lootVerts = blo.VertexCount;
-            l.Fresh[2] = false;
+            l.Unsee(2);
             ClearAll();
             w.Emit(bu, bo, bgu, bgo, blu, blo, null, latlas, latlas, licons);
             check.Expect(blo.VertexCount - lootVerts == LoaderDots * 6, "a loot page not sent yet draws a loader");
