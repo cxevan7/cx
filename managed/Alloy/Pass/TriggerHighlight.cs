@@ -12,7 +12,7 @@ namespace CX.Alloy;
 /// stencils the trigger's extruded outline as a shadow volume and alpha-blends a frustum hull through it,
 /// which needs a STENCIL buffer -- and a missing one paints the whole screen. This asks the same question in
 /// one fullscreen pass with no stencil: the world point under each pixel against the prism, in DISPLAY space.</summary>
-internal static unsafe class TriggerHighlight
+internal static unsafe partial class TriggerHighlight
 {
     /// <summary>Highlighted triggers per frame, and outline points across all of them. The game lights only the
     /// trigger under the cursor (every other one carries alpha 0); <see cref="Always"/> lights every transition in
@@ -87,27 +87,30 @@ internal static unsafe class TriggerHighlight
         if (always)
         {
             Vector4 idle = _idle.Colour with { W = idleW };
-            int bucket = 0;
+            int bucket = 0, lit = 0;
             for (int i = 0; i < n; i++)
             {
                 Db.DbTriggers.Entry t = Db.DbTriggers.At(i);
-                // only the engine's highlight bucket: area transitions, never generic triggers
+                // area transitions only: the engine's bucket holds generic triggers too
                 if (!InBucket(t) || !Db.SceneDb.Scenes.Valid(t.Scene) || !Db.SceneDb.SceneIsWorld[t.Scene.Index]) continue;
                 bucket++;
+                if (!IsTransition(t)) continue;
+                lit++;
                 if (Hovered(t) || _count >= MaxTriggers) continue;
                 Stage(t, idle, t.Height > 0f ? t.Height : _idle.Height);
             }
-            if (n != _said.Prisms || bucket != _said.Bucket)
+            if (n != _said.Prisms || bucket != _said.Bucket || lit != _said.Lit)
             {
-                _said.Prisms = n; _said.Bucket = bucket;
-                Db.DbTriggers.Log?.Info($"TriggerHighlight: {bucket} of {n} trigger prism(s) are in the engine's highlight bucket and show always");
+                _said.Prisms = n; _said.Bucket = bucket; _said.Lit = lit;
+                Db.DbTriggers.Log?.Info($"TriggerHighlight: {lit} area transition(s) show always, of {bucket} trigger prism(s) in the "
+                                        + $"engine's highlight bucket ({n} in all; unresolved ones stay dark until their trigger is read)");
             }
         }
         if (_count > 0) Enrolled++;
     }
 
     /// <summary>What the bucket line last said on cx.log, so it is said once per change.</summary>
-    private sealed class SaidState { public int Prisms = -1, Bucket = -1; }
+    private sealed class SaidState { public int Prisms = -1, Bucket = -1, Lit = -1; }
     private static readonly SaidState _said = new();
 
     /// <summary>The engine's highlight bucket (<c>DoHighlightTriggers</c>' own filter): the transitions it can light.</summary>

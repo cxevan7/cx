@@ -706,7 +706,10 @@ public static unsafe partial class HitTestCheck
         generic.Height = 1f;
         TriggerHighlight.Enroll(always: true);
         if (TriggerHighlight.Enrolled != enrolled + 1) ok = Fail(log, "always-on lit a trigger outside the engine's highlight bucket");
-        generic.Highlighted = true; generic.Half = true;
+        generic.Highlighted = true; generic.Half = true; generic.Transition = -1;
+        TriggerHighlight.Enroll(always: true);
+        if (TriggerHighlight.Enrolled != enrolled + 1) ok = Fail(log, "always-on lit a bucketed trigger its client object says is no transition");
+        generic.Transition = 1;
         TriggerHighlight.Enroll(always: true);
         if (TriggerHighlight.Enrolled != enrolled + 2) ok = Fail(log, "always-on did not light an unhovered transition in a world scene");
         DbTriggers.ClearForCheck();
