@@ -643,6 +643,8 @@ public static unsafe partial class EngineLayout
     public static readonly int GuiManHitObject = Field<IntPtr>("CGuiMan", "hitObject");
     /// <summary>CGuiMan's mouse captor (<c>CaptureMouse</c>/<c>ReleaseMouse</c> write +0x58 on both); a live drag's source.</summary>
     public static readonly int GuiManCapture = Field<IntPtr>("CGuiMan", "mouseCapture");
+    /// <summary>CGuiMan's currently highlighted GUI object under the pointer (null when none; +0x60 on both builds).</summary>
+    public static readonly int GuiManHiliteObject = Field<IntPtr>("CGuiMan", "hiliteObject");
     /// <summary>CGuiDragSource: the <c>HandleMouseMoveCaptured</c> slot, its drag flag past the slop, and the dragged <c>CGuiIcon*</c>.</summary>
     public static readonly int DragMoveSlot = Field("CGuiDragSource", "vtbl.HandleMouseMoveCaptured", Expect.VtblSlot);
     public static readonly int DragSourceLive = Field<int>("CGuiDragSource", "dragging");
@@ -1445,6 +1447,19 @@ public static unsafe partial class EngineLayout
     /// <c>HandleServerToPlayerUpdate_PlayerInfo</c> bodies (Linux @0x8a9f90, Windows rva 0x7b4f70) null-check
     /// <c>GetInGameGui()+0xa8</c> and hand exactly that to <c>ClearAllActions</c> / <c>AddAction</c>.</summary>
     public static readonly int GuiInGameActionQueue = Field<CX.Engine.CPanelActionQueue>("CGuiInGame", "actionQueuePanel");
+
+    /// <summary>CGuiInGame -&gt; CPanelPartyBar*, the party portrait bar panel allocated during
+    /// <c>CGuiInGame::Initialize</c> (Linux +0x58, Windows +0x58).</summary>
+    public static readonly int GuiInGamePartyBar = Field<CX.Engine.CPanelPartyBar>("CGuiInGame", "partyBarPanel");
+    /// <summary>CPanelPartyBar -&gt; <c>CPanelPartyMember**</c> array holding every party member and associate panel
+    /// (Linux +0x1320, Windows +0x1190, verified in <c>FindMemberPanel</c> and <c>AddPartyMember</c>).</summary>
+    public static readonly int PartyBarMembers = Field<IntPtr>("CPanelPartyBar", "members");
+    /// <summary>CPanelPartyBar -&gt; member panel count (int), 8 bytes after <see cref="PartyBarMembers"/>
+    /// (Linux +0x1328, Windows +0x1198).</summary>
+    public static readonly int PartyBarMemberCount = Field<int>("CPanelPartyBar", "memberCount");
+    /// <summary>CPanelPartyMember -&gt; member creature object id (uint), written in <c>AddPartyMember</c> and read in
+    /// <c>HandlePortraitClick</c> and <c>FindMemberPanel</c> (Linux +0x330, Windows +0x328).</summary>
+    public static readonly int PartyMemberObjectId = Field<uint>("CPanelPartyMember", "objectId");
 
     /// <summary>CPanelActionQueue -&gt; the "Current" button slot (<c>CPanelActionQueueButton*</c>, null = idle).
     /// <c>AddAction</c> fills it first and only overflows into the queued list, so "an action is pending" is this

@@ -33,12 +33,16 @@ public sealed unsafe partial class QuickbarService
         public int SlotFrom = -1;
         public float PressX, PressY;
         public bool SlotDrag, WasDown;
-        public (byte Type, uint First, uint Second, int Param) TipSig;
+        public (byte Type, uint First, uint Second, int Param, long Spell) TipSig;
         /// <summary>One stable key per engine button: <see cref="Tooltip"/> compares keys by reference.</summary>
         public readonly object[] TipKeys = NewKeys();
         public readonly QuickbarLayout Layout = new();
         public readonly QuickbarKeys Keys = new();
         public readonly Skin Skin = NewSkin();
+        public readonly Skin TipSkin = NativeChrome.NewSkin();
+        /// <summary>Item currently hovered on the CX quickbar (for rich cards), and its slot screen rect.</summary>
+        public uint HoveredItem = Inventory.InventoryModel.Invalid;
+        public float HoverX, HoverY, HoverW, HoverH;
     }
 
     private static QuickbarBarState _cx = new();
@@ -97,6 +101,15 @@ public sealed unsafe partial class QuickbarService
     /// <summary>Is <paramref name="w"/> the CX bar's window (a drop over it is the bar's, not "another CX window").</summary>
     internal static bool IsBar(Window w) => w == _cx.Window;
 
+    /// <summary>The item currently hovered on the CX quickbar and its slot screen rect (for rich cards). Zero-alloc.</summary>
+    internal static bool TryGetHoveredItem(out uint oid, out float x, out float y, out float w, out float h)
+    {
+        oid = Inventory.InventoryModel.Invalid; x = y = w = h = 0f;
+        if (!CxShowing || _cx.HoveredItem == Inventory.InventoryModel.Invalid) return false;
+        oid = _cx.HoveredItem; x = _cx.HoverX; y = _cx.HoverY; w = _cx.HoverW; h = _cx.HoverH;
+        return true;
+    }
+
     /// <summary>Re-parse the three key rows through SDL's key-name table; a refused chord is said once per change.</summary>
     internal static void KeysChanged()
     {
@@ -137,6 +150,7 @@ public sealed unsafe partial class QuickbarService
         _cx.Window = NewWindow();
         FrameRegistry.Global.Register(FramePhase.Start, 51, BuildModels, "Quickbar.models", log);
         _cx.Armed = true;
+        RustHost.QuickbarSetCxArmed(true);
         log.Info($"QuickbarService: CX quickbar armed ({(QuickbarKnobs.Cx ? "drawing the quickbar" : "off -- quickbar.replace")})");
     }
 
@@ -299,7 +313,7 @@ public sealed unsafe partial class QuickbarService
 
     private static void DrawBar()
     {
-        if (!CxShowing) { _cx.Moving = _cx.SlotDrag = false; _cx.SlotFrom = -1; _cx.Tip.Cut(); _cx.TipButton = -1; if (_cx.Binding) StopBinding(); return; }
+        if (!CxShowing) { _cx.Moving = _cx.SlotDrag = false; _cx.SlotFrom = -1; _cx.Tip.Cut(); _cx.TipButton = -1; _cx.HoveredItem = Inventory.InventoryModel.Invalid; if (_cx.Binding) StopBinding(); return; }
         int vw = TextRig.ViewportW, vh = TextRig.ViewportH;
         if (vw != _cx.Vw || vh != _cx.Vh || _cx.LayoutDirty || Metrics.Scale != _cx.AppliedScale) LayoutBar(vw, vh);
         if (!Faces()) return;
@@ -329,7 +343,7 @@ public sealed unsafe partial class QuickbarService
         TrackSlotDrag(mx, my, (mouse & SdlLeftMask) != 0, hover);
         uint labelCol = Tx2, countCol = Hi;
         IntPtr panel = QuickbarNative.Panel();
-        float hx0 = 0f, hy0 = 0f, hy1 = 0f;
+        float hx0 = 0f, hy0 = 0f, hx1 = 0f, hy1 = 0f;
         for (int i = 0; i < l.Count; i++)
         {
             int b = l.ButtonOf(i, _cx.Held);
@@ -337,12 +351,25 @@ public sealed unsafe partial class QuickbarService
             if (skin != null) skin.Draw(KSlot, x0, y0, x1, y1);
             else { FillRgba(under, x0, y0, x1, y1, Theme.Rgba(Role.ListBg)); OutlineRgba(under, x0, y0, x1, y1, Theme.Rgba(Role.Frame)); }
             QuickSlot q = QuickbarNative.Read(panel, b);
+            float labelClipX = x1 - 1f * s;
             if (q.Type != 0)
             {
                 if (q.Outline != QuickbarNative.OutlineNone)
                 {
                     uint c = q.Outline == QuickbarNative.OutlineEquip ? EquipLine : ModeLine;
                     Outline(over, x0, y0, x1, y1, c); Outline(over, x0 + 1f, y0 + 1f, x1 - 1f, y1 - 1f, c);
+                }
+                string metaBadge = SpellMetaBadge(q);
+                if (metaBadge.Length > 0)
+                {
+                    float mw = UiText.Measure(text, metaBadge) + 3f * s;
+                    float mh = text.LineHeight + 1f * s;
+                    float mx0 = Math.Max(x0 + 1f, x1 - 1f - mw);
+                    float my1 = Math.Min(y1 - 1f, y0 + 1f + mh);
+                    float alpha = q.Disabled ? GhostAlpha : 1f;
+                    Fill(over, mx0, y0 + 1f, x1 - 1f, my1, PanelBg, 0.82f * alpha);
+                    UiText.Draw(over, text, metaBadge, mx0 + 1.5f * s, y0 + 1f * s + text.Ascent, Accent2, x1 - 1f, alpha);
+                    labelClipX = Math.Min(labelClipX, mx0 - 1f * s);
                 }
                 if (q.Count.Length > 0)
                 {
@@ -353,13 +380,13 @@ public sealed unsafe partial class QuickbarService
             if (QuickbarKnobs.Labels.V || _cx.Binding)
             {
                 string label = _cx.Keys.Label(b);
-                if (label.Length > 0) UiText.Draw(over, text, label, x0 + 2f * s, y0 + 1f * s + text.Ascent, _cx.Binding ? Hi : labelCol, x1 - 1f * s);
+                if (label.Length > 0 && labelClipX > x0 + 2f * s) UiText.Draw(over, text, label, x0 + 2f * s, y0 + 1f * s + text.Ascent, _cx.Binding ? Hi : labelCol, labelClipX);
             }
-            if (b == hover) { FillRgba(over, x0, y0, x1, y1, Theme.Rgba(Role.Hi, HoverAlpha)); hx0 = x0; hy0 = y0; hy1 = y1; }
+            if (b == hover) { FillRgba(over, x0, y0, x1, y1, Theme.Rgba(Role.Hi, HoverAlpha)); hx0 = x0; hy0 = y0; hx1 = x1; hy1 = y1; }
             if (_cx.Binding && b == hover) { Outline(over, x0, y0, x1, y1, Accent2); Outline(over, x0 + 1f, y0 + 1f, x1 - 1f, y1 - 1f, Accent2); }
         }
         if (_cx.Binding) DrawBindBanner(over, text, l);
-        HoverTip(hover, panel, hx0, hy0, hy1);
+        HoverTip(hover, panel, hx0, hy0, hx1, hy1);
 
         skin?.Flush();
         TextRig.DrawBatch(under.AsSpan(), under.VertexCount);
@@ -377,12 +404,19 @@ public sealed unsafe partial class QuickbarService
     }
 
     /// <summary>Point the tooltip at the hovered button; its text is fetched from the engine only when the button or its
-    /// content changes. Nothing shows while binding, moving the bar or dragging.</summary>
-    private static void HoverTip(int hover, IntPtr panel, float x0, float y0, float y1)
+    /// content changes. Nothing shows while binding, moving the bar or dragging, or when a rich card covers an item slot.</summary>
+    private static void HoverTip(int hover, IntPtr panel, float x0, float y0, float x1, float y1)
     {
+        _cx.HoveredItem = Inventory.InventoryModel.Invalid;
         QuickSlot q = hover < 0 ? default : QuickbarNative.Read(panel, hover);
         if (q.Type == 0 || _cx.Binding || _cx.Moving || _cx.SlotDrag || QuickbarNative.EngineDragging()) { _cx.TipButton = -1; _cx.Tip.Leave(); return; }
-        (byte Type, uint First, uint Second, int Param) sig = TipSignature(q);
+        if (q.Type == QuickbarNative.TypeItem && QuickbarNative.HasItem(q.Item))
+        {
+            _cx.HoveredItem = q.Item;
+            _cx.HoverX = x0; _cx.HoverY = y0; _cx.HoverW = x1 - x0; _cx.HoverH = y1 - y0;
+            if (Cards.CardService.CoversItem(q.Item)) { _cx.Tip.Cut(); return; }
+        }
+        (byte Type, uint First, uint Second, int Param, long Spell) sig = TipSignature(q);
         if (hover != _cx.TipButton || sig != _cx.TipSig)
         {
             _cx.TipButton = hover; _cx.TipSig = sig;
@@ -423,11 +457,16 @@ public sealed unsafe partial class QuickbarService
     {
         if (!CxShowing) return;
         if (_cx.SlotDrag) DrawSlotDrag();
+        if (_cx.HoveredItem != Inventory.InventoryModel.Invalid && Cards.CardService.CoversItem(_cx.HoveredItem)) { _cx.Tip.Cut(); return; }
         GlyphAtlas? text = _cx.Text;
         if (text == null || _cx.Tip.Alpha <= 0f) return;
+        Skin? skin = null;
+        if (Theme.IsNative && _cx.TipSkin.Arm(_log, "")) { _cx.TipSkin.Begin(); skin = _cx.TipSkin; }
         VertexBatch b = _cx.TipBatch ??= new VertexBatch(text.SolidU, text.SolidV);
         b.Reset(text.SolidU, text.SolidV);
-        _cx.Tip.Draw(b, text, text.Ascent, C(PanelBg, 0xe6 / 255f), Hi, _cx.Vw, _cx.Vh);
+        _cx.Tip.Draw(b, text, text.Ascent, C(PanelBg, 0xe6 / 255f), Hi, _cx.Vw, _cx.Vh, skin,
+                     maxW: MathF.Max(Tooltip.MaxW, 300f * Metrics.Scale), centered: true);
+        skin?.Flush();
         TextRig.DrawBatch(b.AsSpan(), b.VertexCount);
     }
 
@@ -470,22 +509,22 @@ public sealed unsafe partial class QuickbarService
     }
 
     /// <summary>Content signature of a quickbar slot for tooltip cache invalidation.</summary>
-    internal static (byte Type, uint First, uint Second, int Param) TipSignature(in QuickSlot q) =>
-        (q.Type, q.Item, q.Item2, q.Param);
+    internal static (byte Type, uint First, uint Second, int Param, long Spell) TipSignature(in QuickSlot q) =>
+        (q.Type, q.Item, q.Item2, q.Param, q.Spell);
+
+    /// <summary>Single-letter metamagic corner badge (E/X/M/Q/S/T) for a spell quickbar slot, or empty when none.</summary>
+    internal static string SpellMetaBadge(in QuickSlot q)
+    {
+        if (q.Type != QuickbarNative.TypeSpell || q.Spell == 0) return "";
+        RustHost.SpellUnpackId(q.Spell, out _, out _, out _, out byte meta, out _);
+        return Spellbook.MetaMagicDef.ShortLetter(meta);
+    }
 
     /// <summary>Vertical draw bands for a paired item slot: weapon+shield stays centred, while two horizontally rotated
     /// weapons split slightly so the upper blade does not obscure the lower one.</summary>
     internal static void DualSlotBands(float y0, float y1, bool rot1, bool rot2,
                                        out float a0, out float a1, out float b0, out float b1)
-    {
-        if (rot1 && rot2)
-        {
-            float h = y1 - y0;
-            a0 = y0; a1 = y0 + h * 0.65f;
-            b0 = y0 + h * 0.35f; b1 = y1;
-        }
-        else { a0 = b0 = y0; a1 = b1 = y1; }
-    }
+        => RustHost.QuickbarDualSlotBands(y0, y1, rot1, rot2, out a0, out a1, out b0, out b1);
 
     private static void DrawItemSlot(in QuickSlot q, float x0, float y0, float x1, float y1, float alpha)
     {

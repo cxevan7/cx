@@ -40,3 +40,5 @@ nvsdk_ngx*.lib
 onnxruntime*.dll
 DirectML.dll
 .grepai/
+wiki/site/
+wiki/.cache/

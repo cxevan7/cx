@@ -95,6 +95,7 @@ internal static partial class GpuGolden
         ContentLanesSelfCheck(vk, check, log);
         GuiTwinSelfCheck(vk, check, log);
         GuiTwinSpecSelfCheck(vk, check, log);
+        TextBaselineSelfCheck(vk, check, log);
         FsrSelfCheck(vk, check, log);
         FsrResolveApprovedSelfCheck(vk, check, log);
         FsrSkyRegressionSelfCheck(vk, check, log);
@@ -110,6 +111,7 @@ internal static partial class GpuGolden
         PipelineTallySelfCheck(vk, check, log);
         FeatureTallySelfCheck(vk, check, log);
         DynamicBlendSelfCheck(vk, check, log);
+        DisplayBlendSelfCheck(vk, check, log);
         PipelineLibrarySelfCheck(vk, check, log);
         LinkedVerticesSelfCheck(vk, check, log);
         BindlessPastSelfCheck(vk, check, log);

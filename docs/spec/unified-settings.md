@@ -371,11 +371,13 @@ copy.
 | ui.edgesnap | Snap to screen edges | T | on | U | L | — | Dragged windows stick to the screen edge and to each other. |
 | ui.textedit | Modern editing in game text boxes | T | on | U | L | — | The game's own text boxes get selection (mouse drag, double-click, Shift+arrows, Ctrl+A), Ctrl+C/X/V, and Ctrl+arrow/Backspace/Delete by word. Needs the Alloy renderer. |
 | ui.streaming | Show streaming progress | T | on | U | L | — | A thin bar at the top of the screen while the area is still arriving after the load screen: textures, geometry and light charts. You can play meanwhile; it hides once everything has landed. Needs the Alloy renderer. |
+| ui.hidehudcursor | Hide cursor when HUD is hidden | T | **off** | U | L | — | Hides the mouse cursor while the HUD is toggled off with H in any camera mode. Camera movement and clicking still work normally; the cursor reappears for dialogs, menus, and when the window loses focus. |
 | ui.hoverfocus | Focus a window by hovering | T | off | A | L | — | A CX window takes the keyboard when the pointer rests on it, without a click. |
 | ui.snap | Snap windows to a grid | T | off | A | L | — | Dragged windows land on grid points. |
 | ui.gridpx | Grid size | D | 25 / 50 / 75 / 100 / 150 / 200 px · 50 | A | L | — | Spacing of the grid points, in screen px. |
 | ui.consolescale | Console text size | S | 1–3 × step 0.25 · 1.5 | A | L | — | Size of the ~ console and the other text the game prints on screen, over the game's own 14 px grid. Needs the Alloy renderer. |
 | ui.consoleoutline | Console text outline | D | Off / Thin / Thick · Thin | A | L | — | A dark edge around the letters of the ~ console and the other text the game prints on screen, so they read over a bright scene. Needs the Alloy renderer. |
+| ui.stocktips | Use CX tooltips for game windows | T | **off** | U | L | Tooltips | Draws tooltips on stock game windows (inventory, containers, stores, spellbook, character sheet, quickbar, HUD buttons) with CX's font, colours, look, and fade timings instead of the game's built-in bubble. |
 | ui.tipdelay | Tooltip delay | S | 0–2 s step 0.05 · `Tooltip.DelaySec` | A | L | Tooltips | How long the pointer rests on something before its tooltip shows, in every CX window and on the CX quickbar. Moving to a neighbour while one shows skips the wait. |
 | ui.tipfadein / tipfadeout | Tooltip fade in / Tooltip fade out | S | 0–1 s step 0.01 · `Tooltip.FadeInSec` / `Tooltip.FadeOutSec` | A | L | Tooltips | How long a tooltip takes to fade in, and to fade out once the pointer leaves. 0 is instant. |
 | fps.enabled | Show FPS and ping | T | **off** | U | L | — | Frame rate, frame time and server round-trip in the top-right corner. |
@@ -419,7 +421,7 @@ scrollbar, which the text width reserves and the thumb hit-test shares.
 | chat.voicemenu | Voice command menu | D | over the chat window / in its own window · over the chat window | U | L | — | Where the menu V opens shows. Over the chat window, it fades in on top of the main chat window. In its own window, drag it by its title to anywhere on the screen and it opens there from then on. |
 | chat.voicegrow | Voice command menu grows | D | down / up · down | U | L | — | In its own window, which way the menu grows when a longer list opens. Up keeps its bottom edge where you put it. |
 | chat.voicex / voicey / voicebottom / voicew / voiceplaced | — | S, T | 0 / 0 / 0 / 0 / off | H | L | — | where the player dragged the voice command menu's own window, its bottom edge and the width they gave it, and whether they ever did |
-| chat.complete | Complete names with Tab | T | on | U | L | Typing | Tab finishes the name you started typing: the people and creatures around you, nearest first, then everyone online. Press Tab again for the next match, Shift+Tab for the one before. |
+| chat.tab | Tab key | D | off / complete names / cycle chat channel · cycle chat channel | U | L | Typing | What Tab does while typing in chat: nothing, finish a name at the cursor (nearest people and creatures first, then everyone online; Shift+Tab steps back), or cycle the active chat channel (Shift+Tab goes backward). |
 | chat.markup | Colour emotes, speech and OOC | T | **off** | U | L | Typing | While you type, `*emotes*`, "speech" and ((out of character)) text take their own colours, so a missing closing `*` shows before you send. |
 | chat.mouse | Place the cursor with the mouse | T | on | U | L | Editing | Click in the typing bar to move the cursor, drag to select, double-click to select a word, triple-click for the whole line. Shift+click extends the selection. |
 | chat.drafts | Keep unsent lines | T | on | U | L | Editing | Escape closes the input without losing what you typed; it is back the next time you open chat. Each tab keeps its own unsent line. |
@@ -1035,28 +1037,33 @@ mode's master is on. Mouse-look is a per-mode toggle, not a group of its own.
 
 `Leave()` restores FOV when `free.fov` was set.
 
-The same submenu holds group `actioncam` (513, *Action camera*), no master: the one toggle key for every camera mode. It flips the live mode's `<mode>.action` and binds nothing in a mode whose `<mode>.enabled` is off, where that mode's action camera stays off too.
+The same submenu holds group `actioncam` (513, *Action camera*), no master: the one toggle key for every camera mode, plus the HUD-hidden cursor option. The toggle key flips the live mode's `<mode>.action` and binds nothing in a mode whose `<mode>.enabled` is off, where that mode's action camera stays off too.
 
 | key | label | kind | range · default | tier | eff | section | help |
 |---|---|---|---|---|---|---|---|
 | actioncam.key | Action camera toggle key | K | Unbound | U | L | — | Switches the action camera on and off in the camera mode you are in, when that mode's CX camera is on. A key or Mouse4 / Mouse5. An upgrade keeps the key the old per-mode `actionkey` held (Top Down's, else Chase Cam's, else Driving's, else `]`), once. |
+| actioncam.hidehudcursor | Hide cursor when HUD is hidden | T | **on** | U | L | — | Under the action camera, hides the crosshair and the mouse cursor while the HUD is toggled off with H (including while holding the cursor key to free the cursor). Camera movement and clicking still work normally. To hide the cursor outside the action camera too, enable Interface » Windows & text » Hide cursor when HUD is hidden. |
 | actioncam.migrated | — | T | off | H | L | — | Set once that upgrade has run, so a key the player clears stays cleared. |
 
 **Targeting** — group `tabtarget` (520). Master = the whole mode; off = stock Tab and stock
 clicks, the lock and any pending preview cast dropped on the off edge. With it on, its cast
-mode supersedes the mode's `autotarget`. Header: "Clicking a matching target picks it without
-sending its default action; under the Hostile filter friendly and neutral NPCs still open
-dialogue on a left-click…"
+mode supersedes the mode's `autotarget`. Header: "Left-clicking a hostile creature locks it and
+(when Left-click attacks enemy is on) also attacks it as in the stock game…"
 
 | key | label | kind | range · default | tier | eff | section | help |
 |---|---|---|---|---|---|---|---|
-| tabtarget.enabled | Enable tab-target mode | T | **off** | U | L | — | MMO-style targeting: pick one target with Tab or a left-click, then quickbar spells, feats, items and the attack button fire at it with no second click. Off, Tab and clicks are the stock ones. |
-| tabtarget.cast | Cast mode | D | Normal / Quick / Quick with preview · Quick | U | L | — | Normal: press the button, then click a target, as the game always did. Quick: the button fires at once at your locked target; with no target, or for a ground-targeted spell, the normal targeting cursor stays up. Quick with preview: hold the button to see the game's own targeting preview, release to fire; right-click or Escape before release cancels. |
-| tabtarget.cyclekey | Cycle key | K | Tab | U | L | — | Locks the candidate nearest the centre of the screen, then steps through the others. Shift with it steps back. Keys only, no thumb button. |
+| tabtarget.enabled | Enable tab-target mode | T | **off** | U | L | — | MMO-style targeting: pick one target with Tab, an ally key, a party portrait, or a left-click, then quickbar spells, feats, items and the attack button fire at it with no second click. Off, Tab and clicks are the stock ones. |
+| tabtarget.cast | Cast mode | D | Normal / Quick / Quick with preview · Quick | U | L | — | Normal: press the button, then click a target, as the game always did. Quick: the button fires at once at your locked target; with no target, or for a ground-only spell (or any area spell when Manual aim for area spells is on), the normal targeting cursor stays up. Quick with preview: hold the quickbar key to keep the targeting reticle up -- left-click to place manually, right-click or Escape to cancel, or release the key to fire at your locked target (or at the cursor when manual/ground-targeted). |
+| tabtarget.clickattack | Left-click attacks enemy | T | **on** | U | L | — | Left-clicking a hostile creature selects it as your target and starts attacking, matching stock left-click parity. Turn off for pure casters so clicking an enemy locks them without entering melee. |
+| tabtarget.manualarea | Manual aim for area spells | T | **off** | U | L | — | Spells, feats and items that can target the ground (such as Fireball, Grease or Web) always keep manual targeting up so you can place them without hitting allies. Pure single-target spells and abilities still quick-cast at your locked target. |
+| tabtarget.cyclekey | Cycle key | K | Tab | U | L | — | Locks the candidate nearest the centre of the screen matching Target filter, then steps through the others. Shift with it steps back. Keys only, no thumb button. |
+| tabtarget.allykey | Cycle ally key | K | Unbound | U | L | — | Cycles through party members (or non-hostile creatures when solo) without changing Target filter. Shift with it steps back. Locked allies stay locked even off-camera. Keys only. |
+| tabtarget.attackkey | Attack target key | K | Unbound | U | L | — | Starts attacking your locked hostile target (or bashable object) with no mouse click. With no target locked, locks and attacks the nearest hostile creature. Keys only. |
 | tabtarget.clearkey | Clear key | K | Backspace | U | L | — | Drops the lock. Keys only. |
 | tabtarget.camera | After picking a target | D | Nothing / Turn the camera to it / Lock the camera on it · Turn | U | L | — | Turn: the camera swings once to look at the new target. Lock on: it keeps looking at the target as you both move, until you press the lock key; the turn and strafe keys then run you sideways around the target. |
-| tabtarget.lockkey | Lock-on key | K | F | U | L | — | Locks the camera on the creature nearest the middle of the screen (it becomes your target); pressed while locked on, lets go. Keys only. |
-| tabtarget.filter | Target filter | D | Hostile creatures / All creatures · Hostile creatures | U | L | — | Hostile only keeps allies and townsfolk out of a fight so left-clicking them still opens dialogue; all creatures lets you lock an ally for a heal. |
+| tabtarget.lockkey | Lock-on key | K | F | U | L | — | Locks the camera on your current target (hostile or ally), or picks the candidate nearest the middle of the screen if nothing is locked; pressed while locked on, lets go. Keys only. |
+| tabtarget.filter | Target filter | D | Hostile creatures / All creatures / Party members / Friendly & neutral · Hostile creatures | U | L | — | Hostile only keeps allies and townsfolk out of a fight so left-clicking them still opens dialogue; All creatures locks any creature; Party members locks only creatures on your party bar; Friendly & neutral locks non-hostile creatures. |
+| tabtarget.partylock | Party bar click locks target | T | **on** | U | L | — | Left-clicking a party member's portrait on the party bar locks them as your target instead of opening a /tell prompt, so healers can hold focus on a tank without losing keyboard control. Locked party members stay locked even off-camera. Ctrl+click and right-click keep their stock actions. |
 | tabtarget.objects | Include placeables and doors | T | off | U | L | — | Tab and clicks can also lock a lever, chest or door. |
 | tabtarget.range | Maximum range | S | 5–80 m step 1 · 30 | U | L | — | Tab ignores anything farther from you than this. |
 | tabtarget.tilt | Target within | S | 0–25 ° of the centre step 1 · 12 | A | L | — | The camera keeps your own tilt while the target sits within this many degrees of the middle of the view; past it it tilts just enough to bring it back. 0 always puts the target dead centre. |

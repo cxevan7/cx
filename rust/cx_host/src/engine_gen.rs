@@ -167,6 +167,7 @@ pub enum LayoutId {
     RulesBaseItems,
     RulesSpellArray,
     TwoDimItemPropCastSpell,
+    TwoDimSpellSchools,
     SpellArrayCount,
     SpellArraySpells,
     SpellStride,
@@ -176,6 +177,7 @@ pub enum LayoutId {
     InvContainerMode,
     InvShownOid,
     InvEquipPanel,
+    InvboxHoveredId,
     InvboxItemId,
     InvboxDraggedId,
     InvMaxWeightLabel,
@@ -286,6 +288,7 @@ pub enum LayoutId {
     DomainStride,
     DomainName,
     DomainSpells,
+    FeatName,
     SpellName,
     SpellDesc,
     SpellSchool,
@@ -346,8 +349,10 @@ pub enum LayoutId {
     InputDescAction,
     InputDescKey,
     TwoDimKeymap,
+    TwoDimActions,
     ActionQueueQueued,
     ActionQueueBtnTarget,
+    ActionQueueBtnSpecialAttack,
     ActionQueueBtnType,
     ActionQueueBtnGroup,
     SizeOfCreature,
@@ -675,6 +680,7 @@ pub enum LayoutId {
     GuiManHitPoint,
     GuiManHitObject,
     GuiManCapture,
+    GuiManHiliteObject,
     DragMoveSlot,
     DragSourceLive,
     DragSourceIcon,
@@ -900,6 +906,10 @@ pub enum LayoutId {
     GameObjAsNWCObjectSlot,
     GameObjAsNWCPlaceableSlot,
     GuiInGameActionQueue,
+    GuiInGamePartyBar,
+    PartyBarMembers,
+    PartyBarMemberCount,
+    PartyMemberObjectId,
     ActionQueueCurrent,
     ActionQueueCount,
     CreatureAiState,
@@ -1020,7 +1030,7 @@ pub enum LayoutId {
     MdlcModelAnimScale,
 }
 
-pub const LAYOUT_META: [LayoutMeta; 992] = [
+pub const LAYOUT_META: [LayoutMeta; 1002] = [
     LayoutMeta { row: "ModulePredictYawImpulse", class_name: "CNWCModule", field_name: "predictYawImpulse", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ModulePredictPitchImpulse", class_name: "CNWCModule", field_name: "predictPitchImpulse", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "RtModuleMinutesPerHour", class_name: "ShaderExposedRuntimeData", field_name: "moduleMinutesPerHour", probe: ProbeKind::None, embedded: false, count: 0 },
@@ -1162,6 +1172,7 @@ pub const LAYOUT_META: [LayoutMeta; 992] = [
     LayoutMeta { row: "RulesBaseItems", class_name: "CNWRules", field_name: "baseItems", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "RulesSpellArray", class_name: "CNWRules", field_name: "spellArray", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "TwoDimItemPropCastSpell", class_name: "CTwoDimArrays", field_name: "itemPropCastSpell", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "TwoDimSpellSchools", class_name: "CTwoDimArrays", field_name: "spellSchools", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "SpellArrayCount", class_name: "CNWSpellArray", field_name: "count", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "SpellArraySpells", class_name: "CNWSpellArray", field_name: "spells", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "SpellStride", class_name: "CNWSpell", field_name: "stride", probe: ProbeKind::None, embedded: false, count: 0 },
@@ -1171,6 +1182,7 @@ pub const LAYOUT_META: [LayoutMeta; 992] = [
     LayoutMeta { row: "InvContainerMode", class_name: "CPanelInventory", field_name: "containerMode", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "InvShownOid", class_name: "CPanelInventory", field_name: "shownOid", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "InvEquipPanel", class_name: "CPanelInventory", field_name: "equipPanel", probe: ProbeKind::None, embedded: true, count: 0 },
+    LayoutMeta { row: "InvboxHoveredId", class_name: "CGuiInvbox", field_name: "hoveredId", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "InvboxItemId", class_name: "CGuiInvbox", field_name: "itemId", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "InvboxDraggedId", class_name: "CGuiInvbox", field_name: "draggedId", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "InvMaxWeightLabel", class_name: "CPanelInventory", field_name: "maxWeightLabel", probe: ProbeKind::None, embedded: true, count: 0 },
@@ -1281,6 +1293,7 @@ pub const LAYOUT_META: [LayoutMeta; 992] = [
     LayoutMeta { row: "DomainStride", class_name: "CNWDomain", field_name: "stride", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "DomainName", class_name: "CNWDomain", field_name: "name", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "DomainSpells", class_name: "CNWDomain", field_name: "spells", probe: ProbeKind::None, embedded: false, count: 10 },
+    LayoutMeta { row: "FeatName", class_name: "CNWFeat", field_name: "name", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "SpellName", class_name: "CNWSpell", field_name: "name", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "SpellDesc", class_name: "CNWSpell", field_name: "desc", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "SpellSchool", class_name: "CNWSpell", field_name: "school", probe: ProbeKind::None, embedded: false, count: 0 },
@@ -1341,8 +1354,10 @@ pub const LAYOUT_META: [LayoutMeta; 992] = [
     LayoutMeta { row: "InputDescAction", class_name: "CExoInputEventDesc", field_name: "action", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "InputDescKey", class_name: "CExoInputEventDesc", field_name: "key", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "TwoDimKeymap", class_name: "CTwoDimArrays", field_name: "keymap", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "TwoDimActions", class_name: "CTwoDimArrays", field_name: "actions", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ActionQueueQueued", class_name: "CPanelActionQueue", field_name: "queuedItems", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ActionQueueBtnTarget", class_name: "CPanelActionQueueButton", field_name: "targetId", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "ActionQueueBtnSpecialAttack", class_name: "CPanelActionQueueButton", field_name: "isSpecialAttack", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ActionQueueBtnType", class_name: "CPanelActionQueueButton", field_name: "actionType", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ActionQueueBtnGroup", class_name: "CPanelActionQueueButton", field_name: "groupId", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "SizeOfCreature", class_name: "CNWCCreature", field_name: "sizeof", probe: ProbeKind::None, embedded: false, count: 0 },
@@ -1670,6 +1685,7 @@ pub const LAYOUT_META: [LayoutMeta; 992] = [
     LayoutMeta { row: "GuiManHitPoint", class_name: "CGuiMan", field_name: "hitPoint", probe: ProbeKind::None, embedded: false, count: 3 },
     LayoutMeta { row: "GuiManHitObject", class_name: "CGuiMan", field_name: "hitObject", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "GuiManCapture", class_name: "CGuiMan", field_name: "mouseCapture", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "GuiManHiliteObject", class_name: "CGuiMan", field_name: "hiliteObject", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "DragMoveSlot", class_name: "CGuiDragSource", field_name: "vtbl.HandleMouseMoveCaptured", probe: ProbeKind::VtblSlot, embedded: false, count: 0 },
     LayoutMeta { row: "DragSourceLive", class_name: "CGuiDragSource", field_name: "dragging", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "DragSourceIcon", class_name: "CGuiDragSource", field_name: "icon", probe: ProbeKind::None, embedded: false, count: 0 },
@@ -1895,6 +1911,10 @@ pub const LAYOUT_META: [LayoutMeta; 992] = [
     LayoutMeta { row: "GameObjAsNWCObjectSlot", class_name: "CGameObject", field_name: "vtbl.AsNWCObject", probe: ProbeKind::VtblSlot, embedded: false, count: 0 },
     LayoutMeta { row: "GameObjAsNWCPlaceableSlot", class_name: "CGameObject", field_name: "vtbl.AsNWCPlaceable", probe: ProbeKind::VtblSlot, embedded: false, count: 0 },
     LayoutMeta { row: "GuiInGameActionQueue", class_name: "CGuiInGame", field_name: "actionQueuePanel", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "GuiInGamePartyBar", class_name: "CGuiInGame", field_name: "partyBarPanel", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "PartyBarMembers", class_name: "CPanelPartyBar", field_name: "members", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "PartyBarMemberCount", class_name: "CPanelPartyBar", field_name: "memberCount", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "PartyMemberObjectId", class_name: "CPanelPartyMember", field_name: "objectId", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ActionQueueCurrent", class_name: "CPanelActionQueue", field_name: "current", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ActionQueueCount", class_name: "CPanelActionQueue", field_name: "queuedCount", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "CreatureAiState", class_name: "CNWCCreature", field_name: "aiState", probe: ProbeKind::None, embedded: false, count: 0 },
@@ -2016,7 +2036,7 @@ pub const LAYOUT_META: [LayoutMeta; 992] = [
 ];
 
 impl LayoutId {
-    pub const COUNT: usize = 992;
+    pub const COUNT: usize = 1002;
     #[inline]
     pub const fn meta(self) -> &'static LayoutMeta {
         &LAYOUT_META[self as usize]
@@ -2164,6 +2184,7 @@ impl LayoutId {
             "RulesBaseItems" => Some(Self::RulesBaseItems),
             "RulesSpellArray" => Some(Self::RulesSpellArray),
             "TwoDimItemPropCastSpell" => Some(Self::TwoDimItemPropCastSpell),
+            "TwoDimSpellSchools" => Some(Self::TwoDimSpellSchools),
             "SpellArrayCount" => Some(Self::SpellArrayCount),
             "SpellArraySpells" => Some(Self::SpellArraySpells),
             "SpellStride" => Some(Self::SpellStride),
@@ -2173,6 +2194,7 @@ impl LayoutId {
             "InvContainerMode" => Some(Self::InvContainerMode),
             "InvShownOid" => Some(Self::InvShownOid),
             "InvEquipPanel" => Some(Self::InvEquipPanel),
+            "InvboxHoveredId" => Some(Self::InvboxHoveredId),
             "InvboxItemId" => Some(Self::InvboxItemId),
             "InvboxDraggedId" => Some(Self::InvboxDraggedId),
             "InvMaxWeightLabel" => Some(Self::InvMaxWeightLabel),
@@ -2283,6 +2305,7 @@ impl LayoutId {
             "DomainStride" => Some(Self::DomainStride),
             "DomainName" => Some(Self::DomainName),
             "DomainSpells" => Some(Self::DomainSpells),
+            "FeatName" => Some(Self::FeatName),
             "SpellName" => Some(Self::SpellName),
             "SpellDesc" => Some(Self::SpellDesc),
             "SpellSchool" => Some(Self::SpellSchool),
@@ -2343,8 +2366,10 @@ impl LayoutId {
             "InputDescAction" => Some(Self::InputDescAction),
             "InputDescKey" => Some(Self::InputDescKey),
             "TwoDimKeymap" => Some(Self::TwoDimKeymap),
+            "TwoDimActions" => Some(Self::TwoDimActions),
             "ActionQueueQueued" => Some(Self::ActionQueueQueued),
             "ActionQueueBtnTarget" => Some(Self::ActionQueueBtnTarget),
+            "ActionQueueBtnSpecialAttack" => Some(Self::ActionQueueBtnSpecialAttack),
             "ActionQueueBtnType" => Some(Self::ActionQueueBtnType),
             "ActionQueueBtnGroup" => Some(Self::ActionQueueBtnGroup),
             "SizeOfCreature" => Some(Self::SizeOfCreature),
@@ -2672,6 +2697,7 @@ impl LayoutId {
             "GuiManHitPoint" => Some(Self::GuiManHitPoint),
             "GuiManHitObject" => Some(Self::GuiManHitObject),
             "GuiManCapture" => Some(Self::GuiManCapture),
+            "GuiManHiliteObject" => Some(Self::GuiManHiliteObject),
             "DragMoveSlot" => Some(Self::DragMoveSlot),
             "DragSourceLive" => Some(Self::DragSourceLive),
             "DragSourceIcon" => Some(Self::DragSourceIcon),
@@ -2897,6 +2923,10 @@ impl LayoutId {
             "GameObjAsNWCObjectSlot" => Some(Self::GameObjAsNWCObjectSlot),
             "GameObjAsNWCPlaceableSlot" => Some(Self::GameObjAsNWCPlaceableSlot),
             "GuiInGameActionQueue" => Some(Self::GuiInGameActionQueue),
+            "GuiInGamePartyBar" => Some(Self::GuiInGamePartyBar),
+            "PartyBarMembers" => Some(Self::PartyBarMembers),
+            "PartyBarMemberCount" => Some(Self::PartyBarMemberCount),
+            "PartyMemberObjectId" => Some(Self::PartyMemberObjectId),
             "ActionQueueCurrent" => Some(Self::ActionQueueCurrent),
             "ActionQueueCount" => Some(Self::ActionQueueCount),
             "CreatureAiState" => Some(Self::CreatureAiState),
@@ -3148,6 +3178,7 @@ pub enum SymId {
     MovieShowFrame,
     NkSdlRender,
     NkWindowIsAnyHovered,
+    NkTooltip,
     NkSdlCopyEvent,
     NuiWidgetRender,
     NuiJsonWindowRender,
@@ -3178,6 +3209,7 @@ pub enum SymId {
     GuiObjectHitCheck,
     GuiManHandleGuiTimer,
     GuiManShowTooltipText,
+    GuiManHideTooltipText,
     GuiManHandleKeyPress,
     GuiManHandleMouseMove,
     GuiEditHandleLMouseDown,
@@ -3371,6 +3403,7 @@ pub enum SymId {
     CameraFollowCtor,
     TurnCamera,
     TiltCamera,
+    SetDialogCamera,
     UpdateDriveMode,
     WalkUpdateLocation,
     TestDirectLine,
@@ -3554,8 +3587,10 @@ pub enum SymId {
     PerformCastSpell,
     PerformCastSla,
     RulesMetaMagicCost,
+    RulesGetFeat,
     SpellGetLevel,
     StatsSpellMinAbilityMet,
+    StatsSpellGainWithBonus,
     SpellActionTargetCtor,
     SpellActionTargetActivate,
     SpellInfoPanelCtor,
@@ -3675,6 +3710,8 @@ pub enum SymId {
     SendInputSplitItem,
     SendInputMergeItem,
     SendInputCancelAction,
+    SendInputAttack,
+    PartyMemberPortraitClick,
     AurPrintString,
     CameraRenderScene,
     TileSetGetEnvMapResRef,
@@ -3713,7 +3750,7 @@ pub enum SymId {
     ListAddCAurPart,
 }
 
-pub const SYM_META: [SymMeta; 671] = [
+pub const SYM_META: [SymMeta; 678] = [
     SymMeta { const_name: "HandleWMKeyDown", linux_name: "_Z22HandleWMKeyDownMessagejj", win: WinSpec::Nm("?HandleWMKeyDownMessage@@YAHII@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "WinMessageHandler", linux_name: "_Z17WinMessageHandlerP9SDL_Event", win: WinSpec::Nm("?WinMessageHandler@@YAHPEATSDL_Event@@@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SwapBuffers", linux_name: "_ZN8GLRender11SwapBuffersEP10SDL_Window", win: WinSpec::Nm("?SwapBuffers@GLRender@@CAXPEAUSDL_Window@@@Z"), linux_anchored: false, unique_key: true },
@@ -3822,6 +3859,7 @@ pub const SYM_META: [SymMeta; 671] = [
     SymMeta { const_name: "MovieShowFrame", linux_name: "_ZN23CExoMoviePlayerInternal9ShowFrameEiiii", win: WinSpec::Nm("?ShowFrame@CExoMoviePlayerInternal@@AEAAXHHHH@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "NkSdlRender", linux_name: "_Z13nk_sdl_renderf", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "NkWindowIsAnyHovered", linux_name: "nk_window_is_any_hovered", win: WinSpec::Hole("nuklear is not exported by nwmain.exe"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "NkTooltip", linux_name: "nk_tooltip", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "NkSdlCopyEvent", linux_name: "_Z17nk_sdl_copy_eventP9SDL_Event", win: WinSpec::Hole("nuklear is not exported by nwmain.exe"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "NuiWidgetRender", linux_name: "_ZN3Nui6Layout6Widget6RenderEP10nk_context", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "NuiJsonWindowRender", linux_name: "_ZN3Nui4JSON10JsonWindow6RenderEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
@@ -3852,6 +3890,7 @@ pub const SYM_META: [SymMeta; 671] = [
     SymMeta { const_name: "GuiObjectHitCheck", linux_name: "_ZN7CGuiMan17GuiObjectHitCheckEiiii", win: WinSpec::Nm("?GuiObjectHitCheck@CGuiMan@@QEAAPEAVCGuiObject@@HHHH@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "GuiManHandleGuiTimer", linux_name: "_ZN7CGuiMan14HandleGuiTimerEi", win: WinSpec::Nm("?HandleGuiTimer@CGuiMan@@QEAAXH@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "GuiManShowTooltipText", linux_name: "_ZN7CGuiMan15ShowTooltipTextERK10CExoStringi", win: WinSpec::Nm("?ShowTooltipText@CGuiMan@@QEAAXAEBVCExoString@@H@Z"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "GuiManHideTooltipText", linux_name: "_ZN7CGuiMan15HideTooltipTextEv", win: WinSpec::Nm("?HideTooltipText@CGuiMan@@QEAAXXZ"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "GuiManHandleKeyPress", linux_name: "_ZN7CGuiMan14HandleKeyPressEi", win: WinSpec::Nm("?HandleKeyPress@CGuiMan@@QEAAHH@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "GuiManHandleMouseMove", linux_name: "_ZN7CGuiMan15HandleMouseMoveEii", win: WinSpec::Nm("?HandleMouseMove@CGuiMan@@QEAAXHH@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "GuiEditHandleLMouseDown", linux_name: "_ZN8CGuiEdit16HandleLMouseDownEv", win: WinSpec::Nm("?HandleLMouseDown@CGuiEdit@@MEAAXXZ"), linux_anchored: false, unique_key: true },
@@ -4045,6 +4084,7 @@ pub const SYM_META: [SymMeta; 671] = [
     SymMeta { const_name: "CameraFollowCtor", linux_name: "_ZN24CAurBehaviorCameraFollowC2EP10CAurObjectS1_", win: WinSpec::Nm("??0CAurBehaviorCameraFollow@@QEAA@PEAVCAurObject@@0@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "TurnCamera", linux_name: "_ZN10CNWCModule10TurnCameraEfi", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "TiltCamera", linux_name: "_ZN10CNWCModule10TiltCameraEfi", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "SetDialogCamera", linux_name: "_ZN10CNWCModule15SetDialogCameraEhj", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "UpdateDriveMode", linux_name: "_ZN21CClientExoAppInternal15UpdateDriveModeEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "WalkUpdateLocation", linux_name: "_ZN12CNWCCreature18WalkUpdateLocationEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "TestDirectLine", linux_name: "_ZN8CNWCArea14TestDirectLineEP12CNWCCreature6VectorS2_ffi", win: WinSpec::At, linux_anchored: false, unique_key: true },
@@ -4228,8 +4268,10 @@ pub const SYM_META: [SymMeta; 671] = [
     SymMeta { const_name: "PerformCastSpell", linux_name: "_ZN12CNWCCreature16PerformCastSpellEjj6Vectorhhhi", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "PerformCastSla", linux_name: "_ZN12CNWCCreature27PerformCastSpellLikeAbilityEjhj6Vector", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "RulesMetaMagicCost", linux_name: "_ZN8CNWRules21GetMetaMagicLevelCostEh", win: WinSpec::Nm("?GetMetaMagicLevelCost@CNWRules@@QEAAEE@Z"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "RulesGetFeat", linux_name: "_ZN8CNWRules7GetFeatEt", win: WinSpec::Nm("?GetFeat@CNWRules@@QEAAPEAVCNWFeat@@G@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SpellGetLevel", linux_name: "_ZN8CNWSpell13GetSpellLevelEh", win: WinSpec::Nm("?GetSpellLevel@CNWSpell@@QEAAEE@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "StatsSpellMinAbilityMet", linux_name: "_ZN17CNWCCreatureStats21GetSpellMinAbilityMetEhh", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "StatsSpellGainWithBonus", linux_name: "_ZN17CNWCCreatureStats21GetSpellGainWithBonusEhh", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SpellActionTargetCtor", linux_name: "_ZN21CGuiSpellActionTargetC2Ev", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SpellActionTargetActivate", linux_name: "_ZN21CGuiSpellActionTarget20ActivateActionTargetEl7CResRefi", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SpellInfoPanelCtor", linux_name: "_ZN15CSpellInfoPanelC2Ej", win: WinSpec::At, linux_anchored: false, unique_key: true },
@@ -4349,6 +4391,8 @@ pub const SYM_META: [SymMeta; 671] = [
     SymMeta { const_name: "SendInputSplitItem", linux_name: "_ZN11CNWCMessage33SendPlayerToServerInput_SplitItemEji", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SendInputMergeItem", linux_name: "_ZN11CNWCMessage33SendPlayerToServerInput_MergeItemEjj", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SendInputCancelAction", linux_name: "_ZN11CNWCMessage36SendPlayerToServerInput_CancelActionEtt", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "SendInputAttack", linux_name: "_ZN11CNWCMessage30SendPlayerToServerInput_AttackEj", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "PartyMemberPortraitClick", linux_name: "_ZN17CPanelPartyMember19HandlePortraitClickEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "AurPrintString", linux_name: "_Z14AurPrintStringPKciiffffS0_", win: WinSpec::Nm("?AurPrintString@@YAXPEBDHHMMMM0@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "CameraRenderScene", linux_name: "_ZN6Camera11RenderSceneEv", win: WinSpec::Nm("?RenderScene@Camera@@UEAAXXZ"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "TileSetGetEnvMapResRef", linux_name: "_ZN10CNWTileSet15GetEnvMapResRefEv", win: WinSpec::Nm("?GetEnvMapResRef@CNWTileSet@@QEAA?AVCResRef@@XZ"), linux_anchored: false, unique_key: true },
@@ -4388,7 +4432,7 @@ pub const SYM_META: [SymMeta; 671] = [
 ];
 
 impl SymId {
-    pub const COUNT: usize = 671;
+    pub const COUNT: usize = 678;
     #[inline]
     pub const fn meta(self) -> &'static SymMeta {
         &SYM_META[self as usize]
@@ -4503,6 +4547,7 @@ impl SymId {
             "_ZN23CExoMoviePlayerInternal9ShowFrameEiiii" => Some(Self::MovieShowFrame),
             "_Z13nk_sdl_renderf" => Some(Self::NkSdlRender),
             "nk_window_is_any_hovered" => Some(Self::NkWindowIsAnyHovered),
+            "nk_tooltip" => Some(Self::NkTooltip),
             "_Z17nk_sdl_copy_eventP9SDL_Event" => Some(Self::NkSdlCopyEvent),
             "_ZN3Nui6Layout6Widget6RenderEP10nk_context" => Some(Self::NuiWidgetRender),
             "_ZN3Nui4JSON10JsonWindow6RenderEv" => Some(Self::NuiJsonWindowRender),
@@ -4533,6 +4578,7 @@ impl SymId {
             "_ZN7CGuiMan17GuiObjectHitCheckEiiii" => Some(Self::GuiObjectHitCheck),
             "_ZN7CGuiMan14HandleGuiTimerEi" => Some(Self::GuiManHandleGuiTimer),
             "_ZN7CGuiMan15ShowTooltipTextERK10CExoStringi" => Some(Self::GuiManShowTooltipText),
+            "_ZN7CGuiMan15HideTooltipTextEv" => Some(Self::GuiManHideTooltipText),
             "_ZN7CGuiMan14HandleKeyPressEi" => Some(Self::GuiManHandleKeyPress),
             "_ZN7CGuiMan15HandleMouseMoveEii" => Some(Self::GuiManHandleMouseMove),
             "_ZN8CGuiEdit16HandleLMouseDownEv" => Some(Self::GuiEditHandleLMouseDown),
@@ -4726,6 +4772,7 @@ impl SymId {
             "_ZN24CAurBehaviorCameraFollowC2EP10CAurObjectS1_" => Some(Self::CameraFollowCtor),
             "_ZN10CNWCModule10TurnCameraEfi" => Some(Self::TurnCamera),
             "_ZN10CNWCModule10TiltCameraEfi" => Some(Self::TiltCamera),
+            "_ZN10CNWCModule15SetDialogCameraEhj" => Some(Self::SetDialogCamera),
             "_ZN21CClientExoAppInternal15UpdateDriveModeEv" => Some(Self::UpdateDriveMode),
             "_ZN12CNWCCreature18WalkUpdateLocationEv" => Some(Self::WalkUpdateLocation),
             "_ZN8CNWCArea14TestDirectLineEP12CNWCCreature6VectorS2_ffi" => Some(Self::TestDirectLine),
@@ -4908,8 +4955,10 @@ impl SymId {
             "_ZN12CNWCCreature16PerformCastSpellEjj6Vectorhhhi" => Some(Self::PerformCastSpell),
             "_ZN12CNWCCreature27PerformCastSpellLikeAbilityEjhj6Vector" => Some(Self::PerformCastSla),
             "_ZN8CNWRules21GetMetaMagicLevelCostEh" => Some(Self::RulesMetaMagicCost),
+            "_ZN8CNWRules7GetFeatEt" => Some(Self::RulesGetFeat),
             "_ZN8CNWSpell13GetSpellLevelEh" => Some(Self::SpellGetLevel),
             "_ZN17CNWCCreatureStats21GetSpellMinAbilityMetEhh" => Some(Self::StatsSpellMinAbilityMet),
+            "_ZN17CNWCCreatureStats21GetSpellGainWithBonusEhh" => Some(Self::StatsSpellGainWithBonus),
             "_ZN21CGuiSpellActionTargetC2Ev" => Some(Self::SpellActionTargetCtor),
             "_ZN21CGuiSpellActionTarget20ActivateActionTargetEl7CResRefi" => Some(Self::SpellActionTargetActivate),
             "_ZN15CSpellInfoPanelC2Ej" => Some(Self::SpellInfoPanelCtor),
@@ -5029,6 +5078,8 @@ impl SymId {
             "_ZN11CNWCMessage33SendPlayerToServerInput_SplitItemEji" => Some(Self::SendInputSplitItem),
             "_ZN11CNWCMessage33SendPlayerToServerInput_MergeItemEjj" => Some(Self::SendInputMergeItem),
             "_ZN11CNWCMessage36SendPlayerToServerInput_CancelActionEtt" => Some(Self::SendInputCancelAction),
+            "_ZN11CNWCMessage30SendPlayerToServerInput_AttackEj" => Some(Self::SendInputAttack),
+            "_ZN17CPanelPartyMember19HandlePortraitClickEv" => Some(Self::PartyMemberPortraitClick),
             "_Z14AurPrintStringPKciiffffS0_" => Some(Self::AurPrintString),
             "_ZN6Camera11RenderSceneEv" => Some(Self::CameraRenderScene),
             "_ZN10CNWTileSet15GetEnvMapResRefEv" => Some(Self::TileSetGetEnvMapResRef),
@@ -5177,6 +5228,7 @@ impl SymId {
             "MovieShowFrame" => Some(Self::MovieShowFrame),
             "NkSdlRender" => Some(Self::NkSdlRender),
             "NkWindowIsAnyHovered" => Some(Self::NkWindowIsAnyHovered),
+            "NkTooltip" => Some(Self::NkTooltip),
             "NkSdlCopyEvent" => Some(Self::NkSdlCopyEvent),
             "NuiWidgetRender" => Some(Self::NuiWidgetRender),
             "NuiJsonWindowRender" => Some(Self::NuiJsonWindowRender),
@@ -5207,6 +5259,7 @@ impl SymId {
             "GuiObjectHitCheck" => Some(Self::GuiObjectHitCheck),
             "GuiManHandleGuiTimer" => Some(Self::GuiManHandleGuiTimer),
             "GuiManShowTooltipText" => Some(Self::GuiManShowTooltipText),
+            "GuiManHideTooltipText" => Some(Self::GuiManHideTooltipText),
             "GuiManHandleKeyPress" => Some(Self::GuiManHandleKeyPress),
             "GuiManHandleMouseMove" => Some(Self::GuiManHandleMouseMove),
             "GuiEditHandleLMouseDown" => Some(Self::GuiEditHandleLMouseDown),
@@ -5400,6 +5453,7 @@ impl SymId {
             "CameraFollowCtor" => Some(Self::CameraFollowCtor),
             "TurnCamera" => Some(Self::TurnCamera),
             "TiltCamera" => Some(Self::TiltCamera),
+            "SetDialogCamera" => Some(Self::SetDialogCamera),
             "UpdateDriveMode" => Some(Self::UpdateDriveMode),
             "WalkUpdateLocation" => Some(Self::WalkUpdateLocation),
             "TestDirectLine" => Some(Self::TestDirectLine),
@@ -5583,8 +5637,10 @@ impl SymId {
             "PerformCastSpell" => Some(Self::PerformCastSpell),
             "PerformCastSla" => Some(Self::PerformCastSla),
             "RulesMetaMagicCost" => Some(Self::RulesMetaMagicCost),
+            "RulesGetFeat" => Some(Self::RulesGetFeat),
             "SpellGetLevel" => Some(Self::SpellGetLevel),
             "StatsSpellMinAbilityMet" => Some(Self::StatsSpellMinAbilityMet),
+            "StatsSpellGainWithBonus" => Some(Self::StatsSpellGainWithBonus),
             "SpellActionTargetCtor" => Some(Self::SpellActionTargetCtor),
             "SpellActionTargetActivate" => Some(Self::SpellActionTargetActivate),
             "SpellInfoPanelCtor" => Some(Self::SpellInfoPanelCtor),
@@ -5704,6 +5760,8 @@ impl SymId {
             "SendInputSplitItem" => Some(Self::SendInputSplitItem),
             "SendInputMergeItem" => Some(Self::SendInputMergeItem),
             "SendInputCancelAction" => Some(Self::SendInputCancelAction),
+            "SendInputAttack" => Some(Self::SendInputAttack),
+            "PartyMemberPortraitClick" => Some(Self::PartyMemberPortraitClick),
             "AurPrintString" => Some(Self::AurPrintString),
             "CameraRenderScene" => Some(Self::CameraRenderScene),
             "TileSetGetEnvMapResRef" => Some(Self::TileSetGetEnvMapResRef),
@@ -9314,6 +9372,15 @@ pub mod views {
             unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::GuiInGameActionQueue)) as *mut isize, val_ptr) };
         }
         #[inline]
+        pub unsafe fn party_bar_panel(&self) -> CPanelPartyBar {
+            let p = unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::GuiInGamePartyBar)) as *const isize) };
+            CPanelPartyBar::new(p)
+        }
+        #[inline]
+        pub unsafe fn set_party_bar_panel(&self, val_ptr: isize) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::GuiInGamePartyBar)) as *mut isize, val_ptr) };
+        }
+        #[inline]
         pub unsafe fn toggled_off(&self) -> i32 {
             unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::GuiInGameToggledOff)) as *const i32) }
         }
@@ -9540,6 +9607,18 @@ pub mod views {
         #[inline]
         pub const fn is_null(self) -> bool { self.ptr == 0 }
         #[inline]
+        pub unsafe fn hovered_id(&self) -> u32 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::InvboxHoveredId)) as *const u32) }
+        }
+        #[inline]
+        pub fn hovered_id_ptr(&self) -> *mut u32 {
+            (self.ptr + crate::builds::offset(super::LayoutId::InvboxHoveredId)) as *mut u32
+        }
+        #[inline]
+        pub unsafe fn set_hovered_id(&self, val: u32) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::InvboxHoveredId)) as *mut u32, val) };
+        }
+        #[inline]
         pub unsafe fn item_id(&self) -> u32 {
             unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::InvboxItemId)) as *const u32) }
         }
@@ -9746,12 +9825,28 @@ pub mod views {
             unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::GuiManCapture)) as *mut isize, val) };
         }
         #[inline]
+        pub unsafe fn hilite_object(&self) -> isize {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::GuiManHiliteObject)) as *const isize) }
+        }
+        #[inline]
+        pub fn hilite_object_ptr(&self) -> *mut isize {
+            (self.ptr + crate::builds::offset(super::LayoutId::GuiManHiliteObject)) as *mut isize
+        }
+        #[inline]
+        pub unsafe fn set_hilite_object(&self, val: isize) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::GuiManHiliteObject)) as *mut isize, val) };
+        }
+        #[inline]
         pub unsafe fn gui_update_and_render(&self, dt: f32) -> Option<i64> {
             super::fns::gui_update_and_render().map(|f| unsafe { f(self.ptr, dt) })
         }
         #[inline]
         pub unsafe fn gui_object_hit_check(&self, x: i32, y: i32, fresh: i32, mask: i32) -> Option<isize> {
             super::fns::gui_object_hit_check().map(|f| unsafe { f(self.ptr, x, y, fresh, mask) })
+        }
+        #[inline]
+        pub unsafe fn gui_man_hide_tooltip_text(&self) {
+            if let Some(f) = super::fns::gui_man_hide_tooltip_text() { unsafe { f(self.ptr) } }
         }
     }
 
@@ -11690,6 +11785,10 @@ pub mod views {
         pub unsafe fn stats_spell_min_ability_met(&self, multi_class: u8, level: u8) -> Option<u8> {
             super::fns::stats_spell_min_ability_met().map(|f| unsafe { f(self.ptr, multi_class, level) })
         }
+        #[inline]
+        pub unsafe fn stats_spell_gain_with_bonus(&self, multi_class: u8, level: u8) -> Option<u8> {
+            super::fns::stats_spell_gain_with_bonus().map(|f| unsafe { f(self.ptr, multi_class, level) })
+        }
     }
 
     #[repr(transparent)]
@@ -12298,6 +12397,10 @@ pub mod views {
         #[inline]
         pub unsafe fn tilt_camera(&self, deg: f32, impulse: i32) {
             if let Some(f) = super::fns::tilt_camera() { unsafe { f(self.ptr, deg, impulse) } }
+        }
+        #[inline]
+        pub unsafe fn set_dialog_camera_2(&self, state: u8, speaker: u32) {
+            if let Some(f) = super::fns::set_dialog_camera() { unsafe { f(self.ptr, state, speaker) } }
         }
     }
 
@@ -13157,6 +13260,30 @@ pub mod views {
 
     #[repr(transparent)]
     #[derive(Copy, Clone)]
+    pub struct CNWFeat {
+        pub ptr: isize,
+    }
+    impl CNWFeat {
+        #[inline]
+        pub const fn new(ptr: isize) -> Self { Self { ptr } }
+        #[inline]
+        pub const fn is_null(self) -> bool { self.ptr == 0 }
+        #[inline]
+        pub unsafe fn name(&self) -> u32 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::FeatName)) as *const u32) }
+        }
+        #[inline]
+        pub fn name_ptr(&self) -> *mut u32 {
+            (self.ptr + crate::builds::offset(super::LayoutId::FeatName)) as *mut u32
+        }
+        #[inline]
+        pub unsafe fn set_name(&self, val: u32) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::FeatName)) as *mut u32, val) };
+        }
+    }
+
+    #[repr(transparent)]
+    #[derive(Copy, Clone)]
     pub struct CNWItemProperty {
         pub ptr: isize,
     }
@@ -13332,6 +13459,10 @@ pub mod views {
         #[inline]
         pub unsafe fn rules_meta_magic_cost(&self, meta: u8) -> Option<u8> {
             super::fns::rules_meta_magic_cost().map(|f| unsafe { f(self.ptr, meta) })
+        }
+        #[inline]
+        pub unsafe fn rules_get_feat(&self, feat_id: u16) -> Option<isize> {
+            super::fns::rules_get_feat().map(|f| unsafe { f(self.ptr, feat_id) })
         }
         #[inline]
         pub unsafe fn ruleset_int_entry(&self, key: u64, fallback: i32) -> Option<i32> {
@@ -13780,6 +13911,18 @@ pub mod views {
             unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::ActionQueueBtnTarget)) as *mut u32, val) };
         }
         #[inline]
+        pub unsafe fn is_special_attack(&self) -> i32 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::ActionQueueBtnSpecialAttack)) as *const i32) }
+        }
+        #[inline]
+        pub fn is_special_attack_ptr(&self) -> *mut i32 {
+            (self.ptr + crate::builds::offset(super::LayoutId::ActionQueueBtnSpecialAttack)) as *mut i32
+        }
+        #[inline]
+        pub unsafe fn set_is_special_attack(&self, val: i32) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::ActionQueueBtnSpecialAttack)) as *mut i32, val) };
+        }
+        #[inline]
         pub unsafe fn action_type(&self) -> u16 {
             unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::ActionQueueBtnType)) as *const u16) }
         }
@@ -13955,6 +14098,70 @@ pub mod views {
         pub const fn new(ptr: isize) -> Self { Self { ptr } }
         #[inline]
         pub const fn is_null(self) -> bool { self.ptr == 0 }
+    }
+
+    #[repr(transparent)]
+    #[derive(Copy, Clone)]
+    pub struct CPanelPartyBar {
+        pub ptr: isize,
+    }
+    impl CPanelPartyBar {
+        #[inline]
+        pub const fn new(ptr: isize) -> Self { Self { ptr } }
+        #[inline]
+        pub const fn is_null(self) -> bool { self.ptr == 0 }
+        #[inline]
+        pub unsafe fn members(&self) -> isize {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::PartyBarMembers)) as *const isize) }
+        }
+        #[inline]
+        pub fn members_ptr(&self) -> *mut isize {
+            (self.ptr + crate::builds::offset(super::LayoutId::PartyBarMembers)) as *mut isize
+        }
+        #[inline]
+        pub unsafe fn set_members(&self, val: isize) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::PartyBarMembers)) as *mut isize, val) };
+        }
+        #[inline]
+        pub unsafe fn member_count(&self) -> i32 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::PartyBarMemberCount)) as *const i32) }
+        }
+        #[inline]
+        pub fn member_count_ptr(&self) -> *mut i32 {
+            (self.ptr + crate::builds::offset(super::LayoutId::PartyBarMemberCount)) as *mut i32
+        }
+        #[inline]
+        pub unsafe fn set_member_count(&self, val: i32) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::PartyBarMemberCount)) as *mut i32, val) };
+        }
+    }
+
+    #[repr(transparent)]
+    #[derive(Copy, Clone)]
+    pub struct CPanelPartyMember {
+        pub ptr: isize,
+    }
+    impl CPanelPartyMember {
+        #[inline]
+        pub const fn new(ptr: isize) -> Self { Self { ptr } }
+        #[inline]
+        pub const fn is_null(self) -> bool { self.ptr == 0 }
+        #[inline]
+        pub unsafe fn object_id(&self) -> u32 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::PartyMemberObjectId)) as *const u32) }
+        }
+        #[inline]
+        pub fn object_id_ptr(&self) -> *mut u32 {
+            (self.ptr + crate::builds::offset(super::LayoutId::PartyMemberObjectId)) as *mut u32
+        }
+        #[inline]
+        pub unsafe fn set_object_id(&self, val: u32) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::PartyMemberObjectId)) as *mut u32, val) };
+        }
+        #[inline]
+        pub unsafe fn party_member_portrait_click(&self) {
+            if let Some(f) = super::fns::party_member_portrait_click() { unsafe { f(self.ptr) } }
+        }
     }
 
     #[repr(transparent)]
@@ -14641,6 +14848,18 @@ pub mod views {
             unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::TwoDimItemPropCastSpell)) as *mut isize, val) };
         }
         #[inline]
+        pub unsafe fn spell_schools(&self) -> isize {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::TwoDimSpellSchools)) as *const isize) }
+        }
+        #[inline]
+        pub fn spell_schools_ptr(&self) -> *mut isize {
+            (self.ptr + crate::builds::offset(super::LayoutId::TwoDimSpellSchools)) as *mut isize
+        }
+        #[inline]
+        pub unsafe fn set_spell_schools(&self, val: isize) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::TwoDimSpellSchools)) as *mut isize, val) };
+        }
+        #[inline]
         pub unsafe fn keymap(&self) -> isize {
             unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::TwoDimKeymap)) as *const isize) }
         }
@@ -14651,6 +14870,18 @@ pub mod views {
         #[inline]
         pub unsafe fn set_keymap(&self, val: isize) {
             unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::TwoDimKeymap)) as *mut isize, val) };
+        }
+        #[inline]
+        pub unsafe fn actions(&self) -> isize {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::TwoDimActions)) as *const isize) }
+        }
+        #[inline]
+        pub fn actions_ptr(&self) -> *mut isize {
+            (self.ptr + crate::builds::offset(super::LayoutId::TwoDimActions)) as *mut isize
+        }
+        #[inline]
+        pub unsafe fn set_actions(&self, val: isize) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::TwoDimActions)) as *mut isize, val) };
         }
         #[inline]
         pub unsafe fn visual_effects(&self) -> isize {
@@ -19995,6 +20226,12 @@ pub mod fns {
         let p = crate::symbols::resolve_sym(super::SymId::NkWindowIsAnyHovered);
         if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), NkWindowIsAnyHoveredFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
     }
+    pub type NkTooltipFn = unsafe extern "C" fn(isize, isize) -> ();
+    #[inline]
+    pub fn nk_tooltip() -> Option<NkTooltipFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::NkTooltip);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), NkTooltipFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
     pub type NkSdlCopyEventFn = unsafe extern "C" fn(isize) -> ();
     #[inline]
     pub fn nk_sdl_copy_event() -> Option<NkSdlCopyEventFn> {
@@ -20140,6 +20377,12 @@ pub mod fns {
     pub fn gui_man_show_tooltip_text() -> Option<GuiManShowTooltipTextFn> {
         let p = crate::symbols::resolve_sym(super::SymId::GuiManShowTooltipText);
         if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), GuiManShowTooltipTextFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type GuiManHideTooltipTextFn = unsafe extern "C" fn(isize) -> ();
+    #[inline]
+    pub fn gui_man_hide_tooltip_text() -> Option<GuiManHideTooltipTextFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::GuiManHideTooltipText);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), GuiManHideTooltipTextFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
     }
     pub type GuiManHandleKeyPressFn = unsafe extern "C" fn(isize, i32) -> i32;
     #[inline]
@@ -20939,6 +21182,12 @@ pub mod fns {
         let p = crate::symbols::resolve_sym(super::SymId::TiltCamera);
         if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), TiltCameraFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
     }
+    pub type SetDialogCameraFn = unsafe extern "C" fn(isize, u8, u32) -> ();
+    #[inline]
+    pub fn set_dialog_camera() -> Option<SetDialogCameraFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::SetDialogCamera);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), SetDialogCameraFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
     pub type UpdateDriveModeFn = unsafe extern "C" fn(isize) -> ();
     #[inline]
     pub fn update_drive_mode() -> Option<UpdateDriveModeFn> {
@@ -21721,6 +21970,12 @@ pub mod fns {
         let p = crate::symbols::resolve_sym(super::SymId::RulesMetaMagicCost);
         if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), RulesMetaMagicCostFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
     }
+    pub type RulesGetFeatFn = unsafe extern "C" fn(isize, u16) -> isize;
+    #[inline]
+    pub fn rules_get_feat() -> Option<RulesGetFeatFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::RulesGetFeat);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), RulesGetFeatFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
     pub type SpellGetLevelFn = unsafe extern "C" fn(isize, u8) -> u8;
     #[inline]
     pub fn spell_get_level() -> Option<SpellGetLevelFn> {
@@ -21732,6 +21987,12 @@ pub mod fns {
     pub fn stats_spell_min_ability_met() -> Option<StatsSpellMinAbilityMetFn> {
         let p = crate::symbols::resolve_sym(super::SymId::StatsSpellMinAbilityMet);
         if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), StatsSpellMinAbilityMetFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type StatsSpellGainWithBonusFn = unsafe extern "C" fn(isize, u8, u8) -> u8;
+    #[inline]
+    pub fn stats_spell_gain_with_bonus() -> Option<StatsSpellGainWithBonusFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::StatsSpellGainWithBonus);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), StatsSpellGainWithBonusFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
     }
     pub type SpellActionTargetCtorFn = unsafe extern "C" fn(isize) -> isize;
     #[inline]
@@ -22406,6 +22667,18 @@ pub mod fns {
     pub fn send_input_cancel_action() -> Option<SendInputCancelActionFn> {
         let p = crate::symbols::resolve_sym(super::SymId::SendInputCancelAction);
         if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), SendInputCancelActionFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type SendInputAttackFn = unsafe extern "C" fn(isize, u32) -> ();
+    #[inline]
+    pub fn send_input_attack() -> Option<SendInputAttackFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::SendInputAttack);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), SendInputAttackFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type PartyMemberPortraitClickFn = unsafe extern "C" fn(isize) -> ();
+    #[inline]
+    pub fn party_member_portrait_click() -> Option<PartyMemberPortraitClickFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::PartyMemberPortraitClick);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), PartyMemberPortraitClickFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
     }
     pub type AurPrintStringFn = unsafe extern "C" fn(*mut u8, i32, i32, f32, f32, f32, f32, *mut u8) -> ();
     #[inline]
@@ -23260,6 +23533,13 @@ impl crate::hooks::HookManager {
     pub unsafe fn chain_nk_window_is_any_hovered(&mut self, handler: fns::NkWindowIsAnyHoveredFn, priority: i32) -> *mut fns::NkWindowIsAnyHoveredFn {
         self.chain_sym(SymId::NkWindowIsAnyHovered, handler as *const () as usize as isize, priority) as *mut fns::NkWindowIsAnyHoveredFn
     }
+    pub unsafe fn install_nk_tooltip(&mut self, handler: fns::NkTooltipFn) -> Option<fns::NkTooltipFn> {
+        let t = self.install_sym(SymId::NkTooltip, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::NkTooltipFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_nk_tooltip(&mut self, handler: fns::NkTooltipFn, priority: i32) -> *mut fns::NkTooltipFn {
+        self.chain_sym(SymId::NkTooltip, handler as *const () as usize as isize, priority) as *mut fns::NkTooltipFn
+    }
     pub unsafe fn install_nk_sdl_copy_event(&mut self, handler: fns::NkSdlCopyEventFn) -> Option<fns::NkSdlCopyEventFn> {
         let t = self.install_sym(SymId::NkSdlCopyEvent, handler as *const () as usize as isize);
         if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::NkSdlCopyEventFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
@@ -23420,6 +23700,13 @@ impl crate::hooks::HookManager {
     }
     pub unsafe fn chain_gui_man_show_tooltip_text(&mut self, handler: fns::GuiManShowTooltipTextFn, priority: i32) -> *mut fns::GuiManShowTooltipTextFn {
         self.chain_sym(SymId::GuiManShowTooltipText, handler as *const () as usize as isize, priority) as *mut fns::GuiManShowTooltipTextFn
+    }
+    pub unsafe fn install_gui_man_hide_tooltip_text(&mut self, handler: fns::GuiManHideTooltipTextFn) -> Option<fns::GuiManHideTooltipTextFn> {
+        let t = self.install_sym(SymId::GuiManHideTooltipText, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::GuiManHideTooltipTextFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_gui_man_hide_tooltip_text(&mut self, handler: fns::GuiManHideTooltipTextFn, priority: i32) -> *mut fns::GuiManHideTooltipTextFn {
+        self.chain_sym(SymId::GuiManHideTooltipText, handler as *const () as usize as isize, priority) as *mut fns::GuiManHideTooltipTextFn
     }
     pub unsafe fn install_gui_man_handle_key_press(&mut self, handler: fns::GuiManHandleKeyPressFn) -> Option<fns::GuiManHandleKeyPressFn> {
         let t = self.install_sym(SymId::GuiManHandleKeyPress, handler as *const () as usize as isize);
@@ -24352,6 +24639,13 @@ impl crate::hooks::HookManager {
     pub unsafe fn chain_tilt_camera(&mut self, handler: fns::TiltCameraFn, priority: i32) -> *mut fns::TiltCameraFn {
         self.chain_sym(SymId::TiltCamera, handler as *const () as usize as isize, priority) as *mut fns::TiltCameraFn
     }
+    pub unsafe fn install_set_dialog_camera(&mut self, handler: fns::SetDialogCameraFn) -> Option<fns::SetDialogCameraFn> {
+        let t = self.install_sym(SymId::SetDialogCamera, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::SetDialogCameraFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_set_dialog_camera(&mut self, handler: fns::SetDialogCameraFn, priority: i32) -> *mut fns::SetDialogCameraFn {
+        self.chain_sym(SymId::SetDialogCamera, handler as *const () as usize as isize, priority) as *mut fns::SetDialogCameraFn
+    }
     pub unsafe fn install_update_drive_mode(&mut self, handler: fns::UpdateDriveModeFn) -> Option<fns::UpdateDriveModeFn> {
         let t = self.install_sym(SymId::UpdateDriveMode, handler as *const () as usize as isize);
         if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::UpdateDriveModeFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
@@ -25227,6 +25521,13 @@ impl crate::hooks::HookManager {
     pub unsafe fn chain_rules_meta_magic_cost(&mut self, handler: fns::RulesMetaMagicCostFn, priority: i32) -> *mut fns::RulesMetaMagicCostFn {
         self.chain_sym(SymId::RulesMetaMagicCost, handler as *const () as usize as isize, priority) as *mut fns::RulesMetaMagicCostFn
     }
+    pub unsafe fn install_rules_get_feat(&mut self, handler: fns::RulesGetFeatFn) -> Option<fns::RulesGetFeatFn> {
+        let t = self.install_sym(SymId::RulesGetFeat, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::RulesGetFeatFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_rules_get_feat(&mut self, handler: fns::RulesGetFeatFn, priority: i32) -> *mut fns::RulesGetFeatFn {
+        self.chain_sym(SymId::RulesGetFeat, handler as *const () as usize as isize, priority) as *mut fns::RulesGetFeatFn
+    }
     pub unsafe fn install_spell_get_level(&mut self, handler: fns::SpellGetLevelFn) -> Option<fns::SpellGetLevelFn> {
         let t = self.install_sym(SymId::SpellGetLevel, handler as *const () as usize as isize);
         if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::SpellGetLevelFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
@@ -25240,6 +25541,13 @@ impl crate::hooks::HookManager {
     }
     pub unsafe fn chain_stats_spell_min_ability_met(&mut self, handler: fns::StatsSpellMinAbilityMetFn, priority: i32) -> *mut fns::StatsSpellMinAbilityMetFn {
         self.chain_sym(SymId::StatsSpellMinAbilityMet, handler as *const () as usize as isize, priority) as *mut fns::StatsSpellMinAbilityMetFn
+    }
+    pub unsafe fn install_stats_spell_gain_with_bonus(&mut self, handler: fns::StatsSpellGainWithBonusFn) -> Option<fns::StatsSpellGainWithBonusFn> {
+        let t = self.install_sym(SymId::StatsSpellGainWithBonus, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::StatsSpellGainWithBonusFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_stats_spell_gain_with_bonus(&mut self, handler: fns::StatsSpellGainWithBonusFn, priority: i32) -> *mut fns::StatsSpellGainWithBonusFn {
+        self.chain_sym(SymId::StatsSpellGainWithBonus, handler as *const () as usize as isize, priority) as *mut fns::StatsSpellGainWithBonusFn
     }
     pub unsafe fn install_spell_action_target_ctor(&mut self, handler: fns::SpellActionTargetCtorFn) -> Option<fns::SpellActionTargetCtorFn> {
         let t = self.install_sym(SymId::SpellActionTargetCtor, handler as *const () as usize as isize);
@@ -26017,6 +26325,20 @@ impl crate::hooks::HookManager {
     }
     pub unsafe fn chain_send_input_cancel_action(&mut self, handler: fns::SendInputCancelActionFn, priority: i32) -> *mut fns::SendInputCancelActionFn {
         self.chain_sym(SymId::SendInputCancelAction, handler as *const () as usize as isize, priority) as *mut fns::SendInputCancelActionFn
+    }
+    pub unsafe fn install_send_input_attack(&mut self, handler: fns::SendInputAttackFn) -> Option<fns::SendInputAttackFn> {
+        let t = self.install_sym(SymId::SendInputAttack, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::SendInputAttackFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_send_input_attack(&mut self, handler: fns::SendInputAttackFn, priority: i32) -> *mut fns::SendInputAttackFn {
+        self.chain_sym(SymId::SendInputAttack, handler as *const () as usize as isize, priority) as *mut fns::SendInputAttackFn
+    }
+    pub unsafe fn install_party_member_portrait_click(&mut self, handler: fns::PartyMemberPortraitClickFn) -> Option<fns::PartyMemberPortraitClickFn> {
+        let t = self.install_sym(SymId::PartyMemberPortraitClick, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::PartyMemberPortraitClickFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_party_member_portrait_click(&mut self, handler: fns::PartyMemberPortraitClickFn, priority: i32) -> *mut fns::PartyMemberPortraitClickFn {
+        self.chain_sym(SymId::PartyMemberPortraitClick, handler as *const () as usize as isize, priority) as *mut fns::PartyMemberPortraitClickFn
     }
     pub unsafe fn install_aur_print_string(&mut self, handler: fns::AurPrintStringFn) -> Option<fns::AurPrintStringFn> {
         let t = self.install_sym(SymId::AurPrintString, handler as *const () as usize as isize);

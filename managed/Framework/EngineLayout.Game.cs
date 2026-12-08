@@ -464,6 +464,9 @@ public static unsafe partial class EngineLayout
     /// <summary>CTwoDimArrays -&gt; <c>iprp_spells.2da</c> (<c>+0x148</c> on both builds; read by
     /// <c>CNWCItem::GetActivePropertySpellID</c>, Linux nm @0x7cdaa0 / Windows rva 0x83d6d0).</summary>
     public static readonly int TwoDimItemPropCastSpell = Field<IntPtr>("CTwoDimArrays", "itemPropCastSpell");
+    /// <summary>CTwoDimArrays -&gt; <c>SpellSchools.2DA</c> (<c>+0x290</c> on both builds; stored by
+    /// <c>CTwoDimArrays::Load2DArrays</c>, Linux @0x12c2d81 / Windows @0x1402b5075).</summary>
+    public static readonly int TwoDimSpellSchools = Field<IntPtr>("CTwoDimArrays", "spellSchools");
     /// <summary>CNWSpellArray: spell count and contiguous <c>CNWSpell</c> record array (<c>+0x0</c> / <c>+0x8</c> on
     /// both builds; <c>CNWSpellArray::GetSpell</c>, Linux nm @0x11ba3c0 / Windows rva 0x2af4a0).</summary>
     public static readonly int SpellArrayCount = Field<int>("CNWSpellArray", "count");
@@ -494,6 +497,9 @@ public static unsafe partial class EngineLayout
     /// <c>SetInventoryVisible</c> adds and removes under the tag "Equip" (Linux nm @0x68e760 <c>this+0x368</c>,
     /// Windows rva 0x857cd0 <c>this+0x308</c>).</summary>
     public static readonly int InvEquipPanel = Field<CX.Engine.CPanelInvEquip>("CPanelInventory", "equipPanel", embedded: true);
+    /// <summary>CGuiInvbox: the id of the item currently hovered in a multi-cell inventory box (<c>OBJECT_INVALID</c>
+    /// when none; <c>CGuiMultiInvbox::HandleMouseoverHilite</c> writes Linux <c>+0x180</c>, Windows <c>+0x170</c>).</summary>
+    public static readonly int InvboxHoveredId = Field<uint>("CGuiInvbox", "hoveredId");
     /// <summary>CGuiInvbox: the id of the item the box holds, <c>OBJECT_INVALID</c> when empty (<c>RemoveItem</c> @0x791240
     /// writes it). The slot update reads it as <c>GetItemByID(box+0x184)</c> on Linux (nm @0x89dd90), <c>box+0x174</c> on
     /// Windows (rva 0x7b3f30).</summary>
@@ -807,6 +813,9 @@ public static unsafe partial class EngineLayout
     public static readonly int DomainName = Field<uint>("CNWDomain", "name");
     /// <inheritdoc cref="DomainStride"/>
     public static readonly int DomainSpells = Field<uint>("CNWDomain", "spells", count: 10);
+
+    /// <summary>CNWFeat: TLK name strref at <c>+0x0</c> on both builds (<c>CNWFeat::GetNameText</c>, Linux nm @0x11ad670 / Windows rva 0x2a12d0).</summary>
+    public static readonly int FeatName = Field<uint>("CNWFeat", "name");
 
     /// <summary>CNWSpell: TLK name/desc, school, target bitmask, innate level, master spell, allowed metamagic, hostile flag.</summary>
     public static readonly int SpellName = Field<uint>("CNWSpell", "name");

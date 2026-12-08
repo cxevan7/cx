@@ -74,6 +74,8 @@ public sealed unsafe partial class InventoryService : IExtenderService
 
         _inv.Act = OnAction;
         _inv.NameOf = InventoryNative.Name;
+        _inv.TipOf = InventoryNative.ItemTooltip;
+        _inv.SuppressItemTip = Cards.CardService.CoversItem;
         _inv.Targeting = static () => TargetFire.Live() != IntPtr.Zero;
         _inv.HoverItem = InventoryNative.PriceInStore;
         _inv.StoreDrag = InventoryNative.StoreDrag;
@@ -93,6 +95,7 @@ public sealed unsafe partial class InventoryService : IExtenderService
             _textPx = tp; _smallPx = sp; _typeface = face;
         }
         _ready = true;
+        RustHost.InvSetArmed(true);
         log.Info($"InventoryService: armed ({(InventoryKnobs.Enabled.V ? "replacing the stock panel" : "off -- inventory.enabled")})");
     }
 
@@ -128,6 +131,16 @@ public sealed unsafe partial class InventoryService : IExtenderService
         return _inv.Open;
     }
 
+    /// <summary>The item currently hovered in the CX inventory or loot pane and its screen rect (for rich cards). Zero-alloc.</summary>
+    internal static bool TryGetHoveredItem(out uint oid, out float x, out float y, out float w, out float h)
+    {
+        oid = InventoryModel.Invalid; x = y = w = h = 0f;
+        if (!GameGate.InGame || Native.ModalPanelUp() || _window == null) return false;
+        if (!RustHost.UiMouseState(out int mx, out int my)) return false;
+        if (UiHost.HitTest(mx, my) != _window || _window.CoveredByNui(UiInputService.NuiCovers(mx, my))) return false;
+        return _inv.TryGetHoveredItem(mx, my, out oid, out x, out y, out w, out h);
+    }
+
     /// <summary>The master flipped: an open CX window closes (and tells the server) on its next frame, so the stock panel
     /// owns the next open. Deferred: a server policy flips knobs from inside the inbound message handler, where a send
     /// would re-enter the live <c>CNWCMessage</c>.</summary>
@@ -139,10 +152,7 @@ public sealed unsafe partial class InventoryService : IExtenderService
     /// open is one of these (the container message shows the panel before it turns container mode on). Anything else is
     /// the stock panel's.</summary>
     internal static bool Ours(IntPtr panel, int show, uint oid)
-    {
-        if (!_ready || !InventoryNative.IsMyPanel(panel)) return false;
-        return InventoryKnobs.Enabled.V && (oid == InventoryModel.Invalid || oid == InventoryNative.PlayerId());
-    }
+        => _ready && RustHost.InvOurs(panel, show, oid);
 
     /// <summary><c>SetInventoryVisible(show, notify, oid)</c> on the player's panel. A player-initiated open (notify set)
     /// while the CX window is up is the key pressed again -- <c>ToggleDisplay</c> reads the stock panel's visible flag,
@@ -368,10 +378,10 @@ public sealed unsafe partial class InventoryService : IExtenderService
         _inv.LootView(out int first, out int last);
         int want = m.Want(first, last, now, Ticks(DwellSec));
         if (want < 0) return;
-        int fwd = ((want - m.EnginePage) % m.Pages + m.Pages) % m.Pages, back = m.Pages - fwd;
+        RustHost.InvLootStepPlan(m.EnginePage, want, m.Pages, out bool bounce, out bool forward, out int steps);
         _log?.Info($"[inv] loot page {m.EnginePage} -> {want}");
-        if (fwd == 0) { InventoryNative.LootStep(panel, true); InventoryNative.LootStep(panel, false); }
-        else for (int i = Math.Min(fwd, back); i > 0; i--) InventoryNative.LootStep(panel, fwd <= back);
+        if (bounce) { InventoryNative.LootStep(panel, true); InventoryNative.LootStep(panel, false); }
+        else for (int i = 0; i < steps; i++) InventoryNative.LootStep(panel, forward);
         m.Ask(want, now);
     }
 
@@ -484,10 +494,13 @@ public sealed unsafe partial class InventoryService : IExtenderService
     private static void DrawTip()
     {
         if (!_inv.Open || !GameGate.InGame || _text == null || _small == null || Native.ModalPanelUp()) return;
+        Skin? skin = null;
+        if (Theme.IsNative && _skin.Arm(_log, "")) { _skin.Begin(); skin = _skin; }
         VertexBatch b = _inv.TipBatch ??= new VertexBatch(_text.SolidU, _text.SolidV);
         b.Reset(_text.SolidU, _text.SolidV);
         b.Outline = Halo;
-        _inv.DrawTip(b, _small);
+        _inv.DrawTip(b, _small, TextRig.ViewportW, TextRig.ViewportH, skin);
+        skin?.Flush();
         TextRig.DrawBatch(b.AsSpan(), b.VertexCount);
     }
 

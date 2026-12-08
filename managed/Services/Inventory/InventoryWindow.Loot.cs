@@ -149,17 +149,17 @@ internal sealed partial class InventoryWindow
         return new InvAction(InvActKind.Put, oid, X: x, Y: y, Other: Loot.Oid);
     }
 
-    /// <summary>The loot pane's title: the server's label, else the container's name with its colour codes stripped (once per
-    /// name: the draw asks every frame), else the TLK's word.</summary>
+    /// <summary>The loot pane's title: the server's label, else the container's name decoded with inline colour tokens
+    /// intact (once per name: the draw asks every frame), else the TLK's word.</summary>
     private string LootTitle()
     {
         if (_lootLabel.Length > 0) return _lootLabel;
         if (Loot.Title.Length == 0) return _containerWord;
-        if (!ReferenceEquals(Loot.Title, _titleRaw)) { _titleRaw = Loot.Title; _titlePlain = Nameplate.PlateLayout.StripColours(_titleRaw, out _); }
-        return _titlePlain;
+        if (!ReferenceEquals(Loot.Title, _titleRaw)) { _titleRaw = Loot.Title; _titleDecoded = ColorTokens.DecodeEngineText(_titleRaw); }
+        return _titleDecoded;
     }
 
-    private string _titleRaw = "", _titlePlain = "";
+    private string _titleRaw = "", _titleDecoded = "";
     private const string TakeAllText = "Take all";
 
     /// <summary>Double-click or Ctrl+click on a loot item: into the backpack wherever the server finds room.</summary>
@@ -196,12 +196,7 @@ internal sealed partial class InventoryWindow
             _taken++; _takeOid = InventoryModel.Invalid;
         }
         if (now < _takeNext) return;
-        int next = -1;
-        for (int i = 0; i < Loot.Count; i++)
-        {
-            ref InvItem it = ref Loot.Items[i];
-            if (next < 0 || it.Y < Loot.Items[next].Y || it.Y == Loot.Items[next].Y && it.X < Loot.Items[next].X) next = i;
-        }
+        int next = RustHost.InvPickReadingOrder(Loot.FillRects());
         if (next < 0)
         {
             for (int p = 0; p < Loot.Pages; p++) if (Loot.Blank(p)) { Loot.Touch(p); return; }

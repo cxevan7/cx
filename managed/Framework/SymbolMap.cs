@@ -408,6 +408,10 @@ internal static unsafe class SymbolMap
     /// above. NUI draws over our below-NUI windows, so it must get the click too.</summary>
     [Fn("int(IntPtr ctx)")]
     public const string NkWindowIsAnyHovered = "nk_window_is_any_hovered";
+    /// <summary><c>void nk_tooltip(nk_context*, const char*)</c> @0xe01b00 (Windows rva 0xa91180) -- nuklear's tooltip
+    /// entry point. Hooked by <c>CardService</c> so stock NUI tooltips stand down while a rich card covers the element.</summary>
+    [Fn("void(IntPtr ctx, IntPtr text)")]
+    public const string NkTooltip = "nk_tooltip";
     /// <summary><c>void nk_sdl_copy_event(SDL_Event*)</c> -- nuklear's own event feed, normally reached via
     /// <c>CExoInput::AddEvent</c>. Swallowing an event at <c>WinMessageHandler</c> starves it, so a swallowed
     /// pointer motion is handed here directly to keep <see cref="NkWindowIsAnyHovered"/> answering live.</summary>
@@ -546,6 +550,9 @@ internal static unsafe class SymbolMap
     /// text bubble's text, positions it by the mouse and activates it. alloy.hitcheck's tooltip probe chains it.</summary>
     [Fn("void(IntPtr self, IntPtr text, int instant)")]
     public const string GuiManShowTooltipText = "_ZN7CGuiMan15ShowTooltipTextERK10CExoStringi";
+    /// <summary><c>CGuiMan::HideTooltipText()</c>: hides the live tooltip text bubble.</summary>
+    [Fn("void(CGuiMan this)")]
+    public const string GuiManHideTooltipText = "_ZN7CGuiMan15HideTooltipTextEv";
     /// <summary><c>CGuiMan::HandleKeyPress(int)</c> @0x57e060: hands an engine key code to the keyboard-capture
     /// object's own <c>HandleKeyPress</c> virtual. <see cref="CX.Alloy.Db.EditSelect"/> deletes a selection through it,
     /// one backspace at a time, so every edit subclass's own key handling runs.</summary>
@@ -1488,6 +1495,12 @@ internal static unsafe class SymbolMap
     /// <inheritdoc cref="TurnCamera"/>
     [Fn("void(CNWCModule this, float deg, int impulse)")]
     public const string TiltCamera = "_ZN10CNWCModule10TiltCameraEfi";
+    /// <summary><c>CNWCModule::SetDialogCamera(uchar state, uint speaker)</c> @0x7da240 (Windows rva 0x7cfa90) --
+    /// enters (state=1), exits (state=2), or clears (state=0) the engine's dialog framing camera
+    /// (<see cref="EngineLayout.ModuleDialogCamera"/>). Hooked by MouseLook so Action Camera stays in player control
+    /// instead of snapping into dialogue camera mode.</summary>
+    [Fn("void(CNWCModule this, byte state, uint speaker)")]
+    public const string SetDialogCamera = "_ZN10CNWCModule15SetDialogCameraEhj";
     /// <summary><c>CClientExoAppInternal::UpdateDriveMode()</c> @0x65f780 -- the per-frame drive step: the key
     /// booleans at +0x1b8.. and the "input changed" latch at +0x1b0, the wire heading off the player creature's
     /// orientation (<c>round(atan2 * 10)</c>), <c>DriveControl</c> on the latch or the 500 ms keep-alive, then the
@@ -2215,15 +2228,22 @@ internal static unsafe class SymbolMap
     /// <summary><c>CNWCCreature::PerformCastSpellLikeAbility</c> (Linux nm @0x728ba0, Windows rva 0x804e20).</summary>
     [Fn("void(CNWCCreature this, uint spellId, byte casterLevel, uint targetOid, VectorArg pos)")]
     public const string PerformCastSla = "_ZN12CNWCCreature27PerformCastSpellLikeAbilityEjhj6Vector";
-    /// <summary><c>CNWRules::GetMetaMagicLevelCost(uchar)</c>: live ruleset.2da metamagic slot cost.</summary>
+    /// <summary><c>CNWRules::GetMetaMagicLevelCost(uchar)</c>: live ruleset.2da metamagic slot cost (signed byte).</summary>
     [Fn("byte(CNWRules this, byte meta)")]
     public const string RulesMetaMagicCost = "_ZN8CNWRules21GetMetaMagicLevelCostEh";
+    /// <summary><c>CNWRules::GetFeat(ushort featId)</c>: returns live <c>CNWFeat*</c> from <c>feat.2da</c> or null (Linux nm @0x11af4d0, Windows export rva 0x2a3bd0).</summary>
+    [Fn("IntPtr(CNWRules this, ushort featId)")]
+    public const string RulesGetFeat = "_ZN8CNWRules7GetFeatEt";
     /// <summary><c>CNWSpell::GetSpellLevel(uchar classId)</c>: handles custom classes.2da spell table columns.</summary>
     [Fn("byte(CNWSpell this, byte classId)")]
     public const string SpellGetLevel = "_ZN8CNWSpell13GetSpellLevelEh";
     /// <summary><c>CNWCCreatureStats::GetSpellMinAbilityMet(uchar multiClass, uchar level)</c> (returns <c>bool</c>).</summary>
     [Fn("byte(CNWCCreatureStats this, byte multiClass, byte level)")]
     public const string StatsSpellMinAbilityMet = "_ZN17CNWCCreatureStats21GetSpellMinAbilityMetEhh";
+    /// <summary><c>CNWCCreatureStats::GetSpellGainWithBonus(uchar multiClass, uchar level)</c> (Linux nm @0x749930,
+    /// Windows rva 0x7f6b20): live spell gain including <c>cls_spgn_*.2da</c>, prestige caster progression, and bonuses.</summary>
+    [Fn("byte(CNWCCreatureStats this, byte multiClass, byte level)")]
+    public const string StatsSpellGainWithBonus = "_ZN17CNWCCreatureStats21GetSpellGainWithBonusEhh";
     /// <summary><c>CGuiSpellActionTarget::CGuiSpellActionTarget()</c> (Linux nm @0x6e7e00, Windows rva 0x704290).</summary>
     [Fn("IntPtr(IntPtr self)")]
     public const string SpellActionTargetCtor = "_ZN21CGuiSpellActionTargetC2Ev";
@@ -2697,6 +2717,14 @@ internal static unsafe class SymbolMap
     /// What <c>CPanelActionQueue::HandleActionClick</c> sends when a player cancels an action-queue icon.</summary>
     [Fn("void(IntPtr msg, ushort actionType, ushort groupId)")]
     public const string SendInputCancelAction = "_ZN11CNWCMessage36SendPlayerToServerInput_CancelActionEtt";
+    /// <summary><c>..._Attack(uint oid)</c> @0x7ff5f0 (rva 0x7bf180), major 6 minor 2. What
+    /// <c>CNWCCreature::PerformAttack</c> and <c>PerformDefaultActionOnCreature</c> send to attack a target.</summary>
+    [Fn("void(IntPtr msg, uint oid)")]
+    public const string SendInputAttack = "_ZN11CNWCMessage30SendPlayerToServerInput_AttackEj";
+    /// <summary><c>CPanelPartyMember::HandlePortraitClick()</c> @0x699820 (rva 0x852390) -- left-click callback on a
+    /// party bar portrait; without Ctrl notifies the server and opens a /tell prompt for PCs.</summary>
+    [Fn("void(CPanelPartyMember this)")]
+    public const string PartyMemberPortraitClick = "_ZN17CPanelPartyMember19HandlePortraitClickEv";
 
     // ---- the engine's debug string layer ----
     /// <summary><c>AurPrintString(const char* text, int col, int row, float r, float g, float b, float a, const char*
@@ -3034,6 +3062,7 @@ internal static unsafe class SymbolMap
         [GuiObjectHitCheck] = Nm("?GuiObjectHitCheck@CGuiMan@@QEAAPEAVCGuiObject@@HHHH@Z"),
         [GuiManHandleGuiTimer] = Nm("?HandleGuiTimer@CGuiMan@@QEAAXH@Z"),
         [GuiManShowTooltipText] = Nm("?ShowTooltipText@CGuiMan@@QEAAXAEBVCExoString@@H@Z"),
+        [GuiManHideTooltipText] = Nm("?HideTooltipText@CGuiMan@@QEAAXXZ"),
         [AurPartTriggerCreate] = Nm("?AurPartTriggerCreate@@YAPEAVPartTrigger@@PEAVCAurScene@@PEAVVector@@HHPEAMPEAX@Z"),
         [AurPartTriggerDelete] = Nm("?AurPartTriggerDelete@@YAXPEAVCAurScene@@PEAVPartTrigger@@@Z"),
         [AurPartTriggerReleaseMemory] = Nm("?AurPartTriggerReleaseMemory@@YAXPEAVPartTrigger@@@Z"),
@@ -3236,6 +3265,7 @@ internal static unsafe class SymbolMap
         // +0x280) with tools/ghidra/ScanOffsets.java -- bodies decompile identical to Linux, vtable slots -8.
         [TurnCamera] = At(),
         [TiltCamera] = At(),
+        [SetDialogCamera] = At(),   // dialog message handler (0x7962f0) callee; writes CNWCModule+0x258 (docs/engine-layout.md)
         [UpdateDriveMode] = At(),   // the one function carrying both 499999 and 250000 (ScanOffsets)
         [WalkUpdateLocation] = At(),   // the one function with both "RUNDIST" and "WALKDIST" (StringRefs)
         [TestDirectLine] = At(),       // WalkPlayerToPoint's 7-slot line-test callee (docs/windows-symbols.md)
@@ -3344,6 +3374,7 @@ internal static unsafe class SymbolMap
         [NuiArrayIndex] = At(),           // DATA: the global the inlined Set/GetArrayIndex touch; the list draw at rva 0x73e9d0 writes first+i, then -1
         [NkTexNull] = At(),               // DATA: the `movaps xmm0,[rip]` into the convert config at +0x18
         [NkWindowIsAnyHovered] = Hole("nuklear is not exported by nwmain.exe"),
+        [NkTooltip] = At(),
         [NuiStatefulWidgetVtbl] = At(),   // RTTI type descriptor -> COL -> vftable
         [NuiWidgetRender] = At(),         // Widget / StatefulWidget RTTI vftable slot 4 (docs/windows-symbols.md)
         [Nuklear] = At(),                 // DATA: the `mov rax,[rip]` whose +0x5088 takes the frame's delta time
@@ -3524,8 +3555,10 @@ internal static unsafe class SymbolMap
         [PerformCastSpell]         = At(),
         [PerformCastSla]           = At(),
         [RulesMetaMagicCost]       = Nm("?GetMetaMagicLevelCost@CNWRules@@QEAAEE@Z"),
+        [RulesGetFeat]             = Nm("?GetFeat@CNWRules@@QEAAPEAVCNWFeat@@G@Z"),
         [SpellGetLevel]            = Nm("?GetSpellLevel@CNWSpell@@QEAAEE@Z"),
         [StatsSpellMinAbilityMet]  = At(),
+        [StatsSpellGainWithBonus]  = At(),
         [SpellActionTargetCtor]    = At(),
         [SpellActionTargetActivate] = At(),
         [SpellInfoPanelCtor]       = At(),
@@ -3667,6 +3700,8 @@ internal static unsafe class SymbolMap
         [SendInputSplitItem]     = At(),   // 6 / 23
         [SendInputMergeItem]     = At(),   // 6 / 22
         [SendInputCancelAction]  = At(),   // 6 / 20
+        [SendInputAttack]        = At(),   // 6 / 2
+        [PartyMemberPortraitClick] = At(), // PB_PNL_MEMBER ctor +0x120 callback; member oid at +0x328
 
         // ---- the camera seam ---- both name-exported (Camera and CNWTileSet are in nwmain.exe's export table,
         // confirmed against it: ?RenderScene@Camera@@UEAAXXZ and ?GetEnvMapResRef@CNWTileSet@@QEAA?AVCResRef@@XZ).

@@ -158,6 +158,7 @@ public sealed unsafe partial class AlloyRenderer
         // the GL pair stays for CPU geometry (frusta, light bins); the world's draws and depth readers take the fold
         Matrix4x4 projZ = WorldDepth.Fold(proj);
         _projMtx = projZ;   // #347: what a spliced stock file reads as m_proj
+        SetEngineView(in view);
         Matrix4x4 vp = view * proj;
         // every froxel input comes off THIS pass's projection, never the capture side (see TryPerspective)
         bool perspective = AlloyLights.TryPerspective(proj, out float p00, out float p11,
@@ -374,15 +375,21 @@ public sealed unsafe partial class AlloyRenderer
         float vw = viewport[2], vh = viewport[3];
         float minx = vw, miny = vh, maxx = 0f, maxy = 0f;
         for (int g = _gBlendEnd; g < _gWaterEnd; g++)
-                for (int d = _gStart[g], e = d + _gLen[g]; d < e; d++)
-                {
-                    ref Sphere s = ref _dSph[_dSlot[d]];
-                    if (s.Radius >= NeverCull || !SphereRect(vp, vw, vh, p00, p11, s.Center.X, s.Center.Y, s.Center.Z, s.Radius,
-                                                          out float ax, out float ay, out float bx, out float by))
-                        return false;
-                    minx = MathF.Min(minx, ax); maxx = MathF.Max(maxx, bx);
-                    miny = MathF.Min(miny, ay); maxy = MathF.Max(maxy, by);
-                }
+        {
+            // Hosted sample_framebuffer 2 shaders can pin proxy volumes to the near plane or refract off-bounds;
+            // fall back to a full-frame snapshot so edge reads never sample stale regions of Col/Dep.
+            if (ShaderFeatures.IsContent(_gFeat[g]) || ContentPrograms.MayMove(_gFeat[g]))
+                return false;
+            for (int d = _gStart[g], e = d + _gLen[g]; d < e; d++)
+            {
+                ref Sphere s = ref _dSph[_dSlot[d]];
+                if (s.Radius >= NeverCull || !SphereRect(vp, vw, vh, p00, p11, s.Center.X, s.Center.Y, s.Center.Z, s.Radius,
+                                                      out float ax, out float ay, out float bx, out float by))
+                    return false;
+                minx = MathF.Min(minx, ax); maxx = MathF.Max(maxx, bx);
+                miny = MathF.Min(miny, ay); maxy = MathF.Max(maxy, by);
+            }
+        }
         // the refraction reads a few pixels around the surface; a texel past the margin is last frame's
         float m = vh * FrameSnapshot.RectMargin;
         x0 = Math.Max((int)(minx - m), 0); y0 = Math.Max((int)(miny - m), 0);
@@ -430,11 +437,11 @@ public sealed unsafe partial class AlloyRenderer
     /// surface would stamp solid depth over everything drawn after it. A WASH is in -- vanilla draws that part
     /// alpha-tested and depth-writing in bucket 1; a content pair whose depth is its own is out, its draw moves it.</summary>
     private static bool BlendLaysDepth(int g)
-        => !ContentPrograms.OwnDepth(_gFeat[g]) && _gLit[g];
+        => !ShaderFeatures.OutOfPrepass(_gFeat[g]) && _gLit[g];
 
-    /// <summary>Does the feature sweep of the prepass take this batch? The cutout class, and every content pair whose
-    /// depth is its own -- through the pair's depth twin, which runs its vertex half and its coverage, and only where the
-    /// handle table carries its maps to it.</summary>
+    /// <summary>Does the feature sweep of the prepass take this batch? The cutout class, and every deferred-hosted
+    /// content pair whose depth is its own -- through the pair's depth twin, which runs its vertex half and its
+    /// coverage, and only where the handle table carries its maps to it.</summary>
     private static bool FeatPrepassable(int g)
     {
         int f = _gFeat[g];
@@ -442,15 +449,24 @@ public sealed unsafe partial class AlloyRenderer
         if (AlloyClasses.Blends(_gCls[g])) return false;
         // CX-189: nor a coverage cutout -- a 0.2-cut depth laid first would hide the background its fringe blends over
         if (_gA2c[g]) return false;
-        if (ContentPrograms.OwnDepth(f)) return ContentPrograms.DepthProgram(f) != 0;
+        if (ShaderFeatures.OutOfPrepass(f))
+            return _vkc.GbufWritten && !_capturing && ContentPrograms.DepthProgram(f) != 0
+                   && VkContent(f, ContentVariant.Deferred) != null;
         return _gCls[g] == (byte)AlloyClass.Cutout;
     }
 
     /// <summary>Does the feature sweep lay batch <paramref name="g"/>'s solid interior (<see cref="BodyPrepasses"/>), cut at
     /// <see cref="AlloyClasses.SolidCut"/>, for its G-buffer draw to match?</summary>
     private static bool SolidPrepassable(int g)
-        => _gLit[g] && !ShaderFeatures.OutOfPrepass(_gFeat[g])
-           && BodyPrepasses(_gCls[g], _gWash[g], Issue.HostedBody(true, _gFeat[g]), _gSrc[g], _gDst[g]);
+    {
+        int f = _gFeat[g];
+        if (!_gLit[g] || ShaderFeatures.OutOfPrepass(f)) return false;
+        bool altersAlpha = ContentPrograms.MayAlterAlpha(f);
+        bool twin = _gWash[g] == 0 && !_gDecal[g] && _vkc.GbufWritten && !_capturing
+                    && !altersAlpha && Issue.HostedBody(true, f)
+                    && VkContent(f, ContentVariant.Deferred) != null;
+        return BodyPrepasses(_gCls[g], _gWash[g], altersAlpha, _gSrc[g], _gDst[g], twin);
+    }
 
     /// <summary>The viewport-space rectangle the coverage tail's bounding spheres project into, padded a pixel.
     /// A part with no cull sphere of its own (skinned, dangly, a displacing feature -- most hair) takes its

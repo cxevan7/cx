@@ -169,6 +169,7 @@ offset	CGuiMan	doubleClick	0xb0	0xb0	# GuiManDoubleClick
 offset	CGuiMan	hitPoint	0x108	0x108	# GuiManHitPoint
 offset	CGuiMan	hitObject	0x78	0x78	# GuiManHitObject
 offset	CGuiMan	mouseCapture	0x58	0x58	# GuiManCapture
+offset	CGuiMan	hiliteObject	0x60	0x60	# GuiManHiliteObject
 offset	CGuiDragSource	vtbl.HandleMouseMoveCaptured	0x90	0x88	# DragMoveSlot
 offset	CGuiQuickButton	vtbl.HandleTriggerTooltip	0xd8	0xd0	# QuickButtonTipSlot
 offset	CGuiDragSource	dragging	0x120	0x118	# DragSourceLive
@@ -385,6 +386,7 @@ offset	CTwoDimArrays	visualEffects	0x280	0x280	# TwoDimVisualEffects
 offset	CTwoDimArrays	cloakModel	0x1d8	0x1d8	# TwoDimCloakModel
 offset	CTwoDimArrays	itemVisualEffects	0x260	0x260	# TwoDimItemVisualEffects
 offset	CTwoDimArrays	damageLevels	0x238	0x238	# TwoDimDamageLevels
+offset	CTwoDimArrays	actions	0x1e8	0x1e8	# TwoDimActions
 offset	C2DA	rows	0x50	0x50	# TwoDaRows
 offset	CNWCObject	areaPtr	0x30	0x30	# ObjAreaPtr
 offset	CNWCObject	footstepSkip	0x108	0x108	# ObjFootstepSkip
@@ -406,10 +408,15 @@ offset	CNWCObject	vtbl.MouseOff	0x118	0x110	# ObjMouseOffSlot
 offset	CGameObject	vtbl.AsNWCObject	0x20	0x18	# GameObjAsNWCObjectSlot
 offset	CGameObject	vtbl.AsNWCPlaceable	0xa8	0xa0	# GameObjAsNWCPlaceableSlot
 offset	CGuiInGame	actionQueuePanel	0xa8	0xa8	# GuiInGameActionQueue
+offset	CGuiInGame	partyBarPanel	0x58	0x58	# GuiInGamePartyBar
+offset	CPanelPartyBar	members	0x1320	0x1190	# PartyBarMembers
+offset	CPanelPartyBar	memberCount	0x1328	0x1198	# PartyBarMemberCount
+offset	CPanelPartyMember	objectId	0x330	0x328	# PartyMemberObjectId
 offset	CPanelActionQueue	current	0x158	0x150	# ActionQueueCurrent
 offset	CPanelActionQueue	queuedItems	0xf8	0xf0	# ActionQueueQueued
 offset	CPanelActionQueue	queuedCount	0x100	0xf8	# ActionQueueCount
 offset	CPanelActionQueueButton	targetId	0x104	0xe4	# ActionQueueBtnTarget
+offset	CPanelActionQueueButton	isSpecialAttack	0x108	0xe8	# ActionQueueBtnSpecialAttack
 offset	CPanelActionQueueButton	actionType	0x10c	0xec	# ActionQueueBtnType
 offset	CPanelActionQueueButton	groupId	0x10e	0xee	# ActionQueueBtnGroup
 offset	CNWCCreature	aiState	0x39e	0x37e	# CreatureAiState
@@ -663,6 +670,7 @@ offset	CNWSpell	subRadialSpellCount	0x170	0x170	# SpellSubRadialSpellCount
 offset	CPanelInventory	containerMode	0x319c	0x2f64	# InvContainerMode
 offset	CPanelInventory	shownOid	0x31a0	0x2f68	# InvShownOid
 offset	CPanelInventory	equipPanel	0x368	0x308	# InvEquipPanel
+offset	CGuiInvbox	hoveredId	0x180	0x170	# InvboxHoveredId
 offset	CGuiInvbox	itemId	0x184	0x174	# InvboxItemId
 offset	CGuiInvbox	draggedId	0x170	0x160	# InvboxDraggedId
 offset	CPanelInventory	maxWeightLabel	0x1ed0	0x1d80	# InvMaxWeightLabel
@@ -893,6 +901,7 @@ rva	_ZN8CNWCArea6SetFogEi6Vector	0x7e5850	# AreaSetFog
 rva	_ZN11CNWCMessage24HandleServerToPlayerAreaEh	0x76d910	# HandleServerToPlayerArea
 rva	_ZN10CNWCModule10TurnCameraEfi	0x7cfe60	# TurnCamera
 rva	_ZN10CNWCModule10TiltCameraEfi	0x7cfdb0	# TiltCamera
+rva	_ZN10CNWCModule15SetDialogCameraEhj	0x7cfa90	# SetDialogCamera
 rva	_ZN21CClientExoAppInternal15UpdateDriveModeEv	0x6f1e40	# UpdateDriveMode
 rva	_ZN12CNWCCreature18WalkUpdateLocationEv	0x8114d0	# WalkUpdateLocation
 rva	_ZN8CNWCArea14TestDirectLineEP12CNWCCreature6VectorS2_ffi	0x7e6a20	# TestDirectLine
@@ -995,6 +1004,8 @@ rva	_ZN11CNWCMessage33SendPlayerToServerInput_UseObjectEjii	0x7c07c0	# SendInput
 rva	_ZN11CNWCMessage33SendPlayerToServerInput_SplitItemEji	0x7c0050	# SendInputSplitItem (6/23)
 rva	_ZN11CNWCMessage33SendPlayerToServerInput_MergeItemEjj	0x7bfd90	# SendInputMergeItem (6/22)
 rva	_ZN11CNWCMessage36SendPlayerToServerInput_CancelActionEtt	0x7bf390	# SendInputCancelAction (6/20)
+rva	_ZN11CNWCMessage30SendPlayerToServerInput_AttackEj	0x7bf180	# SendInputAttack (6/2)
+rva	_ZN17CPanelPartyMember19HandlePortraitClickEv	0x852390	# PartyMemberPortraitClick
 rva	_ZN3Nui6Layout6Widget6RenderEP10nk_context	0x9528e0	# NuiWidgetRender
 rva	_ZN3Nui4JSON10JsonWindow6RenderEv	0x74b810	# NuiJsonWindowRender
 rva	_ZN3Nui6Window17GetImageWithCacheERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt8functionIFSt10shared_ptrI7NkImageEvEE	0x6c24b0	# NuiGetImageWithCache
@@ -1026,6 +1037,7 @@ rva	nk_sdl.ogl.tex_null	0x1429a50	# NkTexNull (DATA)
 rva	nk_font_text_width	0xa6ba50	# NkFontTextWidth
 rva	nk_draw_list_add_text	0xa7de20	# NkDrawListAddText
 rva	nk_edit_buffer	0xa817d0	# NkEditBuffer
+rva	nk_tooltip	0xa91180	# NkTooltip
 rva	Nui::Layout::Widgets::text::draw	0x9584c0	# NuiTextWidgetDraw
 
 # lva	static function	linux nm address	# SymbolMap.LinuxAnchored constant
@@ -1262,6 +1274,7 @@ rva	_ZN11CNWCMessage33SendPlayerToServerSpellUnMemorizeEhhh	0x7c3960	# SendSpell
 rva	_ZN12CNWCCreature16PerformCastSpellEjj6Vectorhhhi	0x804d00	# PerformCastSpell
 rva	_ZN12CNWCCreature27PerformCastSpellLikeAbilityEjhj6Vector	0x804e20	# PerformCastSla
 rva	_ZN17CNWCCreatureStats21GetSpellMinAbilityMetEhh	0x7f7130	# StatsSpellMinAbilityMet
+rva	_ZN17CNWCCreatureStats21GetSpellGainWithBonusEhh	0x7f6b20	# StatsSpellGainWithBonus
 rva	_ZN21CGuiSpellActionTargetC2Ev	0x704290	# SpellActionTargetCtor
 rva	_ZN21CGuiSpellActionTarget20ActivateActionTargetEl7CResRefi	0x704500	# SpellActionTargetActivate
 rva	_ZN15CSpellInfoPanelC2Ej	0x9c3680	# SpellInfoPanelCtor
@@ -1288,6 +1301,8 @@ offset	CNWClass	canCastSpontaneously	0x520	0x520	# ClassCanCastSpontaneously
 offset	CNWDomain	stride	0x50	0x50	# DomainStride
 offset	CNWDomain	name	0x0	0x0	# DomainName
 offset	CNWDomain	spells	0x1c	0x1c	# DomainSpells
+offset	CNWFeat	name	0x0	0x0	# FeatName
+offset	CTwoDimArrays	spellSchools	0x290	0x290	# TwoDimSpellSchools
 offset	CNWSpell	name	0x10	0x10	# SpellName
 offset	CNWSpell	desc	0x14	0x14	# SpellDesc
 offset	CNWSpell	school	0x29	0x29	# SpellSchool

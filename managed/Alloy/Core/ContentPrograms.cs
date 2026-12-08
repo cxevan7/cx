@@ -37,6 +37,11 @@ internal static unsafe class ContentPrograms
         public ProgramSet P = new();
         /// <summary>A batch asked for the pair and its programs are not built: the next frame starts them.</summary>
         public bool Wanted;
+        /// <summary>A <c>sample_framebuffer 2</c> water-class recipe asked for this pair.</summary>
+        public bool WaterWanted;
+        /// <summary>A lit blended material uses this pair; if it alters alpha (e.g. <c>fs_plt_hair</c>), its lean
+        /// <see cref="ContentVariant.Forward"/> program draws the soft <c>&lt; 0.99</c> fringe.</summary>
+        public bool BlendWanted;
         public string? VsSrc, FsSrc;
         /// <summary>The pair could not translate or build against this module. A fact about the source, kept until the
         /// module changes.</summary>
@@ -44,7 +49,7 @@ internal static unsafe class ContentPrograms
         /// <summary>Both halves add nothing to their stock counterparts: the pair IS the plain lit path, and no program
         /// is built for it.</summary>
         public bool Plain;
-        public bool Cuts, Moves, ReadsPlt, ForwardOnly, NoKeyhole, SetsAlpha;
+        public bool Cuts, Moves, WritesDepth, ReadsPlt, ForwardOnly, NoKeyhole, SetsAlpha;
         /// <summary>Is the vertex half known to add nothing to stock -- off the feed's text at registration, then the
         /// chain's at the build? A pair not known so may move its vertices, so its parts never frustum-cull.</summary>
         public bool VsStock;
@@ -177,6 +182,35 @@ internal static unsafe class ContentPrograms
         if (Of(feat) is { Failed: false, Plain: false, P.Fwd: 0 } s) s.Wanted = true;
     }
 
+    /// <summary>Mark this pair as requested by a <c>sample_framebuffer 2</c> water-class material and queue its build
+    /// (and, if already settled on Vulkan, its forward water-pass SPIR-V compilation).</summary>
+    internal static void WantWater(int feat)
+    {
+        if (Of(feat) is not { Failed: false, Plain: false } s) return;
+        s.WaterWanted = true;
+        if (s.P.Fwd == 0) s.Wanted = true;
+        else if (Renderer.OnVulkan) VkContentCompile.Prequeue(feat, ContentVariant.Forward, _reg.Log);
+    }
+
+    /// <summary>True when a <c>sample_framebuffer 2</c> water-class material requested this pair.</summary>
+    internal static bool IsWaterWanted(int feat) => Of(feat) is { WaterWanted: true };
+
+    /// <summary>Mark this pair as used by a lit blended material; if the settled deferred-hosted pair alters alpha
+    /// (e.g. <c>fs_plt_hair</c>), queue its lean forward SPIR-V compilation for soft <c>&lt; 0.99</c> fringes.</summary>
+    internal static void WantBlended(int feat)
+    {
+        if (Of(feat) is not { Failed: false, Plain: false } s) return;
+        bool was = s.BlendWanted;
+        s.BlendWanted = true;
+        if (!was && s.P.Fwd != 0 && s.P.Def != 0 && (s.Cuts || s.SetsAlpha) && Renderer.OnVulkan)
+            VkContentCompile.Prequeue(feat, ContentVariant.Forward, _reg.Log);
+    }
+
+    /// <summary>True when this pair needs its lean <see cref="ContentVariant.Forward"/> program on Vulkan: either a
+    /// <c>sample_framebuffer 2</c> water-pass effect or a deferred-hosted alpha-altering blended shader.</summary>
+    internal static bool IsForwardWanted(int feat)
+        => Of(feat) is { } s && (s.WaterWanted || (s.BlendWanted && s.P.Def != 0 && (s.Cuts || s.SetsAlpha)));
+
     /// <summary>Splice the pair's halves into the lit pair and read their facts. False (logged, the stage failed) when a step refused.</summary>
     private static bool ReadHalves(Stage s)
     {
@@ -209,6 +243,10 @@ internal static unsafe class ContentPrograms
     /// Until then its pipeline keys are not knowable: the twins come off its translation.</summary>
     internal static bool Settled(int feat) => Of(feat) is { } s && Settled(s);
 
+    /// <summary>Has this content pair settled onto the plain stock path (both halves stock-shaped, or refused/failed
+    /// to build for this module)? Non-content ids also read plain; an unsettled or running pair reads false.</summary>
+    internal static bool IsPlain(int feat) => Of(feat) is null or { Plain: true } or { Failed: true };
+
     /// <summary>The GL program behind one of a pair's five variants, or 0 when the pair does not carry it.</summary>
     internal static uint ProgramOf(int feat, ContentVariant v)
     {
@@ -224,11 +262,20 @@ internal static unsafe class ContentPrograms
     }
 
     /// <summary>The text a built pair's <paramref name="v"/> program compiled from, before the vanilla splice -- what a
-    /// second backend translates -- or null when that variant is not built.</summary>
+    /// second backend translates -- or null when that variant is not built. <see cref="ContentVariant.Forward"/> is
+    /// restricted to <c>sample_framebuffer 2</c> water-pass effects and deferred-hosted alpha-altering blended pairs
+    /// (e.g. <c>fs_plt_hair</c>) and compiles with the lean blended-lit defines (single-tap sun shadow, no hot-light
+    /// raymarch or water-film loop).</summary>
     internal static (string Vs, string Fs)? Texts(int feat, ContentVariant v)
     {
         if (Of(feat) is not { VsSrc: { } vs, FsSrc: { } fs } s || ProgramOf(feat, v) == 0) return null;
-        if (v == ContentVariant.Forward) return (vs, fs);
+        if (v == ContentVariant.Forward)
+        {
+            string lean = ShaderStages.WithDefine(
+                ShaderStages.WithDefine(CX.Alloy.Programs.WithoutSunSoft(fs), "CX_NO_HOT 1"),
+                "CX_BLENDED_LIT 1");
+            return (vs, lean);
+        }
         int slot = v switch { ContentVariant.Deferred => 1, ContentVariant.Depth => 2, ContentVariant.Caster => 3, _ => 4 };
         foreach (var t in Twins(s)) if (t.Slot == slot) return (t.Vs, t.Fs);
         return null;
@@ -257,22 +304,32 @@ internal static unsafe class ContentPrograms
         => Of(feat) is { } s && (!Settled(s) || (s.P.Fwd != 0 && (s.Cuts || s.SetsAlpha)));
 
     /// <summary>Off-device only: settle a registered content pair with explicit facts for self-checks.</summary>
-    internal static void SelfCheckSettle(int feat, bool vsStock, bool cuts, bool setsAlpha, bool plain = false, bool failed = false)
+    internal static void SelfCheckSettle(int feat, bool vsStock, bool cuts, bool setsAlpha, bool plain = false, bool failed = false,
+                                         bool writesDepth = false, bool forwardOnly = false)
     {
         if (Of(feat) is not { } s) return;
+        bool noDef = forwardOnly || writesDepth;
         s.VsStock = vsStock;
+        s.Moves = !vsStock;
         s.Plain = plain;
         s.Failed = failed;
         s.Cuts = cuts;
+        s.WritesDepth = writesDepth;
         s.SetsAlpha = setsAlpha;
-        s.P = plain || failed ? new ProgramSet() : new ProgramSet { Fwd = VkReady };
+        s.ForwardOnly = noDef;
+        s.P = plain || failed ? new ProgramSet() : new ProgramSet
+        {
+            Fwd = VkReady,
+            Def = noDef ? 0 : VkReady,
+            Depth = (cuts || !vsStock || writesDepth) ? VkReady : 0,
+        };
         s.Epoch++;
         NoteSettled();
     }
 
     /// <summary>Is the depth this pair's parts write its OWN -- its vertex half places them, or its fragment half cuts
-    /// them -- so the plain prepass and casters cannot stand in for it?</summary>
-    internal static bool OwnDepth(int feat) => Of(feat) is { P.Fwd: not 0 } s && (s.Cuts || s.Moves);
+    /// them or writes <c>gl_FragDepth</c> -- so the plain prepass and casters cannot stand in for it?</summary>
+    internal static bool OwnDepth(int feat) => Of(feat) is { P.Fwd: not 0 } s && (s.Cuts || s.Moves || s.WritesDepth);
 
     /// <summary>Does the pair read the engine's PLT scheme feed? Its records then carry the wearer's palette rows.</summary>
     internal static bool ReadsPlt(int feat) => Of(feat) is { FactsRead: true, ReadsPlt: true };
@@ -302,13 +359,13 @@ internal static unsafe class ContentPrograms
         Stage?[] byId = System.Threading.Volatile.Read(ref r.ById);
         int n = Math.Min(count, byId.Length);
         for (int i = 0; i < n; i++)
-            if (byId[i] is { Wanted: true } s) StartVk(s);
+            if (byId[i] is { Wanted: true } s) StartVk((int)ShaderFeature.Content0 + i, s);
     }
 
     /// <summary>A Vulkan session's build: the pair's texts spliced from the lit stage Vulkan compiles, its halves
     /// translated here for the facts, and each variant marked ready for <see cref="Texts"/>. The Vulkan colour pass
     /// compiles each variant the first time a batch draws it.</summary>
-    private static void StartVk(Stage s)
+    private static void StartVk(int feat, Stage s)
     {
         if (!ReadHalves(s)) return;
         string what = What(s);
@@ -328,6 +385,12 @@ internal static unsafe class ContentPrograms
         s.P = p;
         s.Epoch++;
         NoteSettled();
+        if (Renderer.OnVulkan)
+        {
+            if (p.Def != 0) VkContentCompile.Prequeue(feat, ContentVariant.Deferred, _reg.Log);
+            if (s.WaterWanted || (s.BlendWanted && p.Def != 0 && (s.Cuts || s.SetsAlpha)))
+                VkContentCompile.Prequeue(feat, ContentVariant.Forward, _reg.Log);
+        }
         // a recipe's class reads SetsAlpha, known only now
         if (s.SetsAlpha) Db.DrawRecipe.MaterialLanded();
         Say(s, what, built);
@@ -384,6 +447,7 @@ internal static unsafe class ContentPrograms
         if (refused != null) return false;
         s.Moves = !vsStock;
         s.Cuts = f?.Cuts ?? false;
+        s.WritesDepth = f?.WritesDepth ?? false;
         s.SetsAlpha = f?.SetsAlpha ?? false;
         s.ReadsPlt = (f?.ReadsPlt ?? false) || (v?.ReadsPlt ?? false);
         s.ForwardOnly = f?.ForwardOnly ?? false;
@@ -398,7 +462,7 @@ internal static unsafe class ContentPrograms
     /// <summary>The twins the pair's facts call for, beside its forward program: the deferred one unless it must draw forward
     /// (<see cref="ContentStage.Result.ForwardOnly"/>), and the depth and caster ones when its parts' depth is its own.</summary>
     private static List<(string What, string Vs, string Fs, int Slot)> Twins(Stage s)
-        => Twins(s.VsSrc!, s.FsSrc!, s.ForwardOnly, s.Cuts || s.Moves);
+        => Twins(s.VsSrc!, s.FsSrc!, s.ForwardOnly, s.Cuts || s.Moves || s.WritesDepth);
 
     /// <summary>The twins of forward texts <paramref name="vs"/>/<paramref name="fs"/>, by slot: 1 deferred, 2 depth,
     /// 3 caster, 4 layered caster; the last three only when the pair's depth is its own.</summary>
@@ -436,7 +500,8 @@ internal static unsafe class ContentPrograms
                        + (f?.RouteNote ?? "")
                        + (s.NoKeyhole ? ", never dissolves" : "")
                        + (built.Count == 0 ? "" : "; " + string.Join(", ", built))
-                       + (s.Cuts || s.Moves ? (p.Depth == 0 ? "; NO depth twin, so its parts stay out of the prepass" : "")
+                       + (p.Def == 0 && !s.WaterWanted ? "; world forward hosting disabled -- falls back to plain Alloy shading" : "")
+                       + (s.Cuts || s.Moves || s.WritesDepth ? (p.Depth == 0 ? "; NO depth twin, so its parts stay out of the prepass" : "")
                                               + (p.Cast == 0 ? "; NO caster twin, so its shadows cast off the diffuse alpha, unmoved" : "") : "")
                        + (notes.Count == 0 ? "" : "; it " + string.Join("; it ", notes)));
     }
@@ -469,7 +534,7 @@ internal static unsafe class ContentPrograms
     {
         bool hadSetsAlpha = s.SetsAlpha;
         s.P = new ProgramSet();
-        s.Failed = false; s.Plain = false; s.Cuts = false; s.Moves = false; s.Wanted = false; s.FactsRead = false;
+        s.Failed = false; s.Plain = false; s.Cuts = false; s.Moves = false; s.WritesDepth = false; s.Wanted = false; s.WaterWanted = false; s.BlendWanted = false; s.FactsRead = false;
         s.ReadsPlt = false; s.SetsAlpha = false; s.NoKeyhole = false; s.ForwardOnly = false;
         s.VsSrc = null; s.FsSrc = null;
         s.VsStock = Stock(MtrFeed.ShaderText(s.Vs), false);
@@ -538,8 +603,12 @@ internal static unsafe class ContentPrograms
             {
                 if (byId[i] is not { } s) continue;
                 bool restoreWanted = keepWanted && (s.Wanted || s.P.Fwd != 0 || s.Failed || s.Plain);
+                bool restoreWater = keepWanted && s.WaterWanted;
+                bool restoreBlend = keepWanted && s.BlendWanted;
                 Drop(s);
                 if (restoreWanted) s.Wanted = true;
+                if (restoreWater) s.WaterWanted = true;
+                if (restoreBlend) s.BlendWanted = true;
             }
         }
         ClearStockZeroNames();
@@ -609,19 +678,27 @@ internal static unsafe class ContentPrograms
             check.Expect(!StockPair("vslit_nm", "fslit_nm", ContentStage.Stock.Vs, null),
                          "a half the chain has not answered for reads as stock, which would shade one pair two ways");
             check.Expect(!MayAlterAlpha(0) && !MayAlterAlpha(1), "plain and skin features never read as content alpha modifiers");
-            check.Expect(!Settled(a) && MayAlterAlpha(a), "an unsettled content pair reads as potentially altering alpha");
+            check.Expect(!Settled(a) && MayAlterAlpha(a) && !IsPlain(a) && IsPlain(0) && IsPlain(1),
+                         "an unsettled content pair reads as potentially altering alpha and not plain");
             int s0 = SettledSerial;
             SelfCheckSettle(a, vsStock: true, cuts: true, setsAlpha: true);
-            check.Expect(Settled(a) && MayAlterAlpha(a) && SettledSerial > s0,
-                         "a settled content pair with Cuts/SetsAlpha still reports MayAlterAlpha and bumps SettledSerial");
+            check.Expect(Settled(a) && MayAlterAlpha(a) && HasDeferred(a) && Issue.HostedBody(true, a) && !IsPlain(a) && SettledSerial > s0,
+                         "a settled deferred content pair with Cuts/SetsAlpha reports MayAlterAlpha, HasDeferred, HostedBody and bumps SettledSerial");
             int s1 = SettledSerial;
+            SelfCheckSettle(a, vsStock: true, cuts: false, setsAlpha: false, writesDepth: true);
+            check.Expect(Settled(a) && !MayAlterAlpha(a) && OwnDepth(a) && !HasDeferred(a) && !Issue.HostedBody(true, a)
+                         && !ShaderFeatures.OutOfPrepass(a) && SettledSerial > s1,
+                         "a settled forward-only pair that writes gl_FragDepth reports OwnDepth but never hosts or leaves prepass on world passes");
             SelfCheckSettle(a, vsStock: true, cuts: false, setsAlpha: false);
-            check.Expect(Settled(a) && !MayAlterAlpha(a) && SettledSerial > s1,
-                         "a settled content pair that alters neither alpha nor coverage stops blocking DecalLayer");
+            check.Expect(Settled(a) && !MayAlterAlpha(a) && !OwnDepth(a) && HasDeferred(a) && Issue.HostedBody(true, a),
+                         "a settled deferred content pair that alters neither alpha nor coverage nor depth stops blocking DecalLayer/prepass");
+            SelfCheckSettle(a, vsStock: true, cuts: false, setsAlpha: false, forwardOnly: true);
+            check.Expect(Settled(a) && !HasDeferred(a) && !Issue.HostedBody(true, a),
+                         "a forward-only world content pair never reports HostedBody or HasDeferred");
             SelfCheckSettle(a, vsStock: true, cuts: false, setsAlpha: false, plain: true);
-            check.Expect(Settled(a) && !MayAlterAlpha(a), "a pair resolved as plain is settled and does not alter alpha");
+            check.Expect(Settled(a) && !MayAlterAlpha(a) && IsPlain(a), "a pair resolved as plain is settled, plain, and does not alter alpha");
             SelfCheckSettle(a, vsStock: true, cuts: false, setsAlpha: false, failed: true);
-            check.Expect(Settled(a) && !MayAlterAlpha(a), "a failed pair is settled and draws the plain path");
+            check.Expect(Settled(a) && !MayAlterAlpha(a) && IsPlain(a), "a failed pair is settled, plain, and draws the plain path");
             int lastId = 0;
             for (int i = 0; i < 198; i++)
                 lastId = Register(Mtr($"customshadervs cx_sc_v{i}\ncustomshaderfs cx_sc_f{i}\n"));
@@ -629,11 +706,23 @@ internal static unsafe class ContentPrograms
                          && _reg.Spilled == 0 && lastId == (int)ShaderFeature.Content0 + 199
                          && !AskReady(lastId) && _reg.ById[199]!.Wanted,
                          $"registry did not grow seamlessly past initial 128 content pairs (count {Count}, last {lastId})");
+            WantWater(lastId);
+            check.Expect(IsWaterWanted(lastId) && IsForwardWanted(lastId), "WantWater marks the pair as water- and forward-wanted");
+            SelfCheckSettle(a, vsStock: true, cuts: false, setsAlpha: false);
+            WantBlended(a);
+            check.Expect(!IsForwardWanted(a), "a non-alpha-altering blended custom shader (e.g. fs_snowed01) never wants ContentVariant.Forward");
+            SelfCheckSettle(a, vsStock: true, cuts: true, setsAlpha: true);
+            WantBlended(a);
+            check.Expect(IsForwardWanted(a) && !IsWaterWanted(a), "an alpha-altering deferred blended custom shader (e.g. fs_plt_hair) wants lean ContentVariant.Forward without marking water");
+            DropSpliced(keepWanted: true);
+            check.Expect(IsWaterWanted(lastId) && _reg.ById[a - (int)ShaderFeature.Content0]!.BlendWanted,
+                         "DropSpliced(keepWanted: true) preserves WaterWanted and BlendWanted across shader hot-reload");
             _reg.ByName["cx_sc_stock_v\ncx_sc_stock_f"] = 0;
             _reg.StockPairs = 1;
             DropSpliced();
-            check.Expect(_reg.StockPairs == 0 && !_reg.ByName.ContainsKey("cx_sc_stock_v\ncx_sc_stock_f"),
-                         "DropSpliced clears stock-0 ByName entries so edited shaders recompile");
+            check.Expect(_reg.StockPairs == 0 && !_reg.ByName.ContainsKey("cx_sc_stock_v\ncx_sc_stock_f")
+                         && !IsWaterWanted(lastId) && !_reg.ById[a - (int)ShaderFeature.Content0]!.BlendWanted,
+                         "DropSpliced clears stock-0 ByName entries, WaterWanted, and BlendWanted on module change");
         }
         finally { _reg = saved; }
         log.Info(check.Ok ? "ContentPrograms.SelfCheck: passed" : "ContentPrograms.SelfCheck: FAILED");

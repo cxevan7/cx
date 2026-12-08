@@ -112,6 +112,10 @@ void main()
 {
     // every /alloy viz view returns ahead of CxOitOut, and an output left unwritten is garbage on Vulkan
     oReveal = 1.0;
+#if defined(CX_CONTENT_FRAGDEPTH) && !defined(CX_DEFERRED)
+    // GLSL 4.60 §7.1.5: any stage that statically writes gl_FragDepth must write it on every non-discard path
+    gl_FragDepth = gl_FragCoord.z;
+#endif
     if (uCapture == 2 && vWorld.z < uMirrorZ) discard;
     // inc_standard.shd:182-183: a back face's frame, march and lighting all take the flipped normal
     vec3 N = CxFaceNormal(vNrm, gl_FrontFacing);
@@ -197,12 +201,12 @@ void main()
 #if defined(CX_BLENDED_LIT) || defined(CX_DEFERRED)
         earlyTex = texture(uTex, vUV, uLodBias);
         earlyA = earlyTex.a;
-#ifndef CX_CONTENT_PROGRAM
+#if !defined(CX_CONTENT_OWN_ALPHA) && !defined(CX_CONTENT_ENVMAP)
         if (CxCoverCut(earlyA, d.rot.w)) discard;
 #endif
 #else
         earlyA = texture(uTex, vUV, uLodBias).a;
-#ifndef CX_CONTENT_PROGRAM
+#if !defined(CX_CONTENT_OWN_ALPHA) && !defined(CX_CONTENT_ENVMAP)
         if (CxCoverCut(earlyA, d.rot.w)) discard;
 #endif
 #endif
@@ -443,7 +447,7 @@ void main()
     // #126: the cutout, on the FINAL diffuse alpha and ahead of every other branch -- a discarded
     // fragment must cost neither the material synthesis nor a probe sample, and the probe capture
     // has to punch the same holes the screen does or the cube reflects solid foliage.
-#ifndef CX_CONTENT_PROGRAM
+#ifndef CX_CONTENT_OWN_ALPHA
     if (CxCoverCut(coverage, d.rot.w)) discard;
 #endif
     // #121: the diffuse ALPHA is the reflectivity mask on env-mapped content (inc_standard.shd:248,
@@ -539,6 +543,14 @@ void main()
     // surface colour standing in for the lit one it reads in the colour pass: its alpha, the coverage, is the same.
 #ifdef CX_CONTENT_POST
     CxHostPost(FragmentColor);
+#endif
+#ifdef CX_CONTENT_FRAGDEPTH
+    if (cxContentFragDepth >= 0.0)
+#ifdef CX_CAST
+        gl_FragDepth = clamp(cxContentFragDepth, 0.0, 1.0);
+#else
+        gl_FragDepth = clamp(1.0 - cxContentFragDepth, 0.0, 1.0);
+#endif
 #endif
     oVisId = CxVisId(vDraw, gl_PrimitiveID);
 #ifndef CX_CAST

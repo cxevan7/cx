@@ -75,8 +75,12 @@ internal sealed partial class InventoryWindow
     /// <summary>The player's own item under the pointer changed, a backpack or worn one (<see cref="InventoryModel.Invalid"/>
     /// when none): an open store prices it, as the stock inventory's hover has it do.</summary>
     public Action<uint>? HoverItem;
-    /// <summary>An item's display name, cold (tooltip, search). The service asks the engine.</summary>
+    /// <summary>An item's display name, cold (search, tooltip fallback). The service asks the engine.</summary>
     public Func<uint, string>? NameOf;
+    /// <summary>An item's tooltip text, cold (name plus any text-bubble override). Falls back to <see cref="NameOf"/>.</summary>
+    public Func<uint, string>? TipOf;
+    /// <summary>True when a richer card covers item <c>oid</c>, so the plain tooltip stands down.</summary>
+    public Func<uint, bool>? SuppressItemTip;
     /// <summary>A strref's TLK text, cold (the layout's words). The self-check supplies its own.</summary>
     public Func<uint, string> Word = Native.TlkText;
     /// <summary>TLK strrefs: the quickbar's Inventory; the toolset find dialog's Search, the one entry that means a text
@@ -131,8 +135,6 @@ internal sealed partial class InventoryWindow
     private int _dragFromSlot = -1, _dragW = 1, _dragH = 1, _grabCx, _grabCy;
     private float _mx = -1f, _my = -1f;
     private uint _lastClickOid = InventoryModel.Invalid, _hovered = InventoryModel.Invalid;
-    /// <summary>The hovered item name's colour, packed RGB; <see cref="Nameplate.PlateLayout.Plain"/> draws in the text colour.</summary>
-    private uint _tipRgb = Nameplate.PlateLayout.Plain;
     private readonly Tooltip _tip = new();
     /// <summary>The service's batch for <see cref="DrawTip"/>, kept across frames.</summary>
     internal VertexBatch? TipBatch;
@@ -406,11 +408,11 @@ internal sealed partial class InventoryWindow
 
     /// <summary>One axis of the cell a drop lands in, as <c>CGuiMultiInvbox::CalculateDropPosition</c> works it in single
     /// precision: the <paramref name="size"/>-cell item centred on the hit, 33-pixel cells of 0.01 GUI units, kept inside.</summary>
-    internal static int DropCell(float hit, float origin, int size, int count) => CentredCell((hit - origin) / 0.01f, size, count);
+    internal static int DropCell(float hit, float origin, int size, int count) => RustHost.InvDropCell(hit, origin, size, count);
 
     /// <summary>The first cell of a <paramref name="size"/>-cell footprint centred on a point <paramref name="px"/> pixels into a
     /// line of <paramref name="count"/> 33-pixel cells, rounded and kept inside, as <c>CalculateDropPosition</c> works it.</summary>
-    private static int CentredCell(float px, int size, int count) => Math.Clamp((int)((px - size * 16) / Cell + 0.5f), 0, count - size);
+    private static int CentredCell(float px, int size, int count) => RustHost.InvCentredCell(px, size, count);
 
     /// <summary>The stock grid's double-click on a backpack item: a bag is used, a cast-spell item raises its target
     /// cursor, anything else does nothing. The worn slots have no double-click in the stock panel.</summary>
@@ -682,11 +684,7 @@ internal sealed partial class InventoryWindow
     /// <paramref name="cols"/>-wide grid of <paramref name="rows"/>-row pages: the grabbed cell under the pointer, clamped
     /// into the pointer's page as the stock <c>CalculateDropPosition</c> clamps into the grid.</summary>
     private void Footprint(InvHit h, int cols, int rows, out int x, out int y)
-    {
-        int page = h.Y / rows;
-        x = Math.Clamp(h.X - _grabCx, 0, Math.Max(0, cols - _dragW));
-        y = page * rows + Math.Clamp(h.Y % rows - _grabCy, 0, Math.Max(0, rows - _dragH));
-    }
+        => RustHost.InvFootprintClamp(h.X, h.Y, _grabCx, _grabCy, _dragW, _dragH, cols, rows, out x, out y);
 
     private static bool Mergeable(in InvItem dst, in InvItem src)
         => dst.Stackable && src.Stackable && dst.BaseId == src.BaseId && dst.Oid != src.Oid;
@@ -744,6 +742,52 @@ internal sealed partial class InventoryWindow
         return i >= 0 ? Loot.Items[i] : default;
     }
 
+    /// <summary>The item currently under (<paramref name="px"/>, <paramref name="py"/>) and its screen rectangle (for rich cards). Zero-alloc.</summary>
+    public bool TryGetHoveredItem(float px, float py, out uint oid, out float x, out float y, out float w, out float h)
+    {
+        oid = InventoryModel.Invalid; x = y = w = h = 0f;
+        if (!Open || _drag || _moving || _scrolling || _lootScrolling || Targeting() || EngineDragging() || !Contains(px, py))
+            return false;
+        InvHit hit = HitTest(px, py);
+        if (hit.Kind == InvHitKind.Cell && Model.ItemAt(hit.X, hit.Y) is int i and >= 0)
+        {
+            ref InvItem it = ref Model.Items[i];
+            if (!CellRect(it.X, it.Y, out x, out y, it.H)) return false;
+            oid = it.Oid; w = Math.Max(1, it.W) * Cell * S; h = Math.Max(1, it.H) * Cell * S;
+            return true;
+        }
+        if (hit.Kind == InvHitKind.LootCell && Loot.ItemAt(hit.X, hit.Y) is int li and >= 0)
+        {
+            ref InvItem it = ref Loot.Items[li];
+            if (!LootCellRect(it.X, it.Y, out x, out y, it.H)) return false;
+            oid = it.Oid; w = Math.Max(1, it.W) * Cell * S; h = Math.Max(1, it.H) * Cell * S;
+            return true;
+        }
+        if (hit.Kind == InvHitKind.Slot && Model.Equipped[hit.Index].Oid != InventoryModel.Invalid)
+        {
+            ref Box b = ref _slots[hit.Index];
+            oid = Model.Equipped[hit.Index].Oid;
+            x = Sx(b.X0); y = Sy(b.Y0); w = (b.X1 - b.X0) * S; h = (b.Y1 - b.Y0) * S;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Insert <c> (stack)</c> at the end of the first line (before the first newline) when <paramref name="stack"/> &gt; 1.</summary>
+    internal static string InsertStack(string text, int stack)
+    {
+        if (stack <= 1 || text.Length == 0) return text;
+        int nl = -1;
+        for (int i = 0; i < text.Length;)
+        {
+            int tok = ColorTokens.At(text, i, out _, out _);
+            if (tok > 0) { i += tok; continue; }
+            if (text[i] is '\r' or '\n') { nl = i; break; }
+            i++;
+        }
+        return nl < 0 ? $"{text} ({stack})" : $"{text[..nl]} ({stack}){text[nl..]}";
+    }
+
     private void HoverTip(float px, float py)
     {
         if (Targeting()) { _tip.Cut(); Hovered(InventoryModel.Invalid); return; }
@@ -752,13 +796,14 @@ internal sealed partial class InventoryWindow
         Hovered(h.Kind is InvHitKind.Cell or InvHitKind.Slot ? oid : InventoryModel.Invalid);
         if (oid != InventoryModel.Invalid)
         {
+            if (SuppressItemTip != null && SuppressItemTip(oid)) { _tip.Cut(); return; }
             if (_tip.Key is uint k && k == oid) return;
             InvItem it = Info(oid);
-            string name = PlainName(oid, out _tipRgb);
-            _tip.Hover(oid, it.Stack > 1 ? $"{name} ({it.Stack})" : name, px, py, py + 16f * S);
+            string raw = (TipOf ?? NameOf)?.Invoke(oid) ?? "";
+            string text = InsertStack(ColorTokens.DecodeEngineText(raw), it.Stack);
+            _tip.Hover(oid, text, px, py, py + 16f * S);
             return;
         }
-        _tipRgb = Nameplate.PlateLayout.Plain;
         if (h.Kind == InvHitKind.Slot) { _tip.Hover(_slots[h.Index].Label, _slots[h.Index].Label, px, py, py + 16f * S); return; }
         if (h.Kind == InvHitKind.Gold) { _tip.Hover(_goldButton.Label, _goldButton.Label, px, py, py + 16f * S); return; }
         if (InventoryKnobs.Kilograms.V && In(_weight, px, py))
@@ -882,14 +927,8 @@ internal sealed partial class InventoryWindow
             if (!Matches(Loot.Items[i].Oid)) _dim.Add(Loot.Items[i].Oid);
     }
 
-    private bool Matches(uint oid) => PlainName(oid, out _).Contains(Search, StringComparison.OrdinalIgnoreCase);
+    private bool Matches(uint oid) => PlainName(oid).Contains(Search, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>An item's name as the player reads it, its colour codes stripped, and the colour its first letter is drawn in
-    /// (<paramref name="rgb"/>, <see cref="Nameplate.PlateLayout.Plain"/> when none). Cold: allocates.</summary>
-    private string PlainName(uint oid, out uint rgb)
-    {
-        string name = Nameplate.PlateLayout.StripColours(NameOf?.Invoke(oid) ?? "", out uint[]? colours);
-        rgb = colours is { Length: > 0 } ? colours[0] : Nameplate.PlateLayout.Plain;
-        return name;
-    }
+    /// <summary>An item's name as the player reads it, its colour codes stripped, for search matching. Cold: allocates.</summary>
+    private string PlainName(uint oid) => Nameplate.PlateLayout.StripColours(NameOf?.Invoke(oid) ?? "", out _);
 }
