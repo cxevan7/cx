@@ -32,7 +32,7 @@ internal static unsafe class DbTriggers
         public bool Highlighted, Half;
         public float Height;
         public Vector4 Colour;
-        /// <summary>An area transition (1), another trigger (-1) or not yet known (0): TriggerHighlight.IsTransition.</summary>
+        /// <summary>An area transition (1), another trigger (-1) or not yet known (0): TriggerHighlight.Transition.</summary>
         public sbyte Transition;
     }
 
@@ -52,7 +52,6 @@ internal static unsafe class DbTriggers
     internal static void Install(ExtenderLog log, HookService hooks)
     {
         if (!Renderer.On) return;
-        TriggerHighlight.Touch();
         _log = log;
         _hooks.Create = hooks.ChainAurPartTriggerCreate(&OnCreate, 0);
         _hooks.Delete = hooks.ChainAurPartTriggerDelete(&OnDelete, 0);

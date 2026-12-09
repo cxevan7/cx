@@ -5,19 +5,22 @@ using CX.Framework;
 using CX.Graphics;
 using CX.Graphics.Rhi;
 using CX.Rhi;
+using CX.Services.Plugins;
+using CX.Services.Plugins.Host;
 
 namespace CX.Alloy;
 
 /// <summary>The area-transition highlight, owned. Vanilla (<c>Scene::DoHighlightTriggers</c> @0x462310)
 /// stencils the trigger's extruded outline as a shadow volume and alpha-blends a frustum hull through it,
 /// which needs a STENCIL buffer -- and a missing one paints the whole screen. This asks the same question in
-/// one fullscreen pass with no stencil: the world point under each pixel against the prism, in DISPLAY space.</summary>
+/// one fullscreen pass with no stencil: the world point under each pixel against the prism, in DISPLAY space.
+/// Which triggers light, and in what colour, is the <c>cx.highlight</c> service's frame point: with nothing on it,
+/// the stock client's choice (the trigger under the cursor, in the colour the game set).</summary>
 internal static unsafe partial class TriggerHighlight
 {
-    /// <summary>Highlighted triggers per frame, and outline points across all of them. The game lights only the
-    /// trigger under the cursor (every other one carries alpha 0); <see cref="Always"/> lights every transition in
-    /// the area, so the caps hold a busy area's worth. Past either cap the rest go unhighlighted for the frame.</summary>
-    private const int MaxTriggers = 32, MaxPoints = 2048;
+    /// <summary>Highlighted outlines per frame, and outline points across all of them. Past either cap the rest go
+    /// unhighlighted for the frame.</summary>
+    internal const int MaxTriggers = 32, MaxPoints = 2048;
 
     /// <summary>The SSBO layout the fragment stage reads: <c>MaxTriggers</c> headers, <c>MaxTriggers</c> colours,
     /// <c>MaxTriggers</c> xy boxes, then the points. Mirrors <c>CX_TRIG_MAX</c> in <c>cx_hilitetrig_f.glsl</c>;
@@ -27,117 +30,94 @@ internal static unsafe partial class TriggerHighlight
     private const int Vec4s = PointBase + MaxPoints;
     private const uint BindTrig = SsboSlots.Trig;
 
-    private static readonly Vector4[] _stage = new Vector4[Vec4s];
-    private static int _count, _points;
-    /// <summary>Enrolments that took at least one trigger (a non-zero highlight alpha), and draws that drew one,
-    /// for the DB period line.</summary>
-    internal static long Enrolled, Drawn;
-
-    /// <summary>Until the game lights one, an idle transition takes this colour and lift: CX's own choice, a pale
-    /// blue. Once any trigger is hovered, its colour and height are used instead.</summary>
-    private static readonly Vector4 IdleFallback = new(0.35f, 0.45f, 1f, 0.45f);
-    private const float IdleFallbackHeight = 1f;
-
-    internal static readonly KnobGroup G = KnobGroup.Declare("transitions", "Graphics", "World",
-        master: "Always show area transitions", masterDefault: true,
-        masterHelp: "Every area transition in view is tinted, not only the one under the cursor. The one under the "
-                  + "cursor stays at full strength. Off, only the hovered one shows, as in the stock client.",
-        order: 348, title: "Area transitions");
-
-    /// <summary>The feature's switch, <c>transitions.enabled</c>.</summary>
-    internal static readonly Knob<bool> Always = G.Master!;
-
-    /// <summary>How strong an idle transition's tint is, as a share of the hovered one's.</summary>
-    internal static readonly Knob<float> IdleStrength = G.Slider("strength", "Strength when not hovered", 0.1f, 1f, 0.05f, 0.6f,
-        help: "How strongly a transition you are not pointing at is tinted, compared with the one under the cursor.");
-
-    private sealed class IdleState
+    /// <summary>The frame's staged outlines, written on the game thread at the fold and read by the draw.</summary>
+    private sealed class StageState
     {
-        public Vector4 Colour = IdleFallback;
-        public float Height = IdleFallbackHeight;
+        public readonly Vector4[] Stage = new Vector4[Vec4s];
+        public int Count, Points;
+        /// <summary>Open while the frame point runs: the only time a plugin's submit may stage.</summary>
+        public bool Open;
+        /// <summary>Folds that staged at least one outline, and draws that drew one, for the DB period line.</summary>
+        public long Enrolled, Drawn;
     }
 
-    private static readonly IdleState _idle = new();
+    private static readonly StageState _st = new();
 
-    /// <summary>Declare the group at service start, so its settings load with the rest rather than on the first frame.</summary>
-    internal static void Touch() { _ = Always; }
+    /// <inheritdoc cref="StageState.Enrolled"/>
+    internal static long Enrolled => _st.Enrolled;
+    /// <inheritdoc cref="StageState.Enrolled"/>
+    internal static long Drawn => _st.Drawn;
+    /// <summary>Outlines staged so far this frame.</summary>
+    internal static int Staged => _st.Count;
+    /// <inheritdoc cref="StageState.Open"/>
+    internal static bool Open => _st.Open;
 
-    /// <summary>Once per world frame, on the game thread and BEFORE the frame anchor: snapshot the highlighted
-    /// triggers from <see cref="Db.DbTriggers"/>' copies, never the engine objects. No in-view test: an unseen prism
-    /// adds nothing. The filter is the ALPHA, 0.0 for every trigger nobody points at.</summary>
-    internal static void Enroll() => Enroll(Always.V);
-
-    /// <inheritdoc cref="Enroll()"/> With <paramref name="always"/>, every world transition enrolls too: the hovered
-    /// ones first, so where two overlap the hovered tint wins.
-    internal static void Enroll(bool always)
+    /// <summary>Once per world frame, on the game thread and BEFORE the frame anchor: stage the frame's outlines from
+    /// <see cref="Db.DbTriggers"/>' copies, never the engine objects. No in-view test: an unseen prism adds nothing.</summary>
+    internal static void Enroll()
     {
-        _count = 0; _points = 0;
+        StageState s = _st;
+        s.Count = 0; s.Points = 0;
+        int point = HighlightHost.Frame;
+        if (HookPoints.Hooked(point))
+        {
+            var ctx = new HighlightHost.FrameCtx { Triggers = Db.DbTriggers.Count };
+            s.Open = true;
+            try
+            {
+                if (!HookPoints.Before(point, &ctx)) EnrollHovered();
+                HookPoints.After(point, &ctx);
+            }
+            finally { s.Open = false; }
+        }
+        else EnrollHovered();
+        if (s.Count > 0) s.Enrolled++;
+    }
+
+    /// <summary>The stock client's choice: every trigger the game lit, in its own colour and lift.</summary>
+    private static void EnrollHovered()
+    {
         int n = Db.DbTriggers.Count;
-        // the idle tint's alpha is fixed: the hovered alpha fades with the cursor and would make every idle one flash
-        float idleW = IdleFallback.W * IdleStrength.V;
-        for (int i = 0; i < n && _count < MaxTriggers; i++)
+        for (int i = 0; i < n && _st.Count < MaxTriggers; i++)
         {
             Db.DbTriggers.Entry t = Db.DbTriggers.At(i);
-            if (!Hovered(t)) continue;
-            _idle.Colour = t.Colour with { W = IdleFallback.W };
-            if (t.Height > 0f) _idle.Height = t.Height;
-            // never dimmer than its idle tint, so a fading hover does not dip below the rest
-            Stage(t, always ? t.Colour with { W = MathF.Max(t.Colour.W, idleW) } : t.Colour, t.Height);
+            if (Hovered(t)) Stage(t.Outline, t.Colour, t.Height);
         }
-        if (always)
-        {
-            Vector4 idle = _idle.Colour with { W = idleW };
-            int bucket = 0, lit = 0;
-            for (int i = 0; i < n; i++)
-            {
-                Db.DbTriggers.Entry t = Db.DbTriggers.At(i);
-                // area transitions only: the engine's bucket holds generic triggers too
-                if (!InBucket(t) || !Db.SceneDb.Scenes.Valid(t.Scene) || !Db.SceneDb.SceneIsWorld[t.Scene.Index]) continue;
-                bucket++;
-                if (!IsTransition(t)) continue;
-                lit++;
-                if (Hovered(t) || _count >= MaxTriggers) continue;
-                Stage(t, idle, t.Height > 0f ? t.Height : _idle.Height);
-            }
-            if (n != _said.Prisms || bucket != _said.Bucket || lit != _said.Lit)
-            {
-                _said.Prisms = n; _said.Bucket = bucket; _said.Lit = lit;
-                Db.DbTriggers.Log?.Info($"TriggerHighlight: {lit} area transition(s) show always, of {bucket} trigger prism(s) in the "
-                                        + $"engine's highlight bucket ({n} in all; unresolved ones stay dark until their trigger is read)");
-            }
-        }
-        if (_count > 0) Enrolled++;
     }
 
-    /// <summary>What the bucket line last said on cx.log, so it is said once per change.</summary>
-    private sealed class SaidState { public int Prisms = -1, Bucket = -1, Lit = -1; }
-    private static readonly SaidState _said = new();
-
     /// <summary>The engine's highlight bucket (<c>DoHighlightTriggers</c>' own filter): the transitions it can light.</summary>
-    private static bool InBucket(Db.DbTriggers.Entry t) => t.Highlighted && t.Half;
+    internal static bool InBucket(Db.DbTriggers.Entry t) => t.Highlighted && t.Half;
 
     /// <summary>The game lights a trigger by giving it a visible alpha: the one under the cursor.</summary>
-    private static bool Hovered(Db.DbTriggers.Entry t) => InBucket(t) && t.Colour.W > 0f;
+    internal static bool Hovered(Db.DbTriggers.Entry t) => InBucket(t) && t.Colour.W > 0f;
 
-    /// <summary>Stage one trigger's outline, z band, xy box and colour; skipped when it would pass the point cap.</summary>
-    private static void Stage(Db.DbTriggers.Entry t, Vector4 colour, float h)
+    /// <summary>Stage one outline, its z band (<paramref name="h"/> above and below), xy box and colour. 0 when staged;
+    /// -2 when a cap is full, -3 when the outline has under three points.</summary>
+    internal static int Stage(Vector3[] pts, Vector4 colour, float h)
     {
-        Vector3[] pts = t.Outline;
-        int np = pts.Length;
-        if (np < 3 || _points + np > MaxPoints) return;
+        fixed (Vector3* p = pts) return Stage(p, pts.Length, colour, h);
+    }
+
+    /// <inheritdoc cref="Stage(Vector3[], Vector4, float)"/> <paramref name="pts"/> holds <paramref name="np"/> points.
+    internal static int Stage(Vector3* pts, int np, Vector4 colour, float h)
+    {
+        StageState s = _st;
+        if (pts == null || np < 3) return -3;
+        if (s.Count >= MaxTriggers || s.Points + np > MaxPoints) return -2;
         Vector3 lo = new(float.MaxValue), hi = new(float.MinValue);
         for (int p = 0; p < np; p++)
         {
             Vector3 w = pts[p];
-            _stage[PointBase + _points + p].X = w.X;
-            _stage[PointBase + _points + p].Y = w.Y;
+            s.Stage[PointBase + s.Points + p].X = w.X;
+            s.Stage[PointBase + s.Points + p].Y = w.Y;
             lo = Vector3.Min(lo, w); hi = Vector3.Max(hi, w);
         }
-        _stage[_count] = new Vector4(_points, np, lo.Z - h, hi.Z + h);
-        _stage[MaxTriggers + _count] = colour;
-        _stage[BoxBase + _count] = new Vector4(lo.X, lo.Y, hi.X, hi.Y);
-        _points += np;
-        _count++;
+        s.Stage[s.Count] = new Vector4(s.Points, np, lo.Z - h, hi.Z + h);
+        s.Stage[MaxTriggers + s.Count] = colour;
+        s.Stage[BoxBase + s.Count] = new Vector4(lo.X, lo.Y, hi.X, hi.Y);
+        s.Points += np;
+        s.Count++;
+        return 0;
     }
 
     /// <summary>The Vulkan half: the program and the staged outline buffer on one device.</summary>
@@ -168,8 +148,9 @@ internal static unsafe partial class TriggerHighlight
                                 ExtenderLog log)
     {
         TrigVkState s = _vk;
+        StageState st = _st;
         if (s.Dev != vk) _vk = s = new TrigVkState { Dev = vk };
-        if (_count == 0 || depth.IsNull || !Matrix4x4.Invert(vpClean, out Matrix4x4 inv)) return;
+        if (st.Count == 0 || depth.IsNull || !Matrix4x4.Invert(vpClean, out Matrix4x4 inv)) return;
         if (!s.Tried)
         {
             s.Tried = true;
@@ -186,20 +167,20 @@ internal static unsafe partial class TriggerHighlight
             }
         }
         if (s.Prog == null) return;
-        int bytes = (PointBase + _points) * sizeof(Vector4);
-        cl.UpdateBuffer(s.Buf, 0, System.Runtime.InteropServices.MemoryMarshal.AsBytes(new ReadOnlySpan<Vector4>(_stage, 0, PointBase + _points)));
+        int bytes = (PointBase + st.Points) * sizeof(Vector4);
+        cl.UpdateBuffer(s.Buf, 0, System.Runtime.InteropServices.MemoryMarshal.AsBytes(new ReadOnlySpan<Vector4>(st.Stage, 0, PointBase + st.Points)));
         PostChainVk.Open(s.Prog);
-        LooseBlock.Set(s.Count, _count);
+        LooseBlock.Set(s.Count, st.Count);
         LooseBlock.Set(s.InvVp, inv);
         LooseBlock.Set(s.Unjitter, PostChain.JitterUv);
         int at = PostChainVk.Close(cl, s.Prog);
         PostChainVk.Draw(cl, s.Prog, PostChainVk.FormatOf(screen), PostChainVk.Blend.Over, screen, LoadOp.Load,
                          new Rect(display[0], display[1], display[2], display[3]), at,
                          new PostChainVk.Inputs(default, Depth: depth, Storage: new BufferBinding(BindTrig, s.Buf, 0, bytes)), log);
-        Drawn++;
+        st.Drawn++;
         if (s.Live) return;
         s.Live = true;
-        log.Always($"TriggerHighlight: the Vulkan area-transition highlight is LIVE -- {_count} trigger(s), {_points} outline point(s) "
+        log.Always($"TriggerHighlight: the Vulkan area-transition highlight is LIVE -- {st.Count} trigger(s), {st.Points} outline point(s) "
                  + "against the frame's depth over the screen");
     }
 

@@ -903,7 +903,7 @@ empty unless the device refused the effect, then "Depth of field is off for this
 | dof.neverblur | Never blur the player | T | on | U | L | — | Keeps your character inside the sharp band, wherever the focus is. |
 
 **World** — groups `grass` (340), `weather` (342), `fog` (344), `vfog` (345, *Volumetric fog*), `silhouette` (347,
-*Silhouettes*), `transitions` (348, *Area transitions*). `water` (346) declares a ChatOnly master and two diagnostics, so it has no submenu.
+*Silhouettes*). Area transitions moved to the `transitions` plugin (`docs/spec/plugins/transitions.md`). `water` (346) declares a ChatOnly master and two diagnostics, so it has no submenu.
 
 | key | label | kind | range · default | tier | eff | section | help |
 |---|---|---|---|---|---|---|---|
@@ -974,8 +974,6 @@ empty unless the device refused the effect, then "Depth of field is off for this
 | air.dust | Dust | S | 0–2 step 0.05 · 1 | A | L | — | How much dust lies on the floor where an area lays it. 0 lays none. A hold outside 0–2 is refused. |
 | air.place | — | D | auto / none / crypt / city / forest / meadow / desert / frost / ash / swamp / coastal · auto | C | L | — | which place's air the area takes; `auto` reads its tileset and tiles. Only a hold (`cx.air.place` on an area, or a server's `PolicySet`) picks a place: the player's own value reads the area. |
 | silhouette.enabled | Silhouettes for creatures out of sight | T | **off** | U | L | — | A creature your character hears but does not see draws as a solid dark shape, so it reads apart from one under Invisibility. Off, the default, draws them see-through as the stock client does. |
-| transitions.enabled | Always show area transitions | T | on | U | L | — | Every area transition in view is tinted, not only the one under the cursor. The one under the cursor stays at full strength. Off, only the hovered one shows, as in the stock client. |
-| transitions.strength | Strength when not hovered | S | 0.1–1 step 0.05 · 0.6 | U | L | — | How strongly a transition you are not pointing at is tinted, compared with the one under the cursor. |
 | water.enabled | Water | T | on | **C** | L | — | cfg-only: draw water (the stock water shader, reflecting the finished frame). Off, no water is drawn at all -- there is no stock water pass left behind it. |
 | water.surfaces | Water on painted water | S | 0–1 step 0.05 · 1 | A | L | — | Ponds and streams that the game draws as a flat painted texture -- a rippling water texture, or one named as water -- get a water surface over the paint: moving ripples, reflections and the rain's rings. 0 leaves them as painted. |
 | water.clarity | Water clarity | S | 0–1 step 0.05 · 0.6 | A | L | — | Water is clear where it is shallow, showing its bed, and takes on its own colour as it deepens. 0 is the stock look, where water whose texture is solid shows no bed at all. |
