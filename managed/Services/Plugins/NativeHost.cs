@@ -306,7 +306,7 @@ internal static unsafe class NativeHost
         if (output != null && cap > 0)
         {
             int n = Math.Min(utf8.Length, cap - 1);
-            utf8.AsSpan(0, n).CopyTo(new Span<byte>(output, n));
+            fixed (byte* src = utf8) Buffer.MemoryCopy(src, output, cap, n);
             output[n] = 0;
         }
         return utf8.Length;

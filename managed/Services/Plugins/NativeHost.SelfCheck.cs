@@ -108,7 +108,7 @@ internal static unsafe class NativeHostSelfCheck
         {
             CxHostTable* t = NativeHost.TableForSelfCheck();
             check.Expect(t->Abi == NativeHost.Abi && t->Size == (uint)sizeof(CxHostTable), "the table says its ABI and its size");
-            check.Expect(sizeof(CxHostTable) == 8 + 19 * sizeof(nint), $"the table is two uints and 19 pointers, as cx_plugin.h lays it ({sizeof(CxHostTable)})");
+            check.Expect(sizeof(CxHostTable) == 8 + 18 * sizeof(nint), $"the table is two uints and 18 pointers, as cx_plugin.h lays it ({sizeof(CxHostTable)})");
             Span<byte> a = stackalloc byte[64], b = stackalloc byte[64], c = stackalloc byte[64];
             int depth = t->KnobInt(self, U("depth", a), U("Depth", b), 0, 100, 30, 0, U("How deep.", c));
             check.Expect(depth >= 0 && t->KnobGetInt(depth) == 30 && t->KnobGetFloat(depth) == 30f, "an int knob reads its default both ways");
@@ -129,7 +129,8 @@ internal static unsafe class NativeHostSelfCheck
                 check.Expect(slot >= 0 && t->KnobGetInt(slot) == 5, "a per-server dropdown reads its default");
                 check.Expect(t->KnobChoice(self, U("slotb", a), U("Slot", b), vs, labels, 2, 7, 0, U("", c)) < 0, "a dropdown default outside its values is refused");
             }
-            int txt = t->KnobText(self, U("name", a), U("Name", b), U("hz_snow", c), 0, U("", c));
+            Span<byte> d = stackalloc byte[64];
+            int txt = t->KnobText(self, U("name", a), U("Name", b), U("hz_snow", c), 0, U("", d));
             byte* got = stackalloc byte[4];
             check.Expect(txt >= 0 && t->KnobGetText(txt, got, 4) == 7 && got[3] == 0 && got[0] == (byte)'h', "text reads back cut to the buffer, its full length returned");
             int pt = t->PointDeclare(self, U("land", a));
