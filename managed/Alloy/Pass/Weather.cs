@@ -90,7 +90,6 @@ internal static unsafe partial class Weather
 
         G.Section("Footsteps");
         DeclareTrackKnobs();
-        SnowLayer.DeclareKnobs(G);
         DeclareWetStepKnob();
 
         G.Section("");
@@ -144,7 +143,6 @@ internal static unsafe partial class Weather
     internal static void Install(ExtenderLog log, HookService hooks)
     {
         _log = log;
-        SnowLayer.Init(log);
         if (!SymbolMap.Require(log, "Weather", SymbolMap.AreaSetWeather, SymbolMap.AppManager, SymbolMap.GetModule))
         { _off = true; return; }
         _origSet = hooks.InstallAreaSetWeather(&OnSetWeather);
@@ -178,7 +176,7 @@ internal static unsafe partial class Weather
         _arr.AwaitingPlacement = _arr.PlacedSlot != null;
         _arr.PlacedTicks = 0;
         int ok = _loadSlot != null ? (*_loadSlot)(area, camera, loadscreen) : 0;
-        SnowLayer.Arrived();
+        EdgeArrived();
         if (ok == 0 || _arr.PlacedSlot == null)
         {
             _arr.AwaitingPlacement = false;
@@ -194,7 +192,7 @@ internal static unsafe partial class Weather
     {
         _arr.AwaitingPlacement = false;
         _arr.PlacedTicks = Stopwatch.GetTimestamp();
-        SnowLayer.Arrived();   // the server-depth snap window runs from placement, past any loading hold
+        EdgeArrived();   // a plugin's arrival window runs from placement, past any loading hold
         if (_arr.PlacedSlot != null) (*_arr.PlacedSlot)(msg);
     }
 
@@ -412,5 +410,5 @@ internal static unsafe partial class Weather
     }
 
     internal static string Describe() => _off ? "UNAVAILABLE"
-        : $"{(Enabled.V ? "on" : "off")} row {Type} {CurrentKind} density {Density * 100f:F0}% ({_sets} sets){DescribeDraw()}{SurfaceStats()}{StormStats()}; {SnowLayer.Stats()}";
+        : $"{(Enabled.V ? "on" : "off")} row {Type} {CurrentKind} density {Density * 100f:F0}% ({_sets} sets){DescribeDraw()}{SurfaceStats()}{StormStats()}";
 }

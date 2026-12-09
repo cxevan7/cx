@@ -158,7 +158,7 @@ internal static unsafe partial class Weather
         long now = Stopwatch.GetTimestamp();
         float dt = _surfTicks == 0 ? 0f : MathF.Min((float)(now - _surfTicks) / Stopwatch.Frequency, 0.25f);
         _surfTicks = now;
-        if (_off || !Enabled.V || FrameInputs.Interior || _arr.AwaitingPlacement) { _wet = _snow = _puddle = _ice.Amount = 0f; SnowLayer.ClearFill(); return; }
+        if (_off || !Enabled.V || FrameInputs.Interior || _arr.AwaitingPlacement) { _wet = _snow = _puddle = _ice.Amount = 0f; SurfaceCleared(dt); return; }
         bool rain = CurrentKind == Kind.Rain && Density > 0f, snow = CurrentKind == Kind.Snow && Density > 0f;
         bool settled = false;
         if (_arr.PendingArrive && (rain || snow))
@@ -168,16 +168,10 @@ internal static unsafe partial class Weather
             _mapArrive = fresh && Arrive.V && rain;
             if (fresh && Arrive.V) { _wet = rain ? 1f : 0f; _snow = snow ? 1f : 0f; _ice.Amount = snow ? 1f : 0f; _puddle = rain && PuddleThreshold.V < 1f ? 1f : 0f; settled = snow; }
         }
-        SnowLayer.Accumulate(dt, snow, Density, (rain ? 3f : 1f) / MeltSec.V, settled);
         _wet = Math.Clamp(_wet + (rain ? Density / AccumSec.V : -1f / DrySec.V) * dt, 0f, 1f);
         _snow = Math.Clamp(_snow + (snow ? Density / AccumSec.V : -(rain ? 3f : 1f) / MeltSec.V) * dt, 0f, 1f);
-        // a server that keeps the snow depth keeps the ground white while it says snow lies, snowing or not
-        float serverCm = SnowLayer.ServerDepthCm;
-        if (serverCm >= 0f)
-        {
-            SnowLayer.FollowServer(dt, serverCm, now);
-            _snow = MathF.Max(_snow, Math.Clamp(serverCm / SnowLayer.ServerCoverFullCm, 0f, 1f));
-        }
+        // a plugin keeping lying snow may hold the ground white (a server's depth says snow lies, snowing or not)
+        _snow = SurfacePoint(dt, snow, rain, settled, Density, (rain ? 3f : 1f) / MeltSec.V, _snow);
         // water freezes under falling snow, holds while snow still lies, and thaws as the snow does -- faster in rain
         float iceRate = snow ? Density / _ice.FreezeSec.V : _snow > IceHoldSnow && !rain ? 0f : -(rain ? IceRainThaw : 1f) / MeltSec.V;
         _ice.Amount = Math.Clamp(_ice.Amount + iceRate * dt, 0f, 1f);
@@ -258,7 +252,7 @@ internal static unsafe partial class Weather
     private static void ClearArrivalSurface()
     {
         _wet = _snow = _puddle = _ice.Amount = 0f;
-        SnowLayer.ClearFill();
+        EdgeCleared();
         _arr.PendingArrive = true;
         _surfTick.Frame = -1;
         ResetCoverDir();

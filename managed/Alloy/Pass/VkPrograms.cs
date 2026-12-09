@@ -18,7 +18,7 @@ internal static class VkPrograms
     internal enum Id
     {
         Fullbright, Lit, LitDeferred, LitBlended, Depth, DepthKey, DepthFeat, FullbrightGlow, LitGlow, SkyDome, Decal, Water, HighlightMask, Motion, Grass,
-        GrassBlade, GrassDepth, GrassBladeDepth, GrassMotion, GrassBladeMotion, SnowLayer,
+        GrassBlade, GrassDepth, GrassBladeDepth, GrassMotion, GrassBladeMotion,
     }
 
     /// <summary>The define a glow-layer twin compiles under.</summary>
@@ -78,14 +78,20 @@ internal static class VkPrograms
         return u;
     }
 
-    /// <summary>The snow layer's two stages: Alloy's own, not an override point.</summary>
-    private const string SnowLayerVs = "cx_snowl_vs.glsl", SnowLayerFs = "cx_snowl_fs.glsl";
+    /// <summary>The unit a plugin pass's data image sits on (cx.pass): past the weather's track unit 27.</summary>
+    internal const uint PluginPassUnit = 28;
 
-    /// <summary><see cref="Units"/> plus the snow layer's ground map.</summary>
-    internal static readonly IReadOnlyDictionary<string, uint> SnowUnits = new Dictionary<string, uint>(Units) { ["uSnowGround"] = SnowLayerGroundUnit };
-
-    /// <summary>The unit the snow layer's ground map sits on, as its library declares it.</summary>
-    internal const uint SnowLayerGroundUnit = 28;
+    /// <summary>A plugin pass's two stages (cx.pass), their CX includes spliced as an embedded stage's are, through the
+    /// same sizing tokens and vanilla splices, translated with <see cref="Units"/> plus its data image's sampler.</summary>
+    internal static VkProgramText PluginPassText(string vs, string fs, string? imageSampler, string name, ExtenderLog? log)
+    {
+        string what = $"VkPrograms plugin pass {name}";
+        if (!ShaderSource.TryExpand(vs, name + " vs", out string? v) || !ShaderSource.TryExpand(fs, name + " fs", out string? f) || v == null || f == null)
+            return new VkProgramText { Error = "its text is over the include budget" };
+        var units = new Dictionary<string, uint>(Units, StringComparer.Ordinal);
+        if (!string.IsNullOrEmpty(imageSampler)) units[imageSampler] = PluginPassUnit;
+        return WorldDepth.Translate(Final(v, log, what, true), Final(f, log, what, true), units, pull: false);
+    }
 
     /// <summary>Is <paramref name="id"/> one of the grass pass's programs, which bind the grass sampler table?</summary>
     private static bool IsGrass(Id id) => id is Id.Grass or Id.GrassBlade or Id.GrassDepth or Id.GrassBladeDepth or Id.GrassMotion or Id.GrassBladeMotion;
@@ -144,8 +150,6 @@ internal static class VkPrograms
                 if (GrassField.VkDepthTexts(k, id is Id.GrassMotion or Id.GrassBladeMotion, log, embeddedOnly) is not { } t) return null;
                 return (Final(GrassField.VkInstanced(t.Vs), log, what, true), Final(t.Fs, log, what, true));
             }
-            case Id.SnowLayer:
-                return (Final(ShaderSource.Get(SnowLayerVs), log, what, true), Final(ShaderSource.Get(SnowLayerFs), log, what, true));
             case Id.Motion:
                 return (Final(AlloyRenderer.MotionVs, log, what, true), Final(AlloyRenderer.MotionFs, log, what, true));
             case Id.HighlightMask:
@@ -170,7 +174,7 @@ internal static class VkPrograms
     {
         if (GlText(id, log, embeddedOnly) is not { } t)
             return new VkProgramText { Error = "its vertex stage does not put last frame's blade back (an override without the sway's velocity arm)" };
-        return WorldDepth.Translate(t.Vs, t.Fs, IsGrass(id) ? GrassField.VkUnits : id == Id.SnowLayer ? SnowUnits : Units, pull: Pulled(id));
+        return WorldDepth.Translate(t.Vs, t.Fs, IsGrass(id) ? GrassField.VkUnits : Units, pull: Pulled(id));
     }
 
     /// <summary>Does program <paramref name="id"/> draw wash batches, and so take <see cref="WorldDepth.Pull"/>? The

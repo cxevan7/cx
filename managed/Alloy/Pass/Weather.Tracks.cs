@@ -101,11 +101,10 @@ internal static unsafe partial class Weather
     {
         if (!float.IsFinite(p.X) || !float.IsFinite(p.Y) || !float.IsFinite(p.Z)) return;
         Vector2 h = Heading(facing);
-        Stride st = LastStride(id);
         if (!Footfall(id, now, out bool right)) return;
         Vector2 at = new Vector2(p.X, p.Y) + h * FootAhead + new Vector2(h.Y, -h.X) * (right ? FootSide : -FootSide);
         if (open && PressInto(at, h, now, in shape)) _prints++;
-        EndStride(in st, id, new Vector2(p.X, p.Y), now, open, MathF.Max(shape.ToeWide, shape.HeelWide) * WadeWidth);
+        StridePoint(id, new Vector2(p.X, p.Y), now, open, MathF.Max(shape.ToeWide, shape.HeelWide), 0f);
         if (open) ThrowSplash(new Vector3(at, p.Z), now);
     }
 
@@ -345,7 +344,7 @@ internal static unsafe partial class Weather
         Print(t, at + new Vector2(TrackPeriodM, 0f), h, 11f, 0.01f, at + new Vector2(TrackPeriodM, 0f), ref lo2, ref hi2, in HumanSole);
         check.Expect(TrackAt(t, at + new Vector2(TrackPeriodM, 0f) + h * ToeAt, 11f, 0.01f) > 0.8f,
           "...but does once the player stands nearer it");
-        WadeSelfCheck(check);
+        PressSelfCheck(check);
         check.Expect(TrackLib.Contains($"const int CX_TRACK_SIZE = {TrackSize};") && GlslConst(TrackLib, "CX_TRACK_PERIOD_M") == TrackPeriodM
           && TrackLib.Contains($"layout(binding = {TrackUnit}) uniform sampler2D uWxTrack;"),
           "the stage reads the track texture at the size, period and unit it is stamped at");
