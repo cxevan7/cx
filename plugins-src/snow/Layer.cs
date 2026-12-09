@@ -73,6 +73,9 @@ internal static class Layer
     /// <summary>How far above the walkmesh the drawn ground may lift the map: a tile's drawn drifts and humps stand
     /// clear of its coarse walkmesh by this much, and anything higher (a wall top, a bridge) is not ground.</summary>
     internal const float TileRiseM = 0.5f;
+    /// <summary>The rise knob's default, cm: a tile that draws its ground (sand, say) well over the walkmesh its
+    /// creatures stand on would otherwise lift the layer over their legs.</summary>
+    internal const float TileRiseDefaultCm = 15f;
     /// <summary>The steepest drawn face the snow follows, as the least up-share of its normal (60 degrees).</summary>
     internal const float TileUpMin = 0.5f;
     /// <summary>Box passes the lift is softened over: each spreads it a texel further.</summary>
@@ -164,16 +167,16 @@ internal static class Layer
         }
     }
 
-    /// <summary>Take each drawn height that stands above the walkmesh by no more than <see cref="TileRiseM"/>, as a lift
+    /// <summary>Take each drawn height that stands above the walkmesh by no more than <paramref name="rise"/> (m), as a lift
     /// widened one texel and softened over <see cref="LiftBlurPasses"/> box passes: a texel-by-texel lift stepped the
     /// layer in 25 cm blocks. Returns the texels lifted.</summary>
-    internal static int Lift(float[] height, float[] drawn, int w, int h)
+    internal static int Lift(float[] height, float[] drawn, int w, int h, float rise = TileRiseM)
     {
         var lift = new float[w * h];
         for (int i = 0; i < lift.Length; i++)
         {
             float z = drawn[i], g = height[i];
-            if (!float.IsNegativeInfinity(z) && !float.IsNegativeInfinity(g) && z > g && z - g <= TileRiseM) lift[i] = z - g;
+            if (!float.IsNegativeInfinity(z) && !float.IsNegativeInfinity(g) && z > g && z - g <= rise) lift[i] = z - g;
         }
         var tmp = new float[w * h];
         // widen first, so the softening never lets a hump's crest back through

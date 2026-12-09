@@ -24,7 +24,7 @@ internal static unsafe class Plugin
         public CxPassService* Ps;
         /// <summary>cx.creature, for /snow's report of the body under the focus; null on a CX without it.</summary>
         public CxCreatureService* Cr;
-        public int StandIn = -1, StandDepth = -1, BuildSec = -1, Slot = -1;
+        public int StandIn = -1, StandDepth = -1, BuildSec = -1, Slot = -1, Rise = -1;
         public int Pass = -1;
         public bool Said;
         public readonly Layer.FillState Fill = new();
@@ -75,6 +75,9 @@ internal static unsafe class Plugin
         _s.BuildSec = Cx.Slider("buildtime", "Snow depth build-up time (s)", 60f, 7200f, 60f, 1200f,
             "Seconds of full snowfall for the snow to reach its settled depth. Snow already falling when you enter an area "
             + "is there at full depth.", CxAbi.TierAdvanced);
+        _s.Rise = Cx.Slider("tilerise", "Snow follows drawn ground up to (cm)", 0f, Layer.TileRiseM * 100f, 5f, Layer.TileRiseDefaultCm,
+            "How far above the walkable ground the snow climbs onto a tile's drawn ground, so its humps do not poke through. "
+            + "Too high and a tile that draws its ground above where creatures stand buries their legs.", CxAbi.TierAdvanced);
         var values = new int[SlotCount + 1];
         var labels = new string[SlotCount + 1];
         labels[0] = "Off";
@@ -208,7 +211,7 @@ internal static unsafe class Plugin
     {
         if (!Cx.GetBool(_s.StandIn)) return;
         Ground.GroundState g = _s.Ground;
-        Ground.Tick(g, _s.Sn);
+        Ground.Tick(g, _s.Sn, Cx.GetFloat(_s.Rise) / 100f);
         CxWeatherState w = Weather();
         float depth = DepthNow(w.Snow, w.SnowStrength);
         if (depth < Layer.MinLayerM || g.W == 0 || g.Scene != _s.Sn->GroundScene() || (w.Flags & CxWeatherAbi.Interior) != 0) return;

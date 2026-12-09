@@ -19,6 +19,8 @@ internal static unsafe class Ground
         public int W, H;
         public float OriginX, OriginY;
         public long BuiltFrom = -1, Pending = -1, PendingAt, Gen;
+        /// <summary>The rise (m) the map was lifted under; a new one re-rasters it.</summary>
+        public float BuiltRise = -1f;
         public uint Scene;
         public int Cells, Faces, Snowable;
     }
@@ -36,20 +38,23 @@ internal static unsafe class Ground
 
     /// <summary>Once a frame before the draw: re-raster the map once the walkmesh has changed and then held still. Cold
     /// except on the frame it rasters.</summary>
-    internal static void Tick(GroundState s, CxSnowService* sn)
+    internal static void Tick(GroundState s, CxSnowService* sn, float rise)
     {
         long serial = sn->GroundSerial();
-        if (serial == s.BuiltFrom) return;
+        if (serial == s.BuiltFrom && rise == s.BuiltRise) return;
         long now = Stopwatch.GetTimestamp();
+        // a new rise waits out the settle too, so dragging the knob re-rasters once
+        if (serial == s.BuiltFrom) { s.BuiltFrom = -1; s.Pending = serial; s.PendingAt = now; return; }
         if (serial != s.Pending) { s.Pending = serial; s.PendingAt = now; return; }
         if ((now - s.PendingAt) / (double)Stopwatch.Frequency < Layer.SettleSeconds) return;
         s.BuiltFrom = serial;
-        Build(s, sn);
+        s.BuiltRise = rise;
+        Build(s, sn, rise);
     }
 
     /// <summary>Raster every cell's walkmesh into the map: the highest face over a texel wins, and the texel holds snow
     /// when that face is ground snow lies on.</summary>
-    private static void Build(GroundState s, CxSnowService* sn)
+    private static void Build(GroundState s, CxSnowService* sn, float rise)
     {
         long t0 = Stopwatch.GetTimestamp();
         s.Scene = sn->GroundScene();
@@ -77,14 +82,14 @@ internal static unsafe class Ground
         Array.Fill(b.Drawn, float.NegativeInfinity);
         sn->TileTris(null, &OnTileTri);
         var walk = (float[])b.Height.Clone();
-        int lifted = Layer.Lift(b.Height, b.Drawn, w, h);
+        int lifted = Layer.Lift(b.Height, b.Drawn, w, h, rise);
         var pairs = new GroundTexel[w * h];
         s.Snowable = Layer.Settle(b.Height, b.Snow, w, h, Layer.EdgeM * Layer.GroundTexelsPerM, pairs);
         s.Map = pairs; s.Walk = walk; s.W = w; s.H = h; s.OriginX = b.Ox; s.OriginY = b.Oy; s.Faces = b.Faces;
         s.Gen++;
         b.Height = b.Drawn = []; b.Snow = b.None = [];
         Cx.Log($"ground map {w}x{h} at {1f / Layer.GroundTexelsPerM:F2} m from {n} walkmesh cell(s), {s.Faces} face(s), "
-             + $"{lifted} texel(s) raised to the drawn ground, {s.Snowable} texel(s) snow lies on, in {(Stopwatch.GetTimestamp() - t0) * 1000 / Stopwatch.Frequency} ms");
+             + $"{lifted} texel(s) raised to the drawn ground (up to {rise * 100f:F0} cm), {s.Snowable} texel(s) snow lies on, in {(Stopwatch.GetTimestamp() - t0) * 1000 / Stopwatch.Frequency} ms");
     }
 
     /// <summary>One walkmesh face, clipped to its own cell.</summary>
