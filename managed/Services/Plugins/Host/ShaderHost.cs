@@ -20,8 +20,9 @@ internal unsafe struct CxShaderTable
 /// nothing, and a plugin's text replaces it. Parameters are <see cref="MaxParams"/> vec4s a plugin sets each frame and
 /// its GLSL reads as <c>CX_PLUG_&lt;NAME&gt;</c> (from <c>cx_plug_params.glsl</c>). The values ride the <c>CxPass</c> block's
 /// <c>uCxPlug</c> member (cx_pass.glsl), staged with it each pass, so every program that binds the pass block reads them:
-/// the lit, water, grass, particle, weather, sky, fog, deferred and lightmap-bake stages. The post chain (resolve,
-/// bloom, sharpen, SMAA, gamma) and the GUI bind no pass block and cannot.</summary>
+/// the lit, water, grass, particle, weather, sky, fog, deferred and lightmap-bake stages. A pass that binds no pass block
+/// (the post chain, the reflection history) reads them only where its stage defines <c>CX_PLUG_LOOSE</c> and its host
+/// uploads the loose array; today that is the reflection history alone (cx_ssrhist_f).</summary>
 internal sealed unsafe class ShaderHost : IPluginHostService
 {
     public string Name => "cx.shader";
@@ -75,10 +76,12 @@ internal sealed unsafe class ShaderHost : IPluginHostService
         return false;
     }
 
-    /// <summary><c>#define CX_PLUG_&lt;NAME&gt; uCxPlug[i]</c> per parameter, after the <c>CxPass</c> block that declares the array.</summary>
+    /// <summary><c>#define CX_PLUG_&lt;NAME&gt; uCxPlug[i]</c> per parameter, after the array's declaration: the <c>CxPass</c>
+    /// block's member, or a loose array where the including stage defines <c>CX_PLUG_LOOSE</c> (a pass that binds no pass
+    /// block, whose host uploads it through <c>AlloyRenderer.UploadPlugLoose</c>).</summary>
     private static string ParamsText()
     {
-        var sb = new StringBuilder("#include \"cx_pass.glsl\"\n");
+        var sb = new StringBuilder("#ifdef CX_PLUG_LOOSE\nuniform vec4 uCxPlug[" + MaxParams + "];\n#else\n#include \"cx_pass.glsl\"\n#endif\n");
         for (int i = 0; i < _s.Params.Count; i++)
             sb.Append("#define CX_PLUG_").Append(_s.Params[i].Name.ToUpperInvariant()).Append(" uCxPlug[").Append(i).Append("]\n");
         return sb.ToString();

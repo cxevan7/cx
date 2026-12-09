@@ -117,13 +117,10 @@ internal static unsafe class Programs
         L.LmPages = LooseBlock.Loc("uLmPages"); L.LmMovers = LooseBlock.Loc("uLmMovers");
         L.Ssao = LooseBlock.Loc("uSsao"); L.SsaoOn = LooseBlock.Loc("uSsaoOn");
         L.SsaoHalf = LooseBlock.Loc("uSsaoHalf");
-        L.Contact = LooseBlock.Loc("uContact");
-        L.SynthDetail = LooseBlock.Loc("uSynthDetail");
-        L.Rim = LooseBlock.Loc("uRim");
+        L.ContactOk = LooseBlock.Loc("uContactOk");
+        L.WxIce = LooseBlock.Loc("uWxIce");
         L.Relief = LooseBlock.Loc("uRelief");
         L.AiBump = LooseBlock.Loc("uAiBump");
-        L.TileSeam = LooseBlock.Loc("uTileSeam");
-        L.WaterSurf = LooseBlock.Loc("uWaterSurf");
         L.LightOcc = LooseBlock.Loc("uLightOcc");
         L.Material = LooseBlock.Loc("uMaterial");
         L.AoDirect = LooseBlock.Loc("uAoDirect"); L.AoCutout = LooseBlock.Loc("uAoCutout"); L.AoMapOff = LooseBlock.Loc("uAoMapOff");

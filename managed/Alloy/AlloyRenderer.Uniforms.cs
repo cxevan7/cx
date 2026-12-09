@@ -378,6 +378,11 @@ public sealed unsafe partial class AlloyRenderer
     internal static void StagePlugParams(PassBlock* blk)
         => CX.Services.Plugins.Host.ShaderHost.Values.AsSpan().CopyTo((Span<Vector4>)blk->CxPlug);
 
+    /// <summary>cx.shader's plugin parameters into a loose <c>uCxPlug</c> array (a stage built with <c>CX_PLUG_LOOSE</c>),
+    /// inside an open capture. No-op where the stage declares none.</summary>
+    internal static void UploadPlugLoose(int loc)
+        => LooseBlock.SetEach(loc, 4, MemoryMarshal.Cast<Vector4, float>(CX.Services.Plugins.Host.ShaderHost.Values.AsSpan()));
+
     /// <summary>Vanilla's <c>AurGetTileColor()</c> multiplier: half the display-space area directional diffuse
     /// (<c>CNWCArea::SetGlobalLightDiffuse</c> @0x802510), or white before an area diffuse has been read.</summary>
     internal static Vector3 VanillaBorderColor(bool hasDiffuse, Vector3 linearDiffuse)

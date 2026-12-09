@@ -44,8 +44,9 @@ public sealed unsafe partial class AlloyRenderer
         public PipelineId TracePipe, ResPipe, HistPipe;
         public int TProj = -1, TInvProj = -1, TView = -1, TNf = -1, TSsr = -1, TFrame = -1;
         public int RInvProj = -1, RView = -1, RInvView = -1, RNf = -1, RCap = -1, RProbeMips = -1, RShift = -1, RPlane = -1, RColShift = -1, RFrame = -1;
-        /// <summary>alloy.tileblend's terms on the history pass: its strength and band, the view-projection, and the inverse view.</summary>
-        public int PSeam = -1, PSeamVp = -1, PInvView = -1;
+        /// <summary>The history pass's cx.shader "tblend" inputs: the view-projection, the inverse view, the capture flag and the
+        /// loose plugin parameters.</summary>
+        public int PCurVp = -1, PInvView = -1, PCapture = -1, PPlug = -1;
         public int PInvProj = -1, PPrevVpView = -1, PHistOn = -1;
         /// <summary>Asynchronous 1-word ring scanning <c>RecW</c>/<c>RecN</c> so completely dry frames skip the SSR passes.</summary>
         public PipelineId DryPipe;
@@ -58,8 +59,6 @@ public sealed unsafe partial class AlloyRenderer
     }
 
     private const int SsrDrySlots = 4;
-    /// <summary>alloy.tileblend's band each side of a grid line at full strength, and NWN's tile size, in metres.</summary>
-    private const float TileBlendBand = 1.2f, TileMetres = 10f;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct SsrDryPush { public float Cap; }
@@ -176,8 +175,9 @@ public sealed unsafe partial class AlloyRenderer
         LooseBlock.Set(s.PPrevVpView, invView * s.PrevVp);
         LooseBlock.Set(s.PInvView, invView);
         LooseBlock.Set(s.PHistOn, s.HistValid ? 1 : 0);
-        LooseBlock.Set(s.PSeam, _capturing ? 0f : Renderer.TileBlend.V, TileBlendBand, TileMetres, 0f);
-        LooseBlock.Set(s.PSeamVp, vp);
+        LooseBlock.Set(s.PCapture, _capturing ? 1 : 0);
+        LooseBlock.Set(s.PCurVp, vp);
+        UploadPlugLoose(s.PPlug);
         LooseBlock.EndCapture();
         int hsAt = VkArena(hs.Block);
         if (trAt < 0 || rsAt < 0 || hsAt < 0) return;
@@ -289,7 +289,7 @@ public sealed unsafe partial class AlloyRenderer
         s.Hist = PostChainVk.Program(vk, PostChain.FullscreenVs, ShaderSource.Get("cx_ssrhist_f.glsl"), "ssr history", p =>
         {
             s.PInvProj = p.Loc("uInvProj"); s.PPrevVpView = p.Loc("uPrevVpView"); s.PHistOn = p.Loc("uHistOn");
-            s.PInvView = p.Loc("uInvView"); s.PSeam = p.Loc("uSeam"); s.PSeamVp = p.Loc("uSeamVp");
+            s.PInvView = p.Loc("uInvView"); s.PCapture = p.Loc("uCapture"); s.PCurVp = p.Loc("uCurVp"); s.PPlug = p.Loc("uCxPlug");
         }, log);
         if (s.Point.IsNull) s.Point = vk.CreateSampler(new SamplerDesc(Filter.Nearest, Filter.Nearest, MipMode.Nearest, Wrap.Clamp));
         if (s.Trilinear.IsNull) s.Trilinear = vk.CreateSampler(new SamplerDesc(Filter.Linear, Filter.Linear, MipMode.Linear, Wrap.Clamp));

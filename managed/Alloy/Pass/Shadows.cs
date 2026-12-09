@@ -12,7 +12,7 @@ internal static class Shadows
     internal static readonly Knob<bool> Enabled, SunDyn, Casters, Gather, Receiver, Rebake, Split, RefreshAll, DynSrc,
                                         DynEvents, FlipCollect, Trace, Detail;
     internal static readonly Knob<float> Dist, Soft, Floor, DiscPx, Near, CsmBias, MaskHoles, MaskGraded, FocusDist, DynMin, CubeDist,
-                                         SunAngle, Contact;
+                                         SunAngle;
     internal static readonly Knob<int> Cascades, Size, Cubes, CubeSize, DynSize, DynCount, Cap, Fade, FadeSlots,
                                        Mask, MaskDither, StaticCap, DynHold, DynFull, SunFull, SunLatch, DynRanks,
                                        Stage, Taps, DeferredRes, PerPixel, Search;
@@ -30,9 +30,6 @@ internal static class Shadows
                         help: "How far around you outdoor sunlight and moonlight cast shadows. Higher reaches farther across large areas.",
                         changed: CasterPass.ShadowInvalidate)
                 .Ladder(Quality.Shadows, 60f, 90f, 120f, 200f).AllowServer();
-        Contact = G.Slider("contact", "Contact shadows", 0f, 1f, 0.05f, 0.3f, "m",
-                           help: "Small sharp sun shadows where things touch the ground or each other -- feet, props, creases -- "
-                               + "that the main shadow map is too coarse to show. The value is how far they reach. 0 is off.");
         Soft = G.Slider("soft", "Shadow softness", 0f, 16f, 0.25f, 4f, tier: Tier.User,
                         help: "How softly shadow edges blur as they stretch away from objects. Higher looks softer; 0 draws sharp edges and runs fastest.")
                 .Ladder(Quality.Shadows, 0f, 2f, 4f, 6f).AllowServer();

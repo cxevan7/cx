@@ -5,7 +5,7 @@ using CX.Graphics;
 
 namespace CX.Alloy;
 
-/// <summary>Fork-owned renderer knobs: texture upscaling, tile-edge blending and model smoothing. Declared in the
+/// <summary>Fork-owned renderer knobs: texture upscaling and model smoothing. Declared in the
 /// renderer group from its static constructor (<see cref="DeclareFork"/>), so upstream's file meets one call.</summary>
 internal static partial class Renderer
 {
@@ -13,14 +13,13 @@ internal static partial class Renderer
     private sealed class ForkKnobs
     {
         public Knob<bool> UpscaleAi = null!, Smooth = null!;
-        public Knob<float> TileBlend = null!, UpscaleProtect = null!;
+        public Knob<float> UpscaleProtect = null!;
         public Knob<int> Upscale = null!, UpscaleFactor = null!, UpscaleModel = null!;
     }
     private static readonly ForkKnobs _fork = new();
 
     internal static Knob<bool> UpscaleAi => _fork.UpscaleAi;
     internal static Knob<bool> Smooth => _fork.Smooth;
-    internal static Knob<float> TileBlend => _fork.TileBlend;
     internal static Knob<float> UpscaleProtect => _fork.UpscaleProtect;
     internal static Knob<int> Upscale => _fork.Upscale;
     internal static Knob<int> UpscaleFactor => _fork.UpscaleFactor;
@@ -52,10 +51,6 @@ internal static partial class Renderer
                                   changed: CX.Alloy.Db.TexRegistry.UpscaleChanged,
                                   help: "How far flat gradients keep the classic upscale, where an AI model can invent ripples. 0 takes the "
                                       + "AI everywhere, sharpest on soft textures; 1 protects every smooth area.");
-        _fork.TileBlend = G.Slider("tileblend", "Blend ground across tile edges", 0f, 1f, 0.05f, 1f, tier: Tier.Advanced,
-                             help: "Where two tiles' ground textures meet on the area's 10 m grid, they blend into each other over a "
-                                 + "ragged band instead of meeting in a ruled line. Ground only: walls, props and figures keep their edges. "
-                                 + "Needs Screen-space reflections on.");
         _fork.Smooth = G.Toggle("smooth", "Smooth rounded models", true, Tier.Advanced, Effect.Restart,
                           help: "Low-polygon rounded shapes on tiles and placeables -- columns, barrels, rocks, arches -- are curved "
                               + "out between their corners as they load, so their outlines stop looking faceted. Hard edges stay sharp. "

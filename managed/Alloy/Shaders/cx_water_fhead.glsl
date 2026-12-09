@@ -43,7 +43,6 @@ uniform mat4 uProj;
 // corrected one.
 uniform int uViz;
 uniform float uWaterIce;        // weather.ice: 0 open water to 1 frozen over
-uniform vec4 uWaterLook;       // water.clarity, water.shore, water.ripples, water.shine; 0 each = stock
 uniform int uCapture;
 uniform float uAlphaCut;
 out vec4 frag;
