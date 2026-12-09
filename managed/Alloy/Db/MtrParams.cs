@@ -241,13 +241,13 @@ internal static class MtrParams
                      && FoldOne("parameter int CxRainWetnessX 0\n").SlotFlags == 0
                      && FoldOne("parameter int CxSnowCover 0\nparameter int CxRainWetness 0\n").SlotFlags == (AlloyRenderer.NoSnowBit | AlloyRenderer.NoWetBit),
                      "CxRainWetness int/float parsing, case-folding, last-line-wins, prefix guard or independence failed");
-        int allSlots = ((1 << 21) - 1) | AlloyRenderer.NoSnowBit | AlloyRenderer.NoWetBit | AlloyRenderer.AiMapBit;
+        int allSlots = ((1 << 21) - 1) | AlloyRenderer.NoSnowBit | AlloyRenderer.NoWetBit | AlloyRenderer.BorderBit;
         check.Expect((int)(float)allSlots == allSlots
                      && (allSlots & AlloyRenderer.NoSnowBit) == AlloyRenderer.NoSnowBit
                      && (allSlots & AlloyRenderer.NoWetBit) == AlloyRenderer.NoWetBit
-                     && ((int)(float)allSlots & AlloyRenderer.AiMapBit) == AlloyRenderer.AiMapBit
+                     && (allSlots & AlloyRenderer.BorderBit) == AlloyRenderer.BorderBit
                      && ((allSlots / (1 << AlloyRenderer.SilhouetteShift)) & AlloyRenderer.SilhouetteLevels) == AlloyRenderer.SilhouetteLevels,
-                     "NoSnowBit/NoWetBit/AiMapBit do not round-trip through float32 cleanly beside all lower and silhouette bits");
+                     "NoSnowBit/NoWetBit/BorderBit do not round-trip through float32 cleanly beside all lower and silhouette bits");
 
         log.Info(check.Ok ? "MtrParams.SelfCheck: passed" : "MtrParams.SelfCheck: FAILED");
         return check.Ok;

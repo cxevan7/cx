@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -23,14 +24,14 @@ internal static class Lightmap
         G = KnobGroup.Declare("lightmap", "Graphics", "Lighting", master: "Baked static lighting",
             masterHelp: "Static geometry -- tiles and placeables that never move -- gets its lights baked into a "
                       + "lightmap as the area loads, and the frame stops re-shading them. Off is the live light loop.",
-            masterDefault: true, masterTier: Tier.ChatOnly, order: 316, title: "Baked lighting");
+            masterDefault: true, masterTier: Tier.ChatOnly, order: 626, title: "Baked lighting", alloyOnly: true);
         G.Master!.AllowServer();
         G.Status = MeshChart.Describe;
-        Density = G.Slider("density", "Lightmap density", 2, 32, 1, 8, "px/m", tier: Tier.Advanced,
-                           help: "Lightmap texels per metre of world. Each instance's rectangle is capped at a quarter page; a change re-bakes the area.",
+        Density = G.Slider("density", "Lightmap resolution", 2, 32, 1, 8, "px/m", tier: Tier.Advanced,
+                           help: "Detail of pre-calculated lighting on walls and floors. Higher makes static light and shadows sharper and re-bakes the area.",
                            changed: LightmapBake.RekeyAll).AllowServer();
-        Gi = G.Slider("gi", "Baked indirect bounce", 0f, 1f, 0.05f, 0.35f, tier: Tier.Advanced,
-                      help: "Strength of baked 1-bounce indirect fill and static crevice occlusion in shadowed areas. 0 is direct static lighting only; a change re-bakes the area.",
+        Gi = G.Slider("gi", "Indirect light bounce", 0f, 1f, 0.05f, 0.35f, tier: Tier.Advanced,
+                      help: "Strength of soft bounced light and crevice shading in static areas. 0 uses direct light only and re-bakes the area.",
                       changed: LightmapBake.RekeyAll).AllowServer();
         // one page is 48 MiB, so the range is whole pages: 2 to MaxPages
         Vram = G.Slider("vram", "Lightmap memory", 96, 1536, 48, 480, "MiB", tier: Tier.ChatOnly,
@@ -48,8 +49,8 @@ internal static class Lightmap
                           help: "Light from placed lamps and torches bounces once off nearby surfaces, softly filling the shadows and "
                               + "corners inside each light's reach. Never reaches past it, so dark areas stay dark. 0 is off; a change re-bakes the area.",
                           changed: LightmapBake.RekeyAll);
-        Movers = G.Toggle("movers", "Creature shadows from baked lights", true, Tier.Advanced,
-                          help: "A creature standing under a baked light casts its shadow on the baked surface. Off is cheaper: baked surfaces take no shadow from creatures under static lights.").AllowServer();
+        Movers = G.Toggle("movers", "Creature shadows on baked ground", true, Tier.Advanced,
+                          help: "Lets characters and creatures cast shadows from static lamps onto baked floors and walls. Turn off to improve frame rate.").AllowServer();
         MoverTaps = G.Toggle("movertaps", "movertaps", true, Tier.ChatOnly,
                              help: "Diagnostic: 0 keeps creature-hot baked lights in the light loop (the ray test) but skips their light body and shadow reads, so /alloy bench splits the creature-shadow cost.");
         // 2048: a smaller budget prunes the live files of the area being walked
@@ -349,20 +350,29 @@ internal static unsafe partial class MeshChart
         }
     }
 
-    /// <summary>FNV-1a over the dense mesh: counts, rebased positions, normals, UVs, indices. The disk identity.</summary>
+    /// <summary>SHA-256 truncated to 64 bits over the dense mesh: counts, rebased positions, normals, UVs, indices. The disk identity.</summary>
     internal static ulong ContentKey(Job j)
     {
         Rebase(j);
-        ulong h = 14695981039346656037UL;
-        void Mix(ReadOnlySpan<byte> b) { foreach (byte x in b) { h ^= x; h *= 1099511628211UL; } }
         Span<int> hdr = stackalloc int[4] { j.VertCount, j.IdxCount, j.HasNrm ? 1 : 0, j.HasUv ? 1 : 0 };
-        Mix(MemoryMarshal.AsBytes(hdr));
-        Mix(MemoryMarshal.AsBytes(j.Local.AsSpan(0, j.VertCount * 3)));
-        if (j.HasNrm) Mix(MemoryMarshal.AsBytes(j.Nrm.AsSpan(0, j.VertCount * 3)));
-        if (j.HasUv) Mix(MemoryMarshal.AsBytes(j.Uv.AsSpan(0, j.VertCount * 2)));
-        if (CX.Alloy.Db.MeshArena.CarriesUvSets(j.Format)) Mix(MemoryMarshal.AsBytes(j.UvSets.AsSpan(0, j.VertCount * 6)));
-        Mix(MemoryMarshal.AsBytes(j.Idx.AsSpan(0, j.IdxCount)));
-        return h;
+        bool hasUvSets = CX.Alloy.Db.MeshArena.CarriesUvSets(j.Format);
+        int total = hdr.Length * sizeof(int)
+                  + j.VertCount * 3 * sizeof(float)
+                  + (j.HasNrm ? j.VertCount * 3 * sizeof(float) : 0)
+                  + (j.HasUv ? j.VertCount * 2 * sizeof(float) : 0)
+                  + (hasUvSets ? j.VertCount * 6 * sizeof(float) : 0)
+                  + j.IdxCount * sizeof(ushort);
+        byte[] buf = new byte[total];
+        int at = 0;
+        void Put(ReadOnlySpan<byte> b) { b.CopyTo(buf.AsSpan(at)); at += b.Length; }
+        Put(MemoryMarshal.AsBytes(hdr));
+        Put(MemoryMarshal.AsBytes(j.Local.AsSpan(0, j.VertCount * 3)));
+        if (j.HasNrm) Put(MemoryMarshal.AsBytes(j.Nrm.AsSpan(0, j.VertCount * 3)));
+        if (j.HasUv) Put(MemoryMarshal.AsBytes(j.Uv.AsSpan(0, j.VertCount * 2)));
+        if (hasUvSets) Put(MemoryMarshal.AsBytes(j.UvSets.AsSpan(0, j.VertCount * 6)));
+        Put(MemoryMarshal.AsBytes(j.Idx.AsSpan(0, j.IdxCount)));
+        byte[] digest = Sha256.HashData(buf);
+        return BinaryPrimitives.ReadUInt64LittleEndian(digest);
     }
 
     /// <summary>The ARENA identity of a charted mesh: <see cref="ContentKey"/> is translation-invariant (the

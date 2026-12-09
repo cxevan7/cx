@@ -214,17 +214,38 @@ Ceiling: the day two knobs must flip together, that pair becomes one `Knob<T>` w
 
 Pinned by the #560 prototype, Variant B (Roomy).
 
-- **Geometry:** one centred window ≈70 %×75 % of the screen, draggable, not resizable, Escape
-  closes, takes keyboard focus. Columns ≈ 18 / 22 / 60, each scrolling independently, scrollbar
-  in the chat window's chrome palette.
-- **Header:** title, a dashed *reserved* search slot (empty; future search spans all
-  categories), close.
-- **Categories:** **General · Interface · Graphics · Audio · Controls**
-  (`KnobPanel.KnobCategories`), in that order.
-- **Submenus are shared.** The middle column lists the category's submenu *names*; every group
-  that names one is content of it, in `Order`, and a shared submenu heads each group with its
-  `Title`. A group that has no User or Advanced row and no `PanelStatus` is not panel content at
-  all (`Shown`) -- it has no submenu and no heading, only its chat command and its `/knobs` lines.
+- **Geometry:** one centred window ≈70 %×75 % of the screen (width capped in `Em` on wide
+  monitors), draggable, not resizable, Escape closes, takes keyboard focus. Columns ≈ 18 / 22 / 60,
+  each scrolling independently, scrollbar in the chat window's chrome palette. Within the knob
+  column, controls share a fixed right-hand control column width (`ControlColW`) so sliders (with
+  or without units), dropdowns, text inputs, key binds, and label/help wrapping align vertically.
+- **Header:** title, live search input (`Ctrl+F` or `/`, multi-word matching across all visible
+  User and Advanced knobs; highlights matching categories and submenus in the sidebars with
+  match-count badges, dims non-matching entries, and filters the active submenu's knob list in
+  place to show only matched knobs; clear `×` button and `Esc` to exit search), collapse, close.
+- **Categories:** **General · Interface · Camera · Controls · Audio · Graphics**
+  (`KnobPanel.KnobCategories`), in that order. A visual `ALLOY ONLY` divider separates
+  stock-compatible categories from **Graphics**, and a compact always-visible **Alloy** toggle card
+  sits docked at the bottom of the category sidebar showing the renderer's live status (`Vulkan
+  active`, `Stock OpenGL`, `↻ Restart: off/on`, or `Unavailable`).
+- **Submenus are shared and sliceable.** The middle column lists the category's submenu *names*;
+  a group (or individual knobs routed via `KnobGroup.Place` / `InPanel`) joins any submenu by
+  `(EffectiveCategory, EffectiveSubmenu)` in `EffectiveOrder`, and a shared submenu heads each
+  slice with its `EffectiveTitle`. A group with no User or Advanced row and no `PanelStatus` is not
+  panel content (`Shown`).
+- **Alloy badges & gating:** Cross-cutting Alloy-only knobs (`AlloyRequirement.Required`) wear an
+  `Alloy` pill badge (and partially Alloy-dependent knobs such as Steam Audio raytraced acoustics
+  wear `Alloy 3D`). When `alloy.enabled` is off or Vulkan is unavailable, Alloy-required rows dim
+  to 42 % and a banner strip explains the state (with a one-click re-enable strip when turned off),
+  while all stock-compatible categories remain live and usable.
+- **Footer:** bottom bar across the content column (registry mode only), keeping **Reset section**
+  safely away from the top-right close `×`. The left side shows `"Changes save automatically"` or
+  an amber count of restart-pending settings (with a tooltip naming them). **Reset section** is
+  dimmed when the active submenu is already at defaults and requires a two-click confirmation (3 s
+  window) to reset only the active submenu's User + Advanced rows.
+- **Animations:** mild zero-alloc transitions driven from `KnobPanel.Clock` — smooth wheel
+  scrolling, sliding toggle pills with colour interpolation, gliding category/submenu accent bars,
+  subtle fade + vertical settle on section switches, and quick dropdown unfold.
 - **Row** = label with **one line of help beneath it**, control right-aligned; ≈3.3 em at 14 px
   base (a row without help, or an Advanced row, is compact at 2.4 em). The `(?)` tooltip marker
   appears only on Advanced rows that have help.
@@ -242,9 +263,11 @@ Pinned by the #560 prototype, Variant B (Roomy).
   group's own **ChatOnly master** reads "<Label> is off (<key>=0 in cx.cfg) — click here to turn
   it back on" and **pressing it sets the master on** and re-lays out. A gate flipped from chat
   since the layout re-lays out before the next hit test (`StripsStale`).
-- **Off-default marker** = blue dot at the row edge + a dot on the submenu name. **Reset to
-  defaults** top-right of the knob column, per submenu: `ResetRows` on every group in it, User +
-  Advanced rows only.
+- **Off-default marker** = blue dot at the row edge + a dot on the submenu name. Hovering a live
+  row's dot turns it into a framed `↻` button with a tooltip naming its default (or current quality
+  preset rung); clicking it resets that row alone (`Knob.Reset()`), cascading when the row is a
+  preset driver. **Reset section** sits in the bottom-right footer (two-click confirm, slice-scoped
+  to the active submenu's User + Advanced rows).
 - **Restart badge** `↻ restart`, amber when `V != Boot`.
 - **Dropdown:** click opens a list; the list scrolls (font size has 27 entries); past 8 entries a
   search row sits above it and typed text filters by substring, Enter picks a lone match (CX-681). Replaces the
@@ -282,10 +305,16 @@ Pinned by the #560 prototype, Variant B (Roomy).
 
 ## 4. The tree
 
-Categories in order: **General · Interface · Graphics · Audio · Controls**
-(`KnobPanel.KnobCategories`). Every group declares an `order:`; submenus appear in the order of
-their lowest-ordered group, and a shared submenu heads each group with its `title`. The orders
-below are the declarations'.
+Categories in order: **General · Interface · Camera · Controls · Audio · Graphics**
+(`KnobPanel.KnobCategories`). Every group (and optional per-knob `Place()` slice) declares an
+`order:`; submenus appear in the order of their lowest-ordered slice, and a shared submenu heads
+each slice with its `title`. Stock-compatible categories come first, followed by the `ALLOY ONLY`
+divider and **Graphics**. The orders below reflect the reorganized tree (`General`: General +
+Character animations, About; `Interface`: Theme & Fonts, Windows & HUD, Chat, Nameplates & Combat,
+Quickbar, Radial Menu, Dialog, Inventory, Spellbook, Server Windows (NUI); `Camera`: Chase, Top-down,
+Driving, Free & Action; `Controls`: Targeting, Interact, Server Hotkeys; `Audio`: Sound;
+`Graphics`: Renderer & Quality, Post-Processing, Lighting, Shadows & Reflections, Environment,
+Weather & Storms, Effects & Visuals).
 
 Groups with no User or Advanced row and no `PanelStatus` have no submenu at all: `water`,
 `emitsim`, `view`, `models`, `mdl`, `dbtiles`, `knobs`. Their keys, their `/<group>` command and
@@ -365,9 +394,9 @@ copy.
 | ui.style | Default style | D | Normal / Italic · Normal | U | L | — | Shown while the Typeface is an installed family. Upright or italic letters, for text that asks for no style of its own. A family with no italic draws upright. |
 | ui.look | Look | D | Game art / Flat colour · Game art | U | L | Look | Every CX window, chat included: Game art wears NWN's own GUI textures and colours (a server may re-skin them or hold this choice); Flat colour draws plain panels in the palette below. Server-holdable. |
 | ui.palette | Palette | D (open) | Slate / Ember / Moss / Wine / Ash / Custom / every `cxpal_<id>` found · Slate | U | L | Look | The colours of every CX window in the Flat colour look: a built-in set, Custom, or a palette file (the player's in override/, or the server's content). An id not found yet is kept and draws Slate. Server-holdable. |
-| ui.custom_&lt;role&gt; | the role's label (Window, Accent, Text, ...) | Sw | slate's colour per role (opaque `ff`) | A | L | Custom palette | 28 rows, one per role (RGBA, including alpha); editable while Palette is Custom. Saved/copied palettes emit `#rrggbb` when opaque and `#rrggbbaa` when translucent. |
-| ui.customfrom / customsave / customcopy / custompaste | Start from the previous palette / Save to override folder / Copy palette to clipboard / Paste palette from clipboard | B | | A | | Custom palette | Seed Custom from the last palette; write `override/cxpal_<customname>.txt`; the palette as file text to the clipboard; read that text into Custom. |
-| ui.customname | Palette file name | X | mine | A | L | Custom palette | The id Custom saves under: 1-10 of a-z, 0-9, _. |
+| ui.custom_&lt;role&gt; | the role's label (Window, Accent, Text, ...) | Sw | slate's colour per role (opaque `ff`) | U | L | Custom palette (accordion) | 28 compact rows inside the Custom palette accordion directly under Colour palette (RGBA, including alpha); editable while Palette is Custom. Saved/copied palettes emit `#rrggbb` when opaque and `#rrggbbaa` when translucent. |
+| ui.customfrom / customsave / customcopy / custompaste | Copy from previous palette / Save to override folder / Copy palette to clipboard / Paste palette from clipboard | B | | U | | Custom palette (accordion) | Seed Custom from the last palette; write `override/cxpal_<customname>.txt`; copy the palette as file text; import palette text from the clipboard into Custom. |
+| ui.customname | Palette file name | X | mine | U | L | Custom palette (accordion) | The id Custom saves under: 1-10 of a-z, 0-9, _. |
 | ui.edgesnap | Snap to screen edges | T | on | U | L | — | Dragged windows stick to the screen edge and to each other. |
 | ui.textedit | Modern editing in game text boxes | T | on | U | L | — | The game's own text boxes get selection (mouse drag, double-click, Shift+arrows, Ctrl+A), Ctrl+C/X/V, and Ctrl+arrow/Backspace/Delete by word. Needs the Alloy renderer. |
 | ui.streaming | Show streaming progress | T | on | U | L | — | A thin bar at the top of the screen while the area is still arriving after the load screen: textures, geometry and light charts. You can play meanwhile; it hides once everything has landed. Needs the Alloy renderer. |
@@ -687,6 +716,34 @@ flow in slot order; no rows is vanilla order, *Reset layout* drops the root kind
 | `spellbook.rn<key>.*` | — | radial page names (`KnobBag "rn"`) | | H | | — | per-(server, character) custom page names for each radial profile |
 | `spellbook.ex<key>.*` | — | quickcast exclusions (`KnobBag "ex"`) | | H | | — | per-(server, character) excluded spell IDs for Quickcast |
 
+#### Map (`map`)
+
+| Key | Label | Kind | Values / default | Tier | Live | Section | Help |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| map.enabled | Custom area map & minimap | T | **off** | U | L | — | Replaces the stock area map with a resizable, smooth-zooming map, a persistent MMO-style circular or square minimap, tile discovery animations, and a full multiline map-pin editor. |
+| map.minimap | Show persistent minimap | T | on | U | L | Minimap | Keeps a compact MMO-style minimap open on your HUD while in-game. |
+| map.shape | Minimap shape | D | Circle / Square · Circle | U | L | Minimap | Draws the persistent minimap as a circular compass bezel or a clean square frame. |
+| map.label | Minimap label position | D | Below / Above · Below | U | L | Minimap | Places the area name, coordinates, and clock bar below or above the persistent minimap. |
+| map.rotate | Rotate minimap with camera | T | off | U | L | Minimap | Rotates the minimap so the direction your camera faces is always up, with orbiting N/E/S/W compass markers. |
+| map.minimapsize | Minimap size | S | 140–360 px step 10 · 210 | U | L | Minimap | Diameter (circle) or width (square) of the persistent minimap, in design pixels. |
+| map.minimapzoom | Minimap zoom | S | 1–8 × step 0.25 · 3 | U | L | Minimap | Scale of the persistent minimap in pixels per metre. |
+| map.opacity | Minimap opacity | S | 0.25–1 step 0.05 · 0.92 | U | L | Minimap | Overall opacity of the persistent minimap when idle. |
+| map.movefade | Opacity while moving | S | 0.25–1 step 0.05 · 0.85 | A | L | Minimap | Multiplier applied to minimap opacity while your character is moving. |
+| map.lock | Lock minimap position | T | off | U | L | Minimap | Prevents accidentally dragging or resizing the persistent minimap. |
+| map.clickthrough | Click-through minimap | T | off | A | L | Minimap | Lets mouse clicks pass through the minimap to the 3D world (hold Alt to interact). |
+| map.minimapkey | Toggle minimap key | K | unbound | U | L | Minimap | Optional key or modifier+mouse chord to show or hide the persistent minimap. |
+| map.anim | Tile discovery animation | D | Wavefront / Soft fade / Off · Wavefront | U | L | Display & animations | Animates newly discovered tiles with an organic radial wavefront and golden shimmer, a gentle fade, or instant reveal. |
+| map.coords | Show coordinates | T | on | U | L | Display & animations | Displays player and cursor world coordinates and tile indices on the map and minimap. |
+| map.clock | Minimap clock | D | Local time / Server time / Module time / Off · Local time | U | L | Display & animations | Clock shown on the minimap: your local system time (default), server-pushed time with automatic timescale progression (falls back to module time), NWN module time, or off. |
+| map.transitions | Show explored transitions | T | on | U | L | Display & animations | Marks doors and triggers with area transitions once their tile has been explored. |
+| map.trail | Show breadcrumb trail | T | off | U | L | Display & animations | Draws a fading trail of your recent footsteps within the current area. |
+| map.grid | Show tile grid | T | off | A | L | Display & animations | Draws subtle 10-metre tile boundaries over explored tiles on the full map. |
+| map.edgeindicators | Off-screen rim indicators | T | on | A | L | Display & animations | Shows directional pips along the minimap border pointing toward off-screen party members and server markers. |
+| map.clickwalk | Ctrl+Click to walk on map | T | on | A | L | Display & animations | Allows Ctrl+Clicking (or right-click Walk Here) on the map to walk toward that point. |
+| map.abovenui | Draw above NUI | T | off | U | L | Display & animations | Draws over the server's NUI windows and takes clicks where they overlap. |
+| map.typeface / outline | — | D | default · off | C | L | Text | the area map's element text rows |
+| map.x / y / w / h / placed / mm_x / mm_y / mm_placed / sidebar / zoom | — | S, T | window state | H | | — | |
+
 **Units:** "pt" = 1 design px before GUI scale, no DPI maths; the ladder is 6–32 pt everywhere
 (`TextRig.MinFontPx` 6 … `MaxFontPx` 32; the atlas ceiling is 96 px effective). Box sizes and
 distances stay design px.
@@ -713,18 +770,19 @@ settings panel (and the chat gear, which is it), its tooltips and dropdowns, and
 lines draw with the UI face itself: `ui.font` / `ui.typeface` are their rows. The quickbar and the
 NUI windows draw no CX text.
 
-### 4.3 Graphics
+### 4.3 Graphics (Alloy Only)
 
-Nothing in Graphics is parented on `alloy.enabled` (ADR 0030 §6): the renderer's master is a
-ChatOnly escape hatch, so its off state lays the clickable strip over the group's own rows
-rather than greying every submenu.
+Every group under **Graphics** is declared with `alloyOnly: true` (and `anim` moved to
+`General » General` because procedural character animations work on Stock OpenGL too). `alloy.enabled`
+is promoted to a **User** restart toggle in **Graphics » Renderer & Quality** and mirrored on the
+always-visible sidebar **Alloy** dock card; when disabled or unavailable, Alloy-required rows dim
+with an explanatory banner while all stock-compatible categories stay live.
 
-**Quality** — groups `quality` (300, *Preset*), `alloy` (302, *Display*), `lod` (304, *Model
-detail*). `quality`'s header: "Pick a preset, then adjust any area. A changed setting elsewhere
-in Graphics keeps a blue dot until you pick a preset again."; its `PanelStatus` is "High, as
-set." / "High, 3 settings changed from it." (the ladder members, recursively, that left their
-rung). `alloy`'s `PanelStatus` is the renderer's own line ("Running: Alloy / Vanilla —
-`AlloyGate.Reason`"); bare `/alloy` prints the diagnostic `Status`.
+**Renderer & Quality** — groups `alloy` (600, *Alloy renderer*), `ui` console/streaming slice (601,
+*Game UI & console*), `quality` (602, *Quality presets*), `lod` (604, *Model detail*). `quality`'s
+`PanelStatus` is "High, as set." / "High, 3 settings changed from it." (the ladder members,
+recursively, that left their rung). `alloy`'s `PanelStatus` reports why Alloy is inactive when it
+is not drawing the world; bare `/alloy` prints the diagnostic `Status`.
 
 | key | label | kind | range · default | tier | eff | section | help |
 |---|---|---|---|---|---|---|---|
@@ -737,8 +795,9 @@ rung). `alloy`'s `PanelStatus` is the renderer's own line ("Running: Alloy / Van
 | quality.grass | Grass | D | (the preset ladder) | U | L | Areas | How dense grass is and how far it draws. |
 | quality.weather | Weather | D | (the preset ladder) | U | L | Areas | Rain and snow density, splashes, and the wet and snowed ground. |
 | quality.effects | Effects | D | (the preset ladder) | U | L | Areas | Particles, light halos and other glows. |
-| alloy.enabled | Enable the Alloy renderer | T | on | **C** | R | — | cfg-only (ADR 0030 §6): the way to run without CX's renderer short of uninstalling, and the key `AlloyGate`'s failure notice names. Off, the game's own renderer draws the world and nothing under Graphics applies. |
+| alloy.enabled | Enable Alloy renderer | T | on | **U** | R | — | Use CX's Vulkan renderer for modern lighting, shadows, grass, weather, and post-processing. Turn off to use the game's original OpenGL renderer instead. Requires a restart. Also mirrored in the always-visible sidebar Alloy card. |
 | alloy.highlight | Selection highlight | D | glow / outline · **outline** | U | L | — | How a selected or hovered object is marked: an outline with a light fill, or a soft glow around the object. |
+| alloy.borderfade | Smooth area border recession | T | on | U | L | — | Blend tiles outside the playable area smoothly into darkness indoors or horizon haze outdoors. Off uses the stock game's flat border darkening. |
 | alloy.lod | Skip models smaller than | S | 0–8 px step 0.5 · 1.0 | A | L | — | Distant models whose projected size is under this many pixels are not drawn at all. Ladders on `quality.detail`. |
 | alloy.ghost | See-through creature thickness | S | 1–3 × step 0.1 · 1.2 | A | L | — | A creature an effect such as Invisibility makes see-through draws as this many layers of itself, so its shape still shows. 1 is the effect's own transparency. A fully invisible creature stays invisible. |
 | alloy.texpreview | Low-resolution texture previews | T | on | A | L | — | While an area streams in, every texture first shows a small blurred version of itself, then sharpens when the full one lands. Off: a texture shows white until it has fully loaded. |
@@ -865,6 +924,12 @@ empty unless the device refused the effect, then "Depth of field is off for this
 | weather.density | Density | S | 0–3 step 0.1 · 1 | U | L | Precipitation | How much rain or snow falls, on top of the weather the area asks for. Ladders on `quality.weather`. |
 | weather.wet | Wet surfaces | S | 0–1 step 0.05 · 1 | U | L | Surfaces | Exposed ground and roofs darken and turn glossy in rain, reflecting the sky, and puddles pool in low ground. 0 = off. |
 | weather.snow | Snow cover | S | 0–1 step 0.05 · 1 | U | L | Surfaces | Exposed up-facing surfaces whiten in snow, with drifts banked against walls. 0 = off. |
+| weather.storm | Thunderstorms | T | on | U | L | Storm | Atmospheric thunderstorms with forked lightning bolts, backlit storm clouds and distance-delayed thunder in areas with lightning. |
+| weather.stormflash | Lightning flash | S | 0–2 step 0.05 · 1 | A | L | Storm | How strongly lightning flashes illuminate the world, sky, fog and rain. Lower or set to 0 for gentler flashes. |
+| weather.stormbolts | Lightning bolts | T | on | A | L | Storm | Draw 3D forked lightning bolts tearing from storm clouds to the horizon. |
+| weather.stormmood | Storm atmosphere | S | 0–1 step 0.05 · 1 | A | L | Storm | Brooding storm darkening and rolling overhead clouds during thunderstorms. 0 = plain rain lighting. |
+| weather.stormthunder | Thunder audio | T | on | A | L | Storm | Play close thunder cracks and distant rolling rumbles delayed by each lightning strike's distance. |
+| weather.stormcolor | Lightning colour | X | auto | A | L | Storm | Lightning tint: 'auto' reads vanilla gui_lightning / ModelLightning overrides (or electric blue-white by default), or set a hex (#ff3018), RGB (1,0.2,0.1) or name (red, green, violet, gold, cyan). |
 | weather.blur | Rain motion blur | S | 0–2 step 0.05 · 1.5 | A | L | Precipitation | How far each rain drop smears along its fall, the way a camera's shutter would draw it. 0 = round drops. |
 | weather.drips | Roof drips | S | 0–1 step 0.05 · 0.25 | A | L | Precipitation | Drops fall from roof edges and overhangs while the roofs are wet, and keep falling for the dry-out time after the rain stops. 0 = off. |
 | weather.cover | Shelter under roofs | T | on | A | L | Cover | Nothing falls under a roof, an awning or a doorway, and what they shelter stays dry. Off, it rains indoors. |
@@ -879,7 +944,7 @@ empty unless the device refused the effect, then "Depth of field is off for this
 | weather.impacts | Splash impacts | S | 0–1 step 0.05 · 0.6 | A | L | Impacts | Water leaps where each drop lands -- on the ground, on roofs, on ledges, wherever the rain reaches. 0 = off. Ladders on `quality.weather`. |
 | weather.wetsteps | Wet footstep sounds | T | on | A | L | — | Steps on rain-wet ground make the game's own puddle sound for that creature, until the ground dries. Not under a roof. |
 | weather.snowfootsteps | Snow footstep sounds | T | on | A | L | — | Steps on lying snow make the game's own snow sound for that creature, until the snow melts. Not under a roof. |
-| weather.flake / bright / opacity / rainspeed / snowspeed / windlean / snowangle / backscatter / soft / count / viz / waterroof / coversoft / coverrange / shelcache / arrive / splash / edgebreak / edgetaps / runoff / shorerim / snowalbedo / snowslope / snowpile / snowpilewidth / snowvary / snowdepth / snowsteps / snowbump / snowsparkle / snowwrap / snowsky / puddle / puddleedge / impactrange / map / mapres / mapcadence / basin / puddledepth / filmrough / filmlights / wetdark / rainrows / snowrows / snowskip / trackfill | — | T, S, X | as declared | C | L | — | the fall's look and speed, the cover map, the shelter edge, the snow relief, the wetness map and its puddles, the footprint refill time, and the `weathertypes.2da` row lists (`count`, `splash`, `edgetaps`, `snowsteps`, `mapres`, `mapcadence`, `filmlights` ladder on `quality.weather`) |
+| weather.flake / bright / opacity / rainspeed / snowspeed / windlean / snowangle / backscatter / soft / count / viz / waterroof / coversoft / coverrange / shelcache / arrive / splash / edgebreak / edgetaps / runoff / shorerim / snowalbedo / snowslope / snowpile / snowpilewidth / snowvary / snowdepth / snowsteps / snowbump / snowsparkle / snowwrap / snowsky / puddle / puddleedge / impactrange / map / mapres / mapcadence / basin / puddledepth / filmrough / filmlights / wetdark / rainrows / snowrows / snowskip / trackfill / stormchance | — | T, S, X | as declared | C | L | — | the fall's look and speed, the cover map, the shelter edge, the snow relief, the wetness map and its puddles, the footprint refill time, the `weathertypes.2da` row lists, and the thunderstorm lightning-chance override (`count`, `splash`, `edgetaps`, `snowsteps`, `mapres`, `mapcadence`, `filmlights` ladder on `quality.weather`) |
 | fog.enabled | Fog | T | on | U | L | — | Fog that takes the sky's colour, glows toward the sun and thins with height. Off, every dial below reads 0 and the area author's own flat fog colour draws, as the stock game shows it. |
 | fog.sky | Fog takes the sky colour | S | 0–1 step 0.05 · 0.75 | U | L | Colour | How far the fog colour moves from the area's flat colour toward the sky. 0 is the stock look. |
 | fog.sun | Sun glow in fog | S | 0–2 step 0.05 · 0.35 | A | L | Colour | Fog brightens toward the sun. |
@@ -918,7 +983,6 @@ empty unless the device refused the effect, then "Depth of field is off for this
 | water.shore | Soft shorelines and foam | S | 0–1 step 0.05 · 0.5 | A | L | — | The water's edge fades into the bank instead of ending in a hard line, with a thin broken foam line along it. 0 is the stock hard edge. |
 | water.ripples | Fine ripples | S | 0–1 step 0.05 · 0.5 | A | L | — | Small moving ripples over the stock waves, so still water in a calm area still moves and catches the light. 0 is the stock surface. |
 | water.shine | Reflection strength | S | 0–1 step 0.05 · 0.35 | A | L | — | How strongly water reflects what is around it when seen head-on. Real water reflects little straight down and almost everything at a glancing angle; 0 is that physical amount alone. |
-| water.rect | — | T | as declared | C | L | — | |
 
 **Motion** — groups `anim` (350, *Animation*), `dangly` (352, *Cloaks and hair*), `particles`
 (354, *Particles*). `emitsim` (356, *Particle simulation*, parent `particles.enabled`) is a
@@ -976,6 +1040,7 @@ surface. Their rows:
 | sound.reverb | Reverb | D | Off / Room / Every sound / Area preset · Room | U | L | Space | Echo from the area's walls, floors and ceilings. Room simulates it once around you; Every sound also gives the four nearest sounds their own echoes, which costs noticeably more CPU. Area preset is the area's authored reverb type instead. |
 | sound.ambient / footsteps / combat / spells / voices / other | Ambience / Footsteps / Combat / Spells / Creature voices / Everything else | S | −24…+12 dB step 1 · 0 | U | L | Mix | per-category loudness of positional sound |
 | sound.master | Master volume | S | 0–1.5 step 0.05 · 1 | U | L | Mix | Everything the game plays, music and interface included. The stock game has no master volume. |
+| sound.mutebg | Mute in background | D | Off / When unfocused / When minimized · Off | U | L | Mix | Automatically mutes all game audio when the window loses focus or is minimized. Pairs well with desktop chat notifications. |
 | sound.reverblevel | Reverb level | S | −24…+6 dB step 1 · 0 | A | L | Space | How loud the echoes are against the sound itself. |
 | sound.pathing | Sound around corners | T | off | A | L | Space | A sound behind a wall still reaches you through the nearest opening, from that direction. Each area is analysed in the background when you enter it. |
 | sound.copies | Same sound, at most | S | 0–8 · 2 | A | L | Repetition | How many copies of one sound play at once, nearest first. 0 plays every copy. |
@@ -1054,10 +1119,10 @@ mode supersedes the mode's `autotarget`. Header: "Left-clicking a hostile creatu
 |---|---|---|---|---|---|---|---|
 | tabtarget.enabled | Enable tab-target mode | T | **off** | U | L | — | MMO-style targeting: pick one target with Tab, an ally key, a party portrait, or a left-click, then quickbar spells, feats, items and the attack button fire at it with no second click. Off, Tab and clicks are the stock ones. |
 | tabtarget.cast | Cast mode | D | Normal / Quick / Quick with preview · Quick | U | L | — | Normal: press the button, then click a target, as the game always did. Quick: the button fires at once at your locked target; with no target, or for a ground-only spell (or any area spell when Manual aim for area spells is on), the normal targeting cursor stays up. Quick with preview: hold the quickbar key to keep the targeting reticle up -- left-click to place manually, right-click or Escape to cancel, or release the key to fire at your locked target (or at the cursor when manual/ground-targeted). |
-| tabtarget.clickattack | Left-click attacks enemy | T | **on** | U | L | — | Left-clicking a hostile creature selects it as your target and starts attacking, matching stock left-click parity. Turn off for pure casters so clicking an enemy locks them without entering melee. |
+| tabtarget.clickattack | Left-click attacks enemy | T | **on** | U | L | — | Left-clicking a hostile creature selects it as your target and starts attacking, matching stock left-click parity. Turn off for pure casters so a single click only locks them without entering melee, while double-left-clicking selectively attacks. |
 | tabtarget.manualarea | Manual aim for area spells | T | **off** | U | L | — | Spells, feats and items that can target the ground (such as Fireball, Grease or Web) always keep manual targeting up so you can place them without hitting allies. Pure single-target spells and abilities still quick-cast at your locked target. |
-| tabtarget.cyclekey | Cycle key | K | Tab | U | L | — | Locks the candidate nearest the centre of the screen matching Target filter, then steps through the others. Shift with it steps back. Keys only, no thumb button. |
-| tabtarget.allykey | Cycle ally key | K | Unbound | U | L | — | Cycles through party members (or non-hostile creatures when solo) without changing Target filter. Shift with it steps back. Locked allies stay locked even off-camera. Keys only. |
+| tabtarget.cyclekey | Cycle key | K | Tab | U | L | — | Tap to lock the candidate nearest the centre of the screen matching Target filter and step through others (Shift steps back). Hold while casting to temporarily switch between automatic and manual targeting without breaking your lock. Keys only, no thumb button. |
+| tabtarget.allykey | Cycle ally key | K | Unbound | U | L | — | Tap to cycle through party members (or non-hostile creatures when solo; Shift steps back) without changing Target filter. Hold while casting to temporarily switch between automatic and manual targeting without breaking your lock. Locked allies stay locked even off-camera. Keys only. |
 | tabtarget.attackkey | Attack target key | K | Unbound | U | L | — | Starts attacking your locked hostile target (or bashable object) with no mouse click. With no target locked, locks and attacks the nearest hostile creature. Keys only. |
 | tabtarget.clearkey | Clear key | K | Backspace | U | L | — | Drops the lock. Keys only. |
 | tabtarget.camera | After picking a target | D | Nothing / Turn the camera to it / Lock the camera on it · Turn | U | L | — | Turn: the camera swings once to look at the new target. Lock on: it keeps looking at the target as you both move, until you press the lock key; the turn and strafe keys then run you sideways around the target. |
@@ -1182,7 +1247,7 @@ is not "the stock one draws", it is "nothing draws". The caveat is what the buil
 
 | Feature | Master | Tier · effect | What off must do |
 |---|---|---|---|
-| Alloy | alloy.enabled | C · restart | `AlloyGate` is frozen at boot; off = never install, the game's own renderer draws the world. The cfg-only escape hatch, and the key the failure notice names. No group is parented on it. |
+| Alloy | alloy.enabled | U · restart | `AlloyGate` is frozen at boot; off = never install, the game's own renderer draws the world. Exposed in `Graphics » Renderer & Quality` and on the always-visible sidebar Alloy card; turning it off dims Alloy-required rows and leaves every stock-compatible setting usable. |
 | Shadows | shadow.enabled | C · restart | caster pool + cascades are boot allocations; off = no surface takes a CX shadow. |
 | Water | water.enabled | C · live | off draws no water at all: there is no stock water pass behind it. |
 | Particles | particles.enabled | C · live | off draws no particles at all. |
@@ -1199,6 +1264,7 @@ is not "the stock one draws", it is "nothing draws". The caveat is what the buil
 | Chat shortcuts | snippets.enabled | U · live | parented on `chat.enabled`. |
 | Dialog | dialog.enabled | U · live | ownership flips per node at `ShowDialogEntry` (engine no-ops replies on null `+0x70`); the other hooks follow; forward while the engine panel is open; 4 trampolines kept. |
 | Inventory | inventory.enabled | U · live | off (the default) leaves the stock panel; `MasterChanged` closes the CX window. |
+| Map | map.enabled | U · live | off (the default) leaves `CPanelAreaMap` untouched and hides the CX map and HUD minimap; `MasterChanged` closes the CX map, pin editor, and context menu (or closes the stock area map on the on edge). |
 | Nameplates | nameplate.enabled | U · live | restore the engine bubble mode via the `_pendingMode` shape, forward the real mode while off, stop the `+0x14c` clear, `Suppressing` is live (combat text reads it). |
 | Combat text | combattext.enabled | U · live | `!V` forwards to the stock floating text; needs nameplates, which anchor it. |
 | Quickbar | quickbar.enabled | U · live | keep replacing `Reposition` with the stock centre formula. |
@@ -1273,7 +1339,6 @@ Each step ships on its own and leaves the client working.
 
 ## 9. Not in this spec
 
-Search across categories (header slot reserved), installing a release (CX only tells the player
-one is out), chat's tab editor (#572), Path A-lite (#571), the hotkey
-binding UI (#422, server-side), colour picker redesign, resizable panel / remembered geometry /
-per-row reset, migration of `cx-*.cfg`.
+Installing a release (CX only tells the player one is out), chat's tab editor (#572), Path A-lite
+(#571), the hotkey binding UI (#422, server-side), colour picker redesign, resizable panel /
+remembered geometry, migration of `cx-*.cfg`.

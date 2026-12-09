@@ -84,11 +84,26 @@ public sealed unsafe partial class AlloyRenderer
         VkClusterBuild(vk, cl, log);
         cl.EndLabel();
         // the submit the async fog waits on: the bake, the froxel table and the uploads it reads are in it, and the
-        // prepass through the sky run beside it
+        // prepass through the sky run beside it. On the default synchronous path the volume builds right here, ahead of
+        // the G-buffer and the sky, so every pass of this frame reads this frame's sum instead of splitting across two.
         VkHandOverStandIns(cl);
         bool fogRuns = FogVolume.Runs(Weather.VeilShare > 0f, VolumetricFog.Enabled.V);
         bool asyncFog = vk.HasAsync && VolumetricFog.Async.V && fogRuns && perspective && lightingOn && !_capturing;
-        if (asyncFog && !vk.Submit(cl)) return false;
+        if (asyncFog)
+        {
+            if (!vk.Submit(cl)) return false;
+        }
+        else if (fogRuns && perspective && lightingOn && !_capturing)
+        {
+            cl.BeginLabel("fog volume"u8);
+            VkFogPass(vk, cl, view, vpClean, viewport, near, far, perspective, lightingOn, log);
+            cl.EndLabel();
+        }
+        else
+        {
+            // Keep retired-resource cleanup and FogVolume.NotBuilt() updated without emitting empty async/graphics submits.
+            VkFogPass(vk, cl, view, vpClean, viewport, near, far, perspective, lightingOn, log);
+        }
         bool indirect = CullPassVk.Ran;
         int viz = _capturing ? 0 : _lightViz;
         bool gbuf = lightingOn && perspective && Lighting.Deferred.V && (viz == 0 || viz == VizLightFrom);
@@ -182,6 +197,9 @@ public sealed unsafe partial class AlloyRenderer
         cl.BeginLabel("sky"u8);
         if (!VkRecordSky(vk, cl, s, vp, viewport, near, far, log)) return false;
         cl.EndLabel();
+        cl.BeginLabel("storm sky"u8);
+        if (!VkStormSkyPass(vk, cl, s, vp, proj, viewport, log)) return false;
+        cl.EndLabel();
         if (asyncFog)
         {
             // the fog volume on the async queue, beside the prepass through the sky recorded above: those fog through last
@@ -193,17 +211,6 @@ public sealed unsafe partial class AlloyRenderer
             al.EndLabel();
             if (!vk.Submit(al) || !vk.SubmitAlongside(cl)) return false;
         }
-        else if (fogRuns && perspective && lightingOn && !_capturing)
-        {
-            cl.BeginLabel("fog volume"u8);
-            VkFogPass(vk, cl, view, vpClean, viewport, near, far, perspective, lightingOn, log);
-            cl.EndLabel();
-        }
-        else
-        {
-            // Keep retired-resource cleanup and FogVolume.NotBuilt() updated without emitting empty async/graphics submits.
-            VkFogPass(vk, cl, view, vpClean, viewport, near, far, perspective, lightingOn, log);
-        }
         // ...and then ADR 0029's two dispatches, at the graph's own place: after the cutout pass and the sky,
         // before the blended one. A sky pixel has no G-buffer record, so the walk leaves it alone.
         cl.BeginLabel("deferred lights"u8);
@@ -213,6 +220,10 @@ public sealed unsafe partial class AlloyRenderer
         cl.BeginLabel("reactive clear"u8);
         VkReactiveBegin(cl, s, log);
         cl.EndLabel();
+        // the fog over bare sky ahead of the coverage layer, grass, reflections and blended passes: A2C seeds its MSAA
+        // samples from s.Hdr, grass blits it and blends soft fringes over it, and fogging later leaves dark silhouettes
+        // on partial coverage or double-fogs fragments that kept depth 0
+        PostStack.SkyFogVk(vk, cl, s.Hdr, s.Depth, w, h, SkyDomeDrew || _capturing, log);
         // the coverage layer at the graph's own place: seeded from the frame the deferred walk just lit
         cl.BeginLabel("coverage"u8);
         if (cover && !VkCoverPass(cl, s, vp, viewport, near, far, indirect, log)) return false;
@@ -229,9 +240,6 @@ public sealed unsafe partial class AlloyRenderer
         cl.BeginLabel("reflections"u8);
         VkSsrRun(vk, cl, vp, view, proj, viewport, near, far, lightingOn && perspective, log);
         cl.EndLabel();
-
-        // the fog over bare sky before the first pass that writes no depth: laid later it would cover what they drew there
-        PostStack.SkyFogVk(vk, cl, s.Hdr, s.Depth, w, h, SkyDomeDrew || _capturing, log);
 
         cl.BeginLabel("blended"u8);
         bool oit = VkOitArm(vk, w, h, log);
@@ -284,11 +292,13 @@ public sealed unsafe partial class AlloyRenderer
             b = new VkBound { Fmt = -1, Tex = -1 };
             VkPassStart(side, w, h);
             // what the accumulation stepped over (non-SrcAlpha/OneMinusSrcAlpha blends and alpha-altering custom
-            // shaders like fs_plt_hair), then the class's alpha-tested depth
+            // shaders like fs_plt_hair), then the class's alpha-tested depth. Hosted draws write depth like
+            // vanilla Material::SetBlendingMode (@0x5c5c50, glDepthMask(GL_TRUE) for non-additive blends) and
+            // alloy.oit=0 so two-sided graded-alpha heads/hair (e.g. fs_plt_hair < 0.99) self-occlude cleanly.
             if (s.OitOut > 0)
             {
                 s.DisplayBlend = disp;
-                ok &= VkIssue(side, ref b, _gOpaqueEnd, _gBlendEnd, fwd with { DepthMask = false, Oit = VkOitPart.Hosted }, vp, viewport, near, far, indirect);
+                ok &= VkIssue(side, ref b, _gOpaqueEnd, _gBlendEnd, VkHostedRange(fwd), vp, viewport, near, far, indirect);
                 s.DisplayBlend = false;
                 b.Prog = null;
             }
@@ -372,6 +382,9 @@ public sealed unsafe partial class AlloyRenderer
         cl.EndLabel();
         cl.BeginLabel("halos"u8);
         if (!VkHaloPass(vk, cl, s, view, proj, viewport, log)) return false;
+        cl.EndLabel();
+        cl.BeginLabel("storm effects"u8);
+        if (!VkStormEffectsPass(vk, cl, s, vp, view, proj, viewport, log)) return false;
         cl.EndLabel();
         cl.BeginLabel("weather"u8);
         if (!VkWeatherPass(vk, cl, s, view, proj, viewport, near, far, lightingOn, log)) return false;
@@ -466,6 +479,11 @@ public sealed unsafe partial class AlloyRenderer
     private static bool VkFallbackDecalRecord
         => _vkdef.Wrote && Lighting.LightRec.V && !_capturing && !_vkDecals.Live
            && _gOpaqueEnd < _gBlendEnd && _gDecal[_gOpaqueEnd];
+
+    /// <summary>The <see cref="VkOitPart.Hosted"/> pass range derived from the forward blended range: keeps
+    /// <c>DepthMask = true</c> so non-additive OIT sit-outs (e.g. two-sided <c>fs_plt_hair</c> fringes below
+    /// <c>CX_SOLID_ALPHA</c>) write depth like vanilla <c>Material::SetBlendingMode</c> and <c>alloy.oit 0</c>.</summary>
+    private static VkRange VkHostedRange(VkRange fwd) => fwd with { Oit = VkOitPart.Hosted };
 
     /// <summary>Per-batch eligibility for sampling <c>uLightRec</c>: fallback ground-decal batches drawn blended
     /// through Alloy's plain lit stage, never hosted content shaders or independent transparent meshes.</summary>
@@ -815,13 +833,14 @@ public sealed unsafe partial class AlloyRenderer
             if (cls == (byte)AlloyClass.Water) { s.Skipped += _gLen[g]; continue; }
             bool lit = _gLit[g];
             bool content = Issue.HostedBody(lit, _gFeat[g]);
-            bool altersAlpha = content && ContentPrograms.MayAlterAlpha(_gFeat[g]);
+            bool altersAlpha = Issue.BlendedAlphaHost(lit, _gFeat[g]);
             bool oitOut = Issue.SitsOitOut(altersAlpha, _gSrc[g], _gDst[g]);
             if (r.Oit == VkOitPart.Accum && oitOut) { s.OitOut++; continue; }
             if (r.Oit == VkOitPart.Hosted && !oitOut) continue;
             bool twin = content && s.GbufWritten && !_capturing && g >= _gOpaqueEnd && _gWash[g] == 0
                         && VkContent(_gFeat[g], ContentVariant.Deferred) != null;
-            bool split = lit && g >= _gOpaqueEnd && Issue.SplitsSolid(wash: _gWash[g], twin, decal: _gDecal[g], _gSrc[g], _gDst[g]);
+            bool split = lit && g >= _gOpaqueEnd && Issue.SplitsSolid(wash: _gWash[g], twin, decal: _gDecal[g], _gSrc[g], _gDst[g],
+                                                                     unhostedAlpha: !content && altersAlpha);
             if (r.Interior && !split) continue;
             bool deferred = lit && r.Gbuf && (viz == 0 || viz == VizLightFrom)
                             && !_capturing && (g < _gOpaqueEnd || r.Interior);
@@ -857,7 +876,7 @@ public sealed unsafe partial class AlloyRenderer
             push.AoDirect = push.SsaoOn > 0 ? SsaoPass.Direct : 0f;
             // CX-273: fold the layer (a surface pass), or drop a decal batch's fragments it already took
             push.Decal = r.Decal == DecalLayer.ModeSkip && !_gDecal[g] ? DecalLayer.ModeNone : r.Decal;
-            bool inherit = BatchUsesLightRec(decalRecord, blend, _gDecal[g], content, g >= _gOpaqueEnd && g < _gBlendEnd);
+            bool inherit = BatchUsesLightRec(decalRecord, blend, _gDecal[g], content || altersAlpha, g >= _gOpaqueEnd && g < _gBlendEnd);
             if (s.LightRec != inherit) { s.LightRec = inherit; b.Prog = null; }
             push.Pull = wash ? pull : 0f;
             if (!VkBatch(side, ref b, p, g, r.Targets, blendKey, depth, VkRaster(g), slots, p.TexBound ? _gTex[g] : 0, ref push,

@@ -23,6 +23,11 @@ public enum Effect { Live, Restart }
 /// Every knob defaults to <see cref="Deny"/> and must opt in explicitly.</summary>
 public enum ServerHoldPolicy : byte { Deny, Allow, DisableOnly }
 
+/// <summary>Whether a setting depends on the Alloy Vulkan renderer to take effect. <see cref="Required"/> settings
+/// do nothing on the stock OpenGL renderer; <see cref="Partial"/> settings have Alloy-dependent features alongside
+/// stock-compatible behaviour (for example, Steam Audio raytraced walls and room reverb).</summary>
+public enum AlloyRequirement : byte { None, Required, Partial }
+
 /// <summary>
 /// One declared knob: the metadata every view -- the panel row, the <c>cx.cfg</c> key, the
 /// <c>/&lt;group&gt;</c> chat form and the <c>/knobs</c> line -- reads (spec §1). The typed half is
@@ -81,6 +86,24 @@ public abstract class Knob
     public bool Enforced { get; private protected set; }
     /// <summary>Explicit opt-in for <see cref="ServerPolicy"/>: defaults to <see cref="ServerHoldPolicy.Deny"/>.</summary>
     public ServerHoldPolicy ServerHold { get; internal set; }
+    /// <summary>Whether this setting needs the Alloy renderer to work.</summary>
+    public AlloyRequirement AlloyDep { get; internal set; }
+    /// <summary>Optional collapsible accordion name this knob sits inside in the settings panel, or null.</summary>
+    public string? Accordion { get; internal set; }
+    /// <summary>When true, an accordion member renders in compact single-line form with its help behind the <c>(?)</c> tooltip.</summary>
+    public bool AccordionCompact { get; internal set; }
+    /// <summary>Optional settings-panel placement overrides when a single cfg group spans multiple submenus.</summary>
+    public string? PanelCategory { get; internal set; }
+    public string? PanelSubmenu { get; internal set; }
+    public int? PanelOrder { get; internal set; }
+    public string? PanelTitle { get; internal set; }
+    public string? PanelSection { get; internal set; }
+    /// <summary>Effective category, submenu, sort order, heading title and section in the settings panel.</summary>
+    public string EffectiveCategory => PanelCategory ?? Group.Category;
+    public string EffectiveSubmenu => PanelSubmenu ?? Group.Submenu;
+    public int EffectiveOrder => PanelOrder ?? Group.Order;
+    public string EffectiveTitle => PanelTitle ?? Group.Title;
+    public string EffectiveSection => PanelSection ?? Section;
 
     private protected Knob(KnobGroup group, string name, string label, KnobKind kind, Tier tier, Effect effect,
                            string section, string help, bool layout)
@@ -93,6 +116,11 @@ public abstract class Knob
     public abstract string Format();
     /// <summary>The default in the same form.</summary>
     public abstract string FormatDefault();
+    /// <summary>The default in player-facing form: <c>on</c>/<c>off</c> for a toggle, the choice label for a dropdown,
+    /// the unit appended for a slider, else <see cref="FormatDefault"/>.</summary>
+    public virtual string FormatDefaultDisplay() => FormatDefault();
+    /// <summary>The current choice's player-facing label for a dropdown, else <see cref="Format"/>.</summary>
+    public virtual string FormatChoice() => Format();
     /// <summary>The boot value in the same form.</summary>
     public abstract string FormatBoot();
     /// <summary>Parse <paramref name="s"/> and set the live value (a set: runs <see cref="Changed"/>, arms the
@@ -128,6 +156,8 @@ public abstract class Knob
     /// <summary>The knobs whose default is a rung of this one's ladder (<see cref="Knob{T}.Ladder"/>): a set
     /// moves each to the rung of the new choice. Null when nothing ladders on it.</summary>
     internal List<Knob>? Members;
+    /// <summary>The driver whose choice sets this knob's default rung (<see cref="Knob{T}.Ladder"/>), or null.</summary>
+    public Knob? Driver { get; private protected set; }
     /// <summary>The driver picked choice <paramref name="i"/>: take that rung as the default, and set it.</summary>
     internal virtual void Rung(int i, bool persist = true) { }
     /// <summary>A rung of a quality preset's ladder: its value tracks the player's hardware, not a look.</summary>
@@ -366,6 +396,23 @@ public sealed class Knob<T> : Knob
 
     public override string Format() => _fmt(V);
     public override string FormatDefault() => _fmt(Default);
+    public override string FormatDefaultDisplay()
+    {
+        if (Kind == KnobKind.Toggle && Default is bool b) return b ? "on" : "off";
+        if (Kind == KnobKind.Dropdown)
+        {
+            int ix = Array.IndexOf(Values, Default);
+            if ((uint)ix < (uint)Choices.Length) return Choices[ix];
+        }
+        string s = _fmt(Default);
+        if (Kind == KnobKind.Slider && Unit.Length > 0) return s + " " + Unit;
+        return s;
+    }
+    public override string FormatChoice()
+    {
+        int ci = ChoiceIndex;
+        return (uint)ci < (uint)Choices.Length ? Choices[ci] : Format();
+    }
     public override string FormatBoot() => _fmt(Boot);
     public override bool IsDefault => EqualityComparer<T>.Default.Equals(V, Default);
     public override bool BootMoved => !EqualityComparer<T>.Default.Equals(V, Boot);
@@ -432,6 +479,7 @@ public sealed class Knob<T> : Knob
         for (int i = 0; i < rungs.Length; i++)
             if (!RungFits(rungs[i])) { Group.Refuse($"{Key}: rung {i} ({_fmt(rungs[i])}) is not a value of this knob"); return this; }
         _rungs = rungs;
+        Driver = driver;
         (driver.Members ??= new()).Add(this);
         int ix = driver.ChoiceIndex;
         if ((uint)ix < (uint)rungs.Length)
@@ -564,6 +612,36 @@ public sealed class KnobLink : ValuelessKnob
         => Url = url;
 
     public override string Format() => Url;
+}
+
+/// <summary>Fluent metadata helpers shared across every <see cref="Knob"/> kind (values, buttons and links).</summary>
+public static class KnobExtensions
+{
+    /// <summary>Mark this knob as requiring the Alloy Vulkan renderer.</summary>
+    public static K NeedsAlloy<K>(this K knob) where K : Knob
+    {
+        knob.AlloyDep = AlloyRequirement.Required;
+        return knob;
+    }
+
+    /// <summary>Mark this knob as partially dependent on the Alloy renderer (core behaviour still works on stock GL).</summary>
+    public static K PartialAlloy<K>(this K knob) where K : Knob
+    {
+        knob.AlloyDep = AlloyRequirement.Partial;
+        return knob;
+    }
+
+    /// <summary>Override where this knob appears in the settings panel without changing its <c>cx.cfg</c> key or chat group.</summary>
+    public static K InPanel<K>(this K knob, string? category = null, string? submenu = null, int? order = null,
+                               string? title = null, string? section = null) where K : Knob
+    {
+        if (category != null) knob.PanelCategory = category;
+        if (submenu != null) knob.PanelSubmenu = submenu;
+        if (order != null) knob.PanelOrder = order;
+        if (title != null) knob.PanelTitle = title;
+        if (section != null) knob.PanelSection = section;
+        return knob;
+    }
 }
 
 internal static unsafe class KnobNative

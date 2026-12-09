@@ -43,6 +43,8 @@ pub enum LayoutId {
     AreaSunDirection,
     AreaMoonDirection,
     AreaLightningFlash,
+    AreaChanceLightning,
+    TwoDimWeatherTypes,
     ModuleTransitionElapsed,
     ModuleTransitionLength,
     CallbackObj,
@@ -352,9 +354,27 @@ pub enum LayoutId {
     TwoDimActions,
     ActionQueueQueued,
     ActionQueueBtnTarget,
-    ActionQueueBtnSpecialAttack,
     ActionQueueBtnType,
     ActionQueueBtnGroup,
+    AreaName,
+    AreaMapPins,
+    AreaMapPinCount,
+    TileOrientation,
+    TileExplored,
+    TileData,
+    TileDataMapIcon,
+    MapPinAsObject,
+    MapPinEnabled,
+    MapPinNote,
+    MapPinId,
+    MapPinIsPlayer,
+    GuiInGameAreaMap,
+    PartyMemberName,
+    PartyMemberHp,
+    PartyMemberMaxHp,
+    PartyMemberMasterId,
+    PartyMemberAreaId,
+    PartyMemberPos,
     SizeOfCreature,
     SizeOfGuiViewport,
     GuiViewportRecord,
@@ -814,6 +834,7 @@ pub enum LayoutId {
     RtCamFocus,
     MatSlotStride,
     SharedSlot0,
+    AuroraTtfRes,
     SizeOfCRes,
     CResData,
     CResSize,
@@ -915,6 +936,7 @@ pub enum LayoutId {
     CreatureAiState,
     CreatureAiTarget,
     ObjAnimation,
+    ObjLoopingAnimation,
     CreatureAiFlags,
     CreatureDriveEnabled,
     CreatureFacingTarget,
@@ -1030,7 +1052,7 @@ pub enum LayoutId {
     MdlcModelAnimScale,
 }
 
-pub const LAYOUT_META: [LayoutMeta; 1002] = [
+pub const LAYOUT_META: [LayoutMeta; 1024] = [
     LayoutMeta { row: "ModulePredictYawImpulse", class_name: "CNWCModule", field_name: "predictYawImpulse", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ModulePredictPitchImpulse", class_name: "CNWCModule", field_name: "predictPitchImpulse", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "RtModuleMinutesPerHour", class_name: "ShaderExposedRuntimeData", field_name: "moduleMinutesPerHour", probe: ProbeKind::None, embedded: false, count: 0 },
@@ -1048,6 +1070,8 @@ pub const LAYOUT_META: [LayoutMeta; 1002] = [
     LayoutMeta { row: "AreaSunDirection", class_name: "CNWCArea", field_name: "sunDirection", probe: ProbeKind::None, embedded: false, count: 3 },
     LayoutMeta { row: "AreaMoonDirection", class_name: "CNWCArea", field_name: "moonDirection", probe: ProbeKind::None, embedded: false, count: 3 },
     LayoutMeta { row: "AreaLightningFlash", class_name: "CNWCArea", field_name: "lightningFlash", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "AreaChanceLightning", class_name: "CNWCArea", field_name: "chanceLightning", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "TwoDimWeatherTypes", class_name: "CTwoDimArrays", field_name: "weatherTypes", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ModuleTransitionElapsed", class_name: "CNWCModule", field_name: "transitionElapsed", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ModuleTransitionLength", class_name: "CNWCModule", field_name: "transitionLength", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "CallbackObj", class_name: "CGuiCallback", field_name: "obj", probe: ProbeKind::None, embedded: false, count: 0 },
@@ -1357,9 +1381,27 @@ pub const LAYOUT_META: [LayoutMeta; 1002] = [
     LayoutMeta { row: "TwoDimActions", class_name: "CTwoDimArrays", field_name: "actions", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ActionQueueQueued", class_name: "CPanelActionQueue", field_name: "queuedItems", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ActionQueueBtnTarget", class_name: "CPanelActionQueueButton", field_name: "targetId", probe: ProbeKind::None, embedded: false, count: 0 },
-    LayoutMeta { row: "ActionQueueBtnSpecialAttack", class_name: "CPanelActionQueueButton", field_name: "isSpecialAttack", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ActionQueueBtnType", class_name: "CPanelActionQueueButton", field_name: "actionType", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ActionQueueBtnGroup", class_name: "CPanelActionQueueButton", field_name: "groupId", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "AreaName", class_name: "CNWCArea", field_name: "name", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "AreaMapPins", class_name: "CNWCArea", field_name: "mapPins", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "AreaMapPinCount", class_name: "CNWCArea", field_name: "mapPinCount", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "TileOrientation", class_name: "CNWTile", field_name: "orientation", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "TileExplored", class_name: "CNWTile", field_name: "explored", probe: ProbeKind::Byte01, embedded: false, count: 0 },
+    LayoutMeta { row: "TileData", class_name: "CNWTile", field_name: "tileData", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "TileDataMapIcon", class_name: "CNWTileData", field_name: "mapIcon", probe: ProbeKind::None, embedded: false, count: 16 },
+    LayoutMeta { row: "MapPinAsObject", class_name: "CNWCMapPin", field_name: "asObject", probe: ProbeKind::None, embedded: true, count: 0 },
+    LayoutMeta { row: "MapPinEnabled", class_name: "CNWCMapPin", field_name: "enabled", probe: ProbeKind::Byte01, embedded: false, count: 0 },
+    LayoutMeta { row: "MapPinNote", class_name: "CNWCMapPin", field_name: "note", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "MapPinId", class_name: "CNWCMapPin", field_name: "id", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "MapPinIsPlayer", class_name: "CNWCMapPin", field_name: "isPlayer", probe: ProbeKind::Byte01, embedded: false, count: 0 },
+    LayoutMeta { row: "GuiInGameAreaMap", class_name: "CGuiInGame", field_name: "areaMap", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "PartyMemberName", class_name: "CPanelPartyMember", field_name: "name", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "PartyMemberHp", class_name: "CPanelPartyMember", field_name: "hp", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "PartyMemberMaxHp", class_name: "CPanelPartyMember", field_name: "maxHp", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "PartyMemberMasterId", class_name: "CPanelPartyMember", field_name: "masterId", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "PartyMemberAreaId", class_name: "CPanelPartyMember", field_name: "areaId", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "PartyMemberPos", class_name: "CPanelPartyMember", field_name: "pos", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "SizeOfCreature", class_name: "CNWCCreature", field_name: "sizeof", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "SizeOfGuiViewport", class_name: "CGuiViewport", field_name: "sizeof", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "GuiViewportRecord", class_name: "CGuiViewport", field_name: "record", probe: ProbeKind::None, embedded: false, count: 0 },
@@ -1819,6 +1861,7 @@ pub const LAYOUT_META: [LayoutMeta; 1002] = [
     LayoutMeta { row: "RtCamFocus", class_name: "ShaderExposedRuntimeData", field_name: "camFocus", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "MatSlotStride", class_name: "Material", field_name: "slotStride", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "SharedSlot0", class_name: "SharedMaterial", field_name: "slot0", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "AuroraTtfRes", class_name: "CAuroraTTFTexture", field_name: "res", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "SizeOfCRes", class_name: "CRes", field_name: "sizeof", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "CResData", class_name: "CRes", field_name: "data", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "CResSize", class_name: "CRes", field_name: "size", probe: ProbeKind::None, embedded: false, count: 0 },
@@ -1920,6 +1963,7 @@ pub const LAYOUT_META: [LayoutMeta; 1002] = [
     LayoutMeta { row: "CreatureAiState", class_name: "CNWCCreature", field_name: "aiState", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "CreatureAiTarget", class_name: "CNWCCreature", field_name: "aiTarget", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ObjAnimation", class_name: "CNWCObject", field_name: "animation", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "ObjLoopingAnimation", class_name: "CNWCObject", field_name: "loopingAnimation", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "CreatureAiFlags", class_name: "CNWCCreature", field_name: "aiFlags", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "CreatureDriveEnabled", class_name: "CNWCCreature", field_name: "driveEnabled", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "CreatureFacingTarget", class_name: "CNWCCreature", field_name: "facingTarget", probe: ProbeKind::None, embedded: false, count: 0 },
@@ -2036,7 +2080,7 @@ pub const LAYOUT_META: [LayoutMeta; 1002] = [
 ];
 
 impl LayoutId {
-    pub const COUNT: usize = 1002;
+    pub const COUNT: usize = 1024;
     #[inline]
     pub const fn meta(self) -> &'static LayoutMeta {
         &LAYOUT_META[self as usize]
@@ -2060,6 +2104,8 @@ impl LayoutId {
             "AreaSunDirection" => Some(Self::AreaSunDirection),
             "AreaMoonDirection" => Some(Self::AreaMoonDirection),
             "AreaLightningFlash" => Some(Self::AreaLightningFlash),
+            "AreaChanceLightning" => Some(Self::AreaChanceLightning),
+            "TwoDimWeatherTypes" => Some(Self::TwoDimWeatherTypes),
             "ModuleTransitionElapsed" => Some(Self::ModuleTransitionElapsed),
             "ModuleTransitionLength" => Some(Self::ModuleTransitionLength),
             "CallbackObj" => Some(Self::CallbackObj),
@@ -2369,9 +2415,27 @@ impl LayoutId {
             "TwoDimActions" => Some(Self::TwoDimActions),
             "ActionQueueQueued" => Some(Self::ActionQueueQueued),
             "ActionQueueBtnTarget" => Some(Self::ActionQueueBtnTarget),
-            "ActionQueueBtnSpecialAttack" => Some(Self::ActionQueueBtnSpecialAttack),
             "ActionQueueBtnType" => Some(Self::ActionQueueBtnType),
             "ActionQueueBtnGroup" => Some(Self::ActionQueueBtnGroup),
+            "AreaName" => Some(Self::AreaName),
+            "AreaMapPins" => Some(Self::AreaMapPins),
+            "AreaMapPinCount" => Some(Self::AreaMapPinCount),
+            "TileOrientation" => Some(Self::TileOrientation),
+            "TileExplored" => Some(Self::TileExplored),
+            "TileData" => Some(Self::TileData),
+            "TileDataMapIcon" => Some(Self::TileDataMapIcon),
+            "MapPinAsObject" => Some(Self::MapPinAsObject),
+            "MapPinEnabled" => Some(Self::MapPinEnabled),
+            "MapPinNote" => Some(Self::MapPinNote),
+            "MapPinId" => Some(Self::MapPinId),
+            "MapPinIsPlayer" => Some(Self::MapPinIsPlayer),
+            "GuiInGameAreaMap" => Some(Self::GuiInGameAreaMap),
+            "PartyMemberName" => Some(Self::PartyMemberName),
+            "PartyMemberHp" => Some(Self::PartyMemberHp),
+            "PartyMemberMaxHp" => Some(Self::PartyMemberMaxHp),
+            "PartyMemberMasterId" => Some(Self::PartyMemberMasterId),
+            "PartyMemberAreaId" => Some(Self::PartyMemberAreaId),
+            "PartyMemberPos" => Some(Self::PartyMemberPos),
             "SizeOfCreature" => Some(Self::SizeOfCreature),
             "SizeOfGuiViewport" => Some(Self::SizeOfGuiViewport),
             "GuiViewportRecord" => Some(Self::GuiViewportRecord),
@@ -2831,6 +2895,7 @@ impl LayoutId {
             "RtCamFocus" => Some(Self::RtCamFocus),
             "MatSlotStride" => Some(Self::MatSlotStride),
             "SharedSlot0" => Some(Self::SharedSlot0),
+            "AuroraTtfRes" => Some(Self::AuroraTtfRes),
             "SizeOfCRes" => Some(Self::SizeOfCRes),
             "CResData" => Some(Self::CResData),
             "CResSize" => Some(Self::CResSize),
@@ -2932,6 +2997,7 @@ impl LayoutId {
             "CreatureAiState" => Some(Self::CreatureAiState),
             "CreatureAiTarget" => Some(Self::CreatureAiTarget),
             "ObjAnimation" => Some(Self::ObjAnimation),
+            "ObjLoopingAnimation" => Some(Self::ObjLoopingAnimation),
             "CreatureAiFlags" => Some(Self::CreatureAiFlags),
             "CreatureDriveEnabled" => Some(Self::CreatureDriveEnabled),
             "CreatureFacingTarget" => Some(Self::CreatureFacingTarget),
@@ -3164,6 +3230,8 @@ pub enum SymId {
     SdlCaptureMouse,
     SdlSetWindowSize,
     SdlGetWindowSize,
+    SdlGetWindowFlags,
+    MainWindow,
     ActivateTargetMode,
     ActionTargetLMouseDown,
     ActionTargetUpdate,
@@ -3239,6 +3307,7 @@ pub enum SymId {
     StbttPackEnd,
     StbttPackSetOversampling,
     StbttPackFontRanges,
+    AuroraTtfLoad,
     EncodingSingleCharToUtf8,
     SdlGlGetProcAddress,
     RiEnable,
@@ -3344,6 +3413,7 @@ pub enum SymId {
     AreaStartWeather,
     TileSetGet,
     AreaStopWeather,
+    AmbientSoundThunder,
     ModuleSetTimeOfDayState,
     AreaSetAsDawn,
     AreaSetAsDusk,
@@ -3407,6 +3477,10 @@ pub enum SymId {
     UpdateDriveMode,
     WalkUpdateLocation,
     TestDirectLine,
+    AreaNoNonWalkPolysInDoors,
+    CreatureSetWayPoints,
+    ObjSetAnimation,
+    HandleServerToPlayerCreatureUpdate_Update,
     ClearLineOfSightOneWay,
     SdlSetRelativeMouseMode,
     SdlWarpMouseInWindow,
@@ -3712,6 +3786,18 @@ pub enum SymId {
     SendInputCancelAction,
     SendInputAttack,
     PartyMemberPortraitClick,
+    GuiInGameToggleMap,
+    GuiInGameDisableGuiPanel,
+    GuiInGameEnableGuiPanel,
+    GuiInGamePopUpGuiPanel,
+    AreaRemoveMapPin,
+    NetLayerGetGameMasterPermision,
+    MsgCreateWriteMessage,
+    MsgWriteFloat,
+    MsgWriteInt,
+    MsgWriteCExoString,
+    MsgGetWriteMessage,
+    MsgWriteObjectIdClient,
     AurPrintString,
     CameraRenderScene,
     TileSetGetEnvMapResRef,
@@ -3750,7 +3836,7 @@ pub enum SymId {
     ListAddCAurPart,
 }
 
-pub const SYM_META: [SymMeta; 678] = [
+pub const SYM_META: [SymMeta; 698] = [
     SymMeta { const_name: "HandleWMKeyDown", linux_name: "_Z22HandleWMKeyDownMessagejj", win: WinSpec::Nm("?HandleWMKeyDownMessage@@YAHII@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "WinMessageHandler", linux_name: "_Z17WinMessageHandlerP9SDL_Event", win: WinSpec::Nm("?WinMessageHandler@@YAHPEATSDL_Event@@@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SwapBuffers", linux_name: "_ZN8GLRender11SwapBuffersEP10SDL_Window", win: WinSpec::Nm("?SwapBuffers@GLRender@@CAXPEAUSDL_Window@@@Z"), linux_anchored: false, unique_key: true },
@@ -3845,6 +3931,8 @@ pub const SYM_META: [SymMeta; 678] = [
     SymMeta { const_name: "SdlCaptureMouse", linux_name: "SDL_CaptureMouse", win: WinSpec::Nm("SDL_CaptureMouse"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SdlSetWindowSize", linux_name: "SDL_SetWindowSize", win: WinSpec::Nm("SDL_SetWindowSize"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SdlGetWindowSize", linux_name: "SDL_GetWindowSize", win: WinSpec::Nm("SDL_GetWindowSize"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "SdlGetWindowFlags", linux_name: "SDL_GetWindowFlags", win: WinSpec::Nm("SDL_GetWindowFlags"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "MainWindow", linux_name: "g_pWindow", win: WinSpec::Nm("?g_pWindow@@3PEAUSDL_Window@@EA"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "ActivateTargetMode", linux_name: "_ZN13CActionTarget18ActivateTargetModeEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "ActionTargetLMouseDown", linux_name: "_ZN13CActionTarget16HandleLMouseDownEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "ActionTargetUpdate", linux_name: "_ZN13CActionTarget6UpdateEf", win: WinSpec::At, linux_anchored: false, unique_key: true },
@@ -3920,6 +4008,7 @@ pub const SYM_META: [SymMeta; 678] = [
     SymMeta { const_name: "StbttPackEnd", linux_name: "stbtt_PackEnd", win: WinSpec::Nm("stbtt_PackEnd"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "StbttPackSetOversampling", linux_name: "stbtt_PackSetOversampling", win: WinSpec::Nm("stbtt_PackSetOversampling"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "StbttPackFontRanges", linux_name: "stbtt_PackFontRanges", win: WinSpec::Nm("stbtt_PackFontRanges"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "AuroraTtfLoad", linux_name: "_ZN17CAuroraTTFTexture4LoadEfPiifffP10AurTTFData", win: WinSpec::Nm("?Load@CAuroraTTFTexture@@QEAAXMPEAHHMMMPEAUAurTTFData@@@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "EncodingSingleCharToUtf8", linux_name: "_ZN8Encoding16SingleCharToUTF8EcNS_6LocaleE", win: WinSpec::Nm("?SingleCharToUTF8@Encoding@@YAHDW4Locale@1@@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SdlGlGetProcAddress", linux_name: "SDL_GL_GetProcAddress", win: WinSpec::Nm("SDL_GL_GetProcAddress"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "RiEnable", linux_name: "_ZN15RenderInterface6EnableEN6Aurora17AuroraEnableEnumsE", win: WinSpec::Nm("?Enable@RenderInterface@@SAXW4AuroraEnableEnums@Aurora@@@Z"), linux_anchored: false, unique_key: true },
@@ -4025,6 +4114,7 @@ pub const SYM_META: [SymMeta; 678] = [
     SymMeta { const_name: "AreaStartWeather", linux_name: "_ZN8CNWCArea12StartWeatherEh", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "TileSetGet", linux_name: "_ZN17CNWTileSetManager10GetTileSetERK7CResRef", win: WinSpec::Nm("?GetTileSet@CNWTileSetManager@@QEAAPEAVCNWTileSet@@AEBVCResRef@@@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "AreaStopWeather", linux_name: "_ZN8CNWCArea11StopWeatherEh", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "AmbientSoundThunder", linux_name: "_ZN16CNWCAmbientSound7ThunderEi", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "ModuleSetTimeOfDayState", linux_name: "_ZN10CNWCModule17SetTimeOfDayStateEhji", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "AreaSetAsDawn", linux_name: "_ZN8CNWCArea9SetAsDawnEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "AreaSetAsDusk", linux_name: "_ZN8CNWCArea9SetAsDuskEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
@@ -4088,6 +4178,10 @@ pub const SYM_META: [SymMeta; 678] = [
     SymMeta { const_name: "UpdateDriveMode", linux_name: "_ZN21CClientExoAppInternal15UpdateDriveModeEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "WalkUpdateLocation", linux_name: "_ZN12CNWCCreature18WalkUpdateLocationEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "TestDirectLine", linux_name: "_ZN8CNWCArea14TestDirectLineEP12CNWCCreature6VectorS2_ffi", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "AreaNoNonWalkPolysInDoors", linux_name: "_ZN7CNWArea21NoNonWalkPolysInDoorsEfffffffjRjiP13CExoArrayListIP11CGameObjectEi", win: WinSpec::Nm("?NoNonWalkPolysInDoors@CNWArea@@QEAAHMMMMMMMIAEAIHPEAV?$CExoArrayList@PEAVCGameObject@@@@H@Z"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "CreatureSetWayPoints", linux_name: "_ZN12CNWCCreature12SetWayPointsEtP6Vector", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "ObjSetAnimation", linux_name: "_ZN10CNWCObject12SetAnimationEt", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "HandleServerToPlayerCreatureUpdate_Update", linux_name: "_ZN11CNWCMessage41HandleServerToPlayerCreatureUpdate_UpdateEjj", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "ClearLineOfSightOneWay", linux_name: "_ZN8CNWCArea22ClearLineOfSightOneWayE6VectorS0_PS0_", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SdlSetRelativeMouseMode", linux_name: "SDL_SetRelativeMouseMode", win: WinSpec::Nm("SDL_SetRelativeMouseMode"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SdlWarpMouseInWindow", linux_name: "SDL_WarpMouseInWindow", win: WinSpec::Nm("SDL_WarpMouseInWindow"), linux_anchored: false, unique_key: true },
@@ -4393,6 +4487,18 @@ pub const SYM_META: [SymMeta; 678] = [
     SymMeta { const_name: "SendInputCancelAction", linux_name: "_ZN11CNWCMessage36SendPlayerToServerInput_CancelActionEtt", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SendInputAttack", linux_name: "_ZN11CNWCMessage30SendPlayerToServerInput_AttackEj", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "PartyMemberPortraitClick", linux_name: "_ZN17CPanelPartyMember19HandlePortraitClickEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "GuiInGameToggleMap", linux_name: "_ZN10CGuiInGame9ToggleMapEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "GuiInGameDisableGuiPanel", linux_name: "_ZN10CGuiInGame15DisableGuiPanelEij", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "GuiInGameEnableGuiPanel", linux_name: "_ZN10CGuiInGame14EnableGuiPanelEiij", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "GuiInGamePopUpGuiPanel", linux_name: "_ZN10CGuiInGame13PopUpGuiPanelEi", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "AreaRemoveMapPin", linux_name: "_ZN8CNWCArea12RemoveMapPinEj", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "NetLayerGetGameMasterPermision", linux_name: "_ZNK9CNetLayer22GetGameMasterPermisionEv", win: WinSpec::Nm("?GetGameMasterPermision@CNetLayer@@QEBAHXZ"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "MsgCreateWriteMessage", linux_name: "_ZN10CNWMessage18CreateWriteMessageEjji", win: WinSpec::Nm("?CreateWriteMessage@CNWMessage@@QEAAXIIH@Z"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "MsgWriteFloat", linux_name: "_ZN10CNWMessage10WriteFLOATEffi", win: WinSpec::Nm("?WriteFLOAT@CNWMessage@@QEAAXMMH@Z"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "MsgWriteInt", linux_name: "_ZN10CNWMessage8WriteINTEii", win: WinSpec::Nm("?WriteINT@CNWMessage@@QEAAXHH@Z"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "MsgWriteCExoString", linux_name: "_ZN10CNWMessage15WriteCExoStringE10CExoStringi", win: WinSpec::Nm("?WriteCExoString@CNWMessage@@QEAAXVCExoString@@H@Z"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "MsgGetWriteMessage", linux_name: "_ZN10CNWMessage15GetWriteMessageEPPhPj", win: WinSpec::Nm("?GetWriteMessage@CNWMessage@@QEAAHPEAPEAEPEAI@Z"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "MsgWriteObjectIdClient", linux_name: "_ZN11CNWCMessage19WriteOBJECTIDClientEj", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "AurPrintString", linux_name: "_Z14AurPrintStringPKciiffffS0_", win: WinSpec::Nm("?AurPrintString@@YAXPEBDHHMMMM0@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "CameraRenderScene", linux_name: "_ZN6Camera11RenderSceneEv", win: WinSpec::Nm("?RenderScene@Camera@@UEAAXXZ"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "TileSetGetEnvMapResRef", linux_name: "_ZN10CNWTileSet15GetEnvMapResRefEv", win: WinSpec::Nm("?GetEnvMapResRef@CNWTileSet@@QEAA?AVCResRef@@XZ"), linux_anchored: false, unique_key: true },
@@ -4432,7 +4538,7 @@ pub const SYM_META: [SymMeta; 678] = [
 ];
 
 impl SymId {
-    pub const COUNT: usize = 678;
+    pub const COUNT: usize = 698;
     #[inline]
     pub const fn meta(self) -> &'static SymMeta {
         &SYM_META[self as usize]
@@ -4533,6 +4639,8 @@ impl SymId {
             "SDL_CaptureMouse" => Some(Self::SdlCaptureMouse),
             "SDL_SetWindowSize" => Some(Self::SdlSetWindowSize),
             "SDL_GetWindowSize" => Some(Self::SdlGetWindowSize),
+            "SDL_GetWindowFlags" => Some(Self::SdlGetWindowFlags),
+            "g_pWindow" => Some(Self::MainWindow),
             "_ZN13CActionTarget18ActivateTargetModeEv" => Some(Self::ActivateTargetMode),
             "_ZN13CActionTarget16HandleLMouseDownEv" => Some(Self::ActionTargetLMouseDown),
             "_ZN13CActionTarget6UpdateEf" => Some(Self::ActionTargetUpdate),
@@ -4608,6 +4716,7 @@ impl SymId {
             "stbtt_PackEnd" => Some(Self::StbttPackEnd),
             "stbtt_PackSetOversampling" => Some(Self::StbttPackSetOversampling),
             "stbtt_PackFontRanges" => Some(Self::StbttPackFontRanges),
+            "_ZN17CAuroraTTFTexture4LoadEfPiifffP10AurTTFData" => Some(Self::AuroraTtfLoad),
             "_ZN8Encoding16SingleCharToUTF8EcNS_6LocaleE" => Some(Self::EncodingSingleCharToUtf8),
             "SDL_GL_GetProcAddress" => Some(Self::SdlGlGetProcAddress),
             "_ZN15RenderInterface6EnableEN6Aurora17AuroraEnableEnumsE" => Some(Self::RiEnable),
@@ -4713,6 +4822,7 @@ impl SymId {
             "_ZN8CNWCArea12StartWeatherEh" => Some(Self::AreaStartWeather),
             "_ZN17CNWTileSetManager10GetTileSetERK7CResRef" => Some(Self::TileSetGet),
             "_ZN8CNWCArea11StopWeatherEh" => Some(Self::AreaStopWeather),
+            "_ZN16CNWCAmbientSound7ThunderEi" => Some(Self::AmbientSoundThunder),
             "_ZN10CNWCModule17SetTimeOfDayStateEhji" => Some(Self::ModuleSetTimeOfDayState),
             "_ZN8CNWCArea9SetAsDawnEv" => Some(Self::AreaSetAsDawn),
             "_ZN8CNWCArea9SetAsDuskEv" => Some(Self::AreaSetAsDusk),
@@ -4776,6 +4886,10 @@ impl SymId {
             "_ZN21CClientExoAppInternal15UpdateDriveModeEv" => Some(Self::UpdateDriveMode),
             "_ZN12CNWCCreature18WalkUpdateLocationEv" => Some(Self::WalkUpdateLocation),
             "_ZN8CNWCArea14TestDirectLineEP12CNWCCreature6VectorS2_ffi" => Some(Self::TestDirectLine),
+            "_ZN7CNWArea21NoNonWalkPolysInDoorsEfffffffjRjiP13CExoArrayListIP11CGameObjectEi" => Some(Self::AreaNoNonWalkPolysInDoors),
+            "_ZN12CNWCCreature12SetWayPointsEtP6Vector" => Some(Self::CreatureSetWayPoints),
+            "_ZN10CNWCObject12SetAnimationEt" => Some(Self::ObjSetAnimation),
+            "_ZN11CNWCMessage41HandleServerToPlayerCreatureUpdate_UpdateEjj" => Some(Self::HandleServerToPlayerCreatureUpdate_Update),
             "_ZN8CNWCArea22ClearLineOfSightOneWayE6VectorS0_PS0_" => Some(Self::ClearLineOfSightOneWay),
             "SDL_SetRelativeMouseMode" => Some(Self::SdlSetRelativeMouseMode),
             "SDL_WarpMouseInWindow" => Some(Self::SdlWarpMouseInWindow),
@@ -5080,6 +5194,18 @@ impl SymId {
             "_ZN11CNWCMessage36SendPlayerToServerInput_CancelActionEtt" => Some(Self::SendInputCancelAction),
             "_ZN11CNWCMessage30SendPlayerToServerInput_AttackEj" => Some(Self::SendInputAttack),
             "_ZN17CPanelPartyMember19HandlePortraitClickEv" => Some(Self::PartyMemberPortraitClick),
+            "_ZN10CGuiInGame9ToggleMapEv" => Some(Self::GuiInGameToggleMap),
+            "_ZN10CGuiInGame15DisableGuiPanelEij" => Some(Self::GuiInGameDisableGuiPanel),
+            "_ZN10CGuiInGame14EnableGuiPanelEiij" => Some(Self::GuiInGameEnableGuiPanel),
+            "_ZN10CGuiInGame13PopUpGuiPanelEi" => Some(Self::GuiInGamePopUpGuiPanel),
+            "_ZN8CNWCArea12RemoveMapPinEj" => Some(Self::AreaRemoveMapPin),
+            "_ZNK9CNetLayer22GetGameMasterPermisionEv" => Some(Self::NetLayerGetGameMasterPermision),
+            "_ZN10CNWMessage18CreateWriteMessageEjji" => Some(Self::MsgCreateWriteMessage),
+            "_ZN10CNWMessage10WriteFLOATEffi" => Some(Self::MsgWriteFloat),
+            "_ZN10CNWMessage8WriteINTEii" => Some(Self::MsgWriteInt),
+            "_ZN10CNWMessage15WriteCExoStringE10CExoStringi" => Some(Self::MsgWriteCExoString),
+            "_ZN10CNWMessage15GetWriteMessageEPPhPj" => Some(Self::MsgGetWriteMessage),
+            "_ZN11CNWCMessage19WriteOBJECTIDClientEj" => Some(Self::MsgWriteObjectIdClient),
             "_Z14AurPrintStringPKciiffffS0_" => Some(Self::AurPrintString),
             "_ZN6Camera11RenderSceneEv" => Some(Self::CameraRenderScene),
             "_ZN10CNWTileSet15GetEnvMapResRefEv" => Some(Self::TileSetGetEnvMapResRef),
@@ -5214,6 +5340,8 @@ impl SymId {
             "SdlCaptureMouse" => Some(Self::SdlCaptureMouse),
             "SdlSetWindowSize" => Some(Self::SdlSetWindowSize),
             "SdlGetWindowSize" => Some(Self::SdlGetWindowSize),
+            "SdlGetWindowFlags" => Some(Self::SdlGetWindowFlags),
+            "MainWindow" => Some(Self::MainWindow),
             "ActivateTargetMode" => Some(Self::ActivateTargetMode),
             "ActionTargetLMouseDown" => Some(Self::ActionTargetLMouseDown),
             "ActionTargetUpdate" => Some(Self::ActionTargetUpdate),
@@ -5289,6 +5417,7 @@ impl SymId {
             "StbttPackEnd" => Some(Self::StbttPackEnd),
             "StbttPackSetOversampling" => Some(Self::StbttPackSetOversampling),
             "StbttPackFontRanges" => Some(Self::StbttPackFontRanges),
+            "AuroraTtfLoad" => Some(Self::AuroraTtfLoad),
             "EncodingSingleCharToUtf8" => Some(Self::EncodingSingleCharToUtf8),
             "SdlGlGetProcAddress" => Some(Self::SdlGlGetProcAddress),
             "RiEnable" => Some(Self::RiEnable),
@@ -5394,6 +5523,7 @@ impl SymId {
             "AreaStartWeather" => Some(Self::AreaStartWeather),
             "TileSetGet" => Some(Self::TileSetGet),
             "AreaStopWeather" => Some(Self::AreaStopWeather),
+            "AmbientSoundThunder" => Some(Self::AmbientSoundThunder),
             "ModuleSetTimeOfDayState" => Some(Self::ModuleSetTimeOfDayState),
             "AreaSetAsDawn" => Some(Self::AreaSetAsDawn),
             "AreaSetAsDusk" => Some(Self::AreaSetAsDusk),
@@ -5457,6 +5587,10 @@ impl SymId {
             "UpdateDriveMode" => Some(Self::UpdateDriveMode),
             "WalkUpdateLocation" => Some(Self::WalkUpdateLocation),
             "TestDirectLine" => Some(Self::TestDirectLine),
+            "AreaNoNonWalkPolysInDoors" => Some(Self::AreaNoNonWalkPolysInDoors),
+            "CreatureSetWayPoints" => Some(Self::CreatureSetWayPoints),
+            "ObjSetAnimation" => Some(Self::ObjSetAnimation),
+            "HandleServerToPlayerCreatureUpdate_Update" => Some(Self::HandleServerToPlayerCreatureUpdate_Update),
             "ClearLineOfSightOneWay" => Some(Self::ClearLineOfSightOneWay),
             "SdlSetRelativeMouseMode" => Some(Self::SdlSetRelativeMouseMode),
             "SdlWarpMouseInWindow" => Some(Self::SdlWarpMouseInWindow),
@@ -5762,6 +5896,18 @@ impl SymId {
             "SendInputCancelAction" => Some(Self::SendInputCancelAction),
             "SendInputAttack" => Some(Self::SendInputAttack),
             "PartyMemberPortraitClick" => Some(Self::PartyMemberPortraitClick),
+            "GuiInGameToggleMap" => Some(Self::GuiInGameToggleMap),
+            "GuiInGameDisableGuiPanel" => Some(Self::GuiInGameDisableGuiPanel),
+            "GuiInGameEnableGuiPanel" => Some(Self::GuiInGameEnableGuiPanel),
+            "GuiInGamePopUpGuiPanel" => Some(Self::GuiInGamePopUpGuiPanel),
+            "AreaRemoveMapPin" => Some(Self::AreaRemoveMapPin),
+            "NetLayerGetGameMasterPermision" => Some(Self::NetLayerGetGameMasterPermision),
+            "MsgCreateWriteMessage" => Some(Self::MsgCreateWriteMessage),
+            "MsgWriteFloat" => Some(Self::MsgWriteFloat),
+            "MsgWriteInt" => Some(Self::MsgWriteInt),
+            "MsgWriteCExoString" => Some(Self::MsgWriteCExoString),
+            "MsgGetWriteMessage" => Some(Self::MsgGetWriteMessage),
+            "MsgWriteObjectIdClient" => Some(Self::MsgWriteObjectIdClient),
             "AurPrintString" => Some(Self::AurPrintString),
             "CameraRenderScene" => Some(Self::CameraRenderScene),
             "TileSetGetEnvMapResRef" => Some(Self::TileSetGetEnvMapResRef),
@@ -7473,6 +7619,31 @@ pub mod views {
         #[inline]
         pub unsafe fn set_res(&self, val: isize) {
             unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::DdsHelperRes)) as *mut isize, val) };
+        }
+    }
+
+    #[repr(transparent)]
+    #[derive(Copy, Clone)]
+    pub struct CAuroraTTFTexture {
+        pub ptr: isize,
+    }
+    impl CAuroraTTFTexture {
+        #[inline]
+        pub const fn new(ptr: isize) -> Self { Self { ptr } }
+        #[inline]
+        pub const fn is_null(self) -> bool { self.ptr == 0 }
+        #[inline]
+        pub unsafe fn res(&self) -> CRes {
+            let p = unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::AuroraTtfRes)) as *const isize) };
+            CRes::new(p)
+        }
+        #[inline]
+        pub unsafe fn set_res(&self, val_ptr: isize) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::AuroraTtfRes)) as *mut isize, val_ptr) };
+        }
+        #[inline]
+        pub unsafe fn aurora_ttf_load(&self, height: f32, codepoints: *mut i32, count: i32, contrast: f32, outline_bright: f32, outline_opacity: f32, out_data: isize) {
+            if let Some(f) = super::fns::aurora_ttf_load() { unsafe { f(self.ptr, height, codepoints, count, contrast, outline_bright, outline_opacity, out_data) } }
         }
     }
 
@@ -9315,6 +9486,15 @@ pub mod views {
             unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::InGameGuiSpellMem)) as *mut isize, val) };
         }
         #[inline]
+        pub unsafe fn area_map(&self) -> CGuiPanel {
+            let p = unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::GuiInGameAreaMap)) as *const isize) };
+            CGuiPanel::new(p)
+        }
+        #[inline]
+        pub unsafe fn set_area_map(&self, val_ptr: isize) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::GuiInGameAreaMap)) as *mut isize, val_ptr) };
+        }
+        #[inline]
         pub unsafe fn quickbar(&self) -> isize {
             unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::InGameGuiQuickbar)) as *const isize) }
         }
@@ -9447,6 +9627,22 @@ pub mod views {
         #[inline]
         pub unsafe fn inv_close_for_levelup(&self) {
             if let Some(f) = super::fns::inv_close_for_levelup() { unsafe { f(self.ptr) } }
+        }
+        #[inline]
+        pub unsafe fn gui_in_game_toggle_map(&self) {
+            if let Some(f) = super::fns::gui_in_game_toggle_map() { unsafe { f(self.ptr) } }
+        }
+        #[inline]
+        pub unsafe fn gui_in_game_disable_gui_panel(&self, panel: i32, target: u32) {
+            if let Some(f) = super::fns::gui_in_game_disable_gui_panel() { unsafe { f(self.ptr, panel, target) } }
+        }
+        #[inline]
+        pub unsafe fn gui_in_game_enable_gui_panel(&self, panel: i32, clear: i32, target: u32) {
+            if let Some(f) = super::fns::gui_in_game_enable_gui_panel() { unsafe { f(self.ptr, panel, clear, target) } }
+        }
+        #[inline]
+        pub unsafe fn gui_in_game_pop_up_gui_panel(&self, panel: i32) {
+            if let Some(f) = super::fns::gui_in_game_pop_up_gui_panel() { unsafe { f(self.ptr, panel) } }
         }
     }
 
@@ -10606,6 +10802,10 @@ pub mod views {
         pub unsafe fn set_truncated(&self, val: i32) {
             unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::AmbientTruncated)) as *mut i32, val) };
         }
+        #[inline]
+        pub unsafe fn ambient_sound_thunder(&self, rolling: i32) {
+            if let Some(f) = super::fns::ambient_sound_thunder() { unsafe { f(self.ptr, rolling) } }
+        }
     }
 
     #[repr(transparent)]
@@ -10720,6 +10920,18 @@ pub mod views {
             unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::AreaLightningFlash)) as *mut f32, val) };
         }
         #[inline]
+        pub unsafe fn chance_lightning(&self) -> u8 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::AreaChanceLightning)) as *const u8) }
+        }
+        #[inline]
+        pub fn chance_lightning_ptr(&self) -> *mut u8 {
+            (self.ptr + crate::builds::offset(super::LayoutId::AreaChanceLightning)) as *mut u8
+        }
+        #[inline]
+        pub unsafe fn set_chance_lightning(&self, val: u8) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::AreaChanceLightning)) as *mut u8, val) };
+        }
+        #[inline]
         pub unsafe fn id(&self) -> u32 {
             unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::AreaId)) as *const u32) }
         }
@@ -10735,6 +10947,39 @@ pub mod views {
         #[inline]
         pub fn resref_ptr(&self) -> *mut u8 {
             (self.ptr + crate::builds::offset(super::LayoutId::AreaResRef)) as *mut u8
+        }
+        #[inline]
+        pub unsafe fn name(&self) -> ExoStringRec {
+            let p = unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::AreaName)) as *const isize) };
+            ExoStringRec::new(p)
+        }
+        #[inline]
+        pub unsafe fn set_name(&self, val_ptr: isize) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::AreaName)) as *mut isize, val_ptr) };
+        }
+        #[inline]
+        pub unsafe fn map_pins(&self) -> isize {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::AreaMapPins)) as *const isize) }
+        }
+        #[inline]
+        pub fn map_pins_ptr(&self) -> *mut isize {
+            (self.ptr + crate::builds::offset(super::LayoutId::AreaMapPins)) as *mut isize
+        }
+        #[inline]
+        pub unsafe fn set_map_pins(&self, val: isize) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::AreaMapPins)) as *mut isize, val) };
+        }
+        #[inline]
+        pub unsafe fn map_pin_count(&self) -> i32 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::AreaMapPinCount)) as *const i32) }
+        }
+        #[inline]
+        pub fn map_pin_count_ptr(&self) -> *mut i32 {
+            (self.ptr + crate::builds::offset(super::LayoutId::AreaMapPinCount)) as *mut i32
+        }
+        #[inline]
+        pub unsafe fn set_map_pin_count(&self, val: i32) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::AreaMapPinCount)) as *mut i32, val) };
         }
         #[inline]
         pub unsafe fn tile_set(&self) -> CNWTileSet {
@@ -11019,8 +11264,16 @@ pub mod views {
             super::fns::test_direct_line().map(|f| unsafe { f(self.ptr, creature, from, to, space, height, check_creatures) })
         }
         #[inline]
+        pub unsafe fn area_no_non_walk_polys_in_doors(&self, x1: f32, y1: f32, x2: f32, y2: f32, z_min: f32, z_max: f32, radius: f32, caller_oid: u32, blocking_oid: *mut u32, check_open: i32, exclude_list: isize, transparent: i32) -> Option<i32> {
+            super::fns::area_no_non_walk_polys_in_doors().map(|f| unsafe { f(self.ptr, x1, y1, x2, y2, z_min, z_max, radius, caller_oid, blocking_oid, check_open, exclude_list, transparent) })
+        }
+        #[inline]
         pub unsafe fn clear_line_of_sight_one_way(&self, from: crate::abi::VectorArg, to: crate::abi::VectorArg, hit: *mut crate::abi::Vec3) -> Option<i32> {
             super::fns::clear_line_of_sight_one_way().map(|f| unsafe { f(self.ptr, from, to, hit) })
+        }
+        #[inline]
+        pub unsafe fn area_remove_map_pin(&self, pin_id: u32) {
+            if let Some(f) = super::fns::area_remove_map_pin() { unsafe { f(self.ptr, pin_id) } }
         }
     }
 
@@ -11576,6 +11829,10 @@ pub mod views {
         #[inline]
         pub unsafe fn walk_update_location(&self) -> Option<i32> {
             super::fns::walk_update_location().map(|f| unsafe { f(self.ptr) })
+        }
+        #[inline]
+        pub unsafe fn creature_set_way_points(&self, count: u16, points: isize) {
+            if let Some(f) = super::fns::creature_set_way_points() { unsafe { f(self.ptr, count, points) } }
         }
         #[inline]
         pub unsafe fn update_look_at(&self) {
@@ -12192,6 +12449,67 @@ pub mod views {
 
     #[repr(transparent)]
     #[derive(Copy, Clone)]
+    pub struct CNWCMapPin {
+        pub ptr: isize,
+    }
+    impl CNWCMapPin {
+        #[inline]
+        pub const fn new(ptr: isize) -> Self { Self { ptr } }
+        #[inline]
+        pub const fn is_null(self) -> bool { self.ptr == 0 }
+        #[inline]
+        pub fn as_object(&self) -> CNWCObject {
+            CNWCObject::new(self.ptr + crate::builds::offset(super::LayoutId::MapPinAsObject))
+        }
+        #[inline]
+        pub unsafe fn enabled(&self) -> i32 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::MapPinEnabled)) as *const i32) }
+        }
+        #[inline]
+        pub fn enabled_ptr(&self) -> *mut i32 {
+            (self.ptr + crate::builds::offset(super::LayoutId::MapPinEnabled)) as *mut i32
+        }
+        #[inline]
+        pub unsafe fn set_enabled(&self, val: i32) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::MapPinEnabled)) as *mut i32, val) };
+        }
+        #[inline]
+        pub unsafe fn note(&self) -> ExoStringRec {
+            let p = unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::MapPinNote)) as *const isize) };
+            ExoStringRec::new(p)
+        }
+        #[inline]
+        pub unsafe fn set_note(&self, val_ptr: isize) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::MapPinNote)) as *mut isize, val_ptr) };
+        }
+        #[inline]
+        pub unsafe fn id(&self) -> u32 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::MapPinId)) as *const u32) }
+        }
+        #[inline]
+        pub fn id_ptr(&self) -> *mut u32 {
+            (self.ptr + crate::builds::offset(super::LayoutId::MapPinId)) as *mut u32
+        }
+        #[inline]
+        pub unsafe fn set_id(&self, val: u32) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::MapPinId)) as *mut u32, val) };
+        }
+        #[inline]
+        pub unsafe fn is_player(&self) -> i32 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::MapPinIsPlayer)) as *const i32) }
+        }
+        #[inline]
+        pub fn is_player_ptr(&self) -> *mut i32 {
+            (self.ptr + crate::builds::offset(super::LayoutId::MapPinIsPlayer)) as *mut i32
+        }
+        #[inline]
+        pub unsafe fn set_is_player(&self, val: i32) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::MapPinIsPlayer)) as *mut i32, val) };
+        }
+    }
+
+    #[repr(transparent)]
+    #[derive(Copy, Clone)]
     pub struct CNWCModule {
         pub ptr: isize,
     }
@@ -12696,6 +13014,18 @@ pub mod views {
             unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::ObjAnimation)) as *mut i16, val) };
         }
         #[inline]
+        pub unsafe fn looping_animation(&self) -> u16 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::ObjLoopingAnimation)) as *const u16) }
+        }
+        #[inline]
+        pub fn looping_animation_ptr(&self) -> *mut u16 {
+            (self.ptr + crate::builds::offset(super::LayoutId::ObjLoopingAnimation)) as *mut u16
+        }
+        #[inline]
+        pub unsafe fn set_looping_animation(&self, val: u16) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::ObjLoopingAnimation)) as *mut u16, val) };
+        }
+        #[inline]
         pub unsafe fn step_ms(&self) -> u32 {
             unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::ObjStepMs)) as *const u32) }
         }
@@ -12751,6 +13081,10 @@ pub mod views {
         #[inline]
         pub unsafe fn show_floaty_text(&self, text: isize, colour: crate::abi::VectorArg, font: isize, background: i32) {
             if let Some(f) = super::fns::show_floaty_text() { unsafe { f(self.ptr, text, colour, font, background) } }
+        }
+        #[inline]
+        pub unsafe fn obj_set_animation(&self, anim: u16) -> Option<i32> {
+            super::fns::obj_set_animation().map(|f| unsafe { f(self.ptr, anim) })
         }
     }
 
@@ -13696,6 +14030,39 @@ pub mod views {
         #[inline]
         pub const fn is_null(self) -> bool { self.ptr == 0 }
         #[inline]
+        pub unsafe fn orientation(&self) -> i32 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::TileOrientation)) as *const i32) }
+        }
+        #[inline]
+        pub fn orientation_ptr(&self) -> *mut i32 {
+            (self.ptr + crate::builds::offset(super::LayoutId::TileOrientation)) as *mut i32
+        }
+        #[inline]
+        pub unsafe fn set_orientation(&self, val: i32) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::TileOrientation)) as *mut i32, val) };
+        }
+        #[inline]
+        pub unsafe fn explored(&self) -> i32 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::TileExplored)) as *const i32) }
+        }
+        #[inline]
+        pub fn explored_ptr(&self) -> *mut i32 {
+            (self.ptr + crate::builds::offset(super::LayoutId::TileExplored)) as *mut i32
+        }
+        #[inline]
+        pub unsafe fn set_explored(&self, val: i32) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::TileExplored)) as *mut i32, val) };
+        }
+        #[inline]
+        pub unsafe fn tile_data(&self) -> CNWTileData {
+            let p = unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::TileData)) as *const isize) };
+            CNWTileData::new(p)
+        }
+        #[inline]
+        pub unsafe fn set_tile_data(&self, val_ptr: isize) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::TileData)) as *mut isize, val_ptr) };
+        }
+        #[inline]
         pub fn at(&self, i: isize) -> Self {
             let stride = crate::builds::offset(super::LayoutId::TileStride);
             Self::new(self.ptr + i * stride)
@@ -13724,6 +14091,11 @@ pub mod views {
         pub const fn new(ptr: isize) -> Self { Self { ptr } }
         #[inline]
         pub const fn is_null(self) -> bool { self.ptr == 0 }
+        pub const MAP_ICON_COUNT: usize = 16;
+        #[inline]
+        pub fn map_icon_ptr(&self) -> *mut u8 {
+            (self.ptr + crate::builds::offset(super::LayoutId::TileDataMapIcon)) as *mut u8
+        }
         pub const CORNERS_COUNT: usize = 4;
         #[inline]
         pub fn corners_ptr(&self) -> *mut isize {
@@ -13838,6 +14210,10 @@ pub mod views {
         pub unsafe fn get_server_network_address(&self, ret: *mut core::ffi::c_void) {
             unsafe { super::fns::get_server_network_address(ret, self.ptr) }
         }
+        #[inline]
+        pub unsafe fn net_layer_get_game_master_permision(&self) -> Option<i32> {
+            super::fns::net_layer_get_game_master_permision().map(|f| unsafe { f(self.ptr) })
+        }
     }
 
     #[repr(transparent)]
@@ -13909,18 +14285,6 @@ pub mod views {
         #[inline]
         pub unsafe fn set_target_id(&self, val: u32) {
             unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::ActionQueueBtnTarget)) as *mut u32, val) };
-        }
-        #[inline]
-        pub unsafe fn is_special_attack(&self) -> i32 {
-            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::ActionQueueBtnSpecialAttack)) as *const i32) }
-        }
-        #[inline]
-        pub fn is_special_attack_ptr(&self) -> *mut i32 {
-            (self.ptr + crate::builds::offset(super::LayoutId::ActionQueueBtnSpecialAttack)) as *mut i32
-        }
-        #[inline]
-        pub unsafe fn set_is_special_attack(&self, val: i32) {
-            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::ActionQueueBtnSpecialAttack)) as *mut i32, val) };
         }
         #[inline]
         pub unsafe fn action_type(&self) -> u16 {
@@ -14146,6 +14510,75 @@ pub mod views {
         pub const fn new(ptr: isize) -> Self { Self { ptr } }
         #[inline]
         pub const fn is_null(self) -> bool { self.ptr == 0 }
+        #[inline]
+        pub unsafe fn name(&self) -> ExoStringRec {
+            let p = unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::PartyMemberName)) as *const isize) };
+            ExoStringRec::new(p)
+        }
+        #[inline]
+        pub unsafe fn set_name(&self, val_ptr: isize) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::PartyMemberName)) as *mut isize, val_ptr) };
+        }
+        #[inline]
+        pub unsafe fn hp(&self) -> i32 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::PartyMemberHp)) as *const i32) }
+        }
+        #[inline]
+        pub fn hp_ptr(&self) -> *mut i32 {
+            (self.ptr + crate::builds::offset(super::LayoutId::PartyMemberHp)) as *mut i32
+        }
+        #[inline]
+        pub unsafe fn set_hp(&self, val: i32) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::PartyMemberHp)) as *mut i32, val) };
+        }
+        #[inline]
+        pub unsafe fn max_hp(&self) -> i32 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::PartyMemberMaxHp)) as *const i32) }
+        }
+        #[inline]
+        pub fn max_hp_ptr(&self) -> *mut i32 {
+            (self.ptr + crate::builds::offset(super::LayoutId::PartyMemberMaxHp)) as *mut i32
+        }
+        #[inline]
+        pub unsafe fn set_max_hp(&self, val: i32) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::PartyMemberMaxHp)) as *mut i32, val) };
+        }
+        #[inline]
+        pub unsafe fn master_id(&self) -> u32 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::PartyMemberMasterId)) as *const u32) }
+        }
+        #[inline]
+        pub fn master_id_ptr(&self) -> *mut u32 {
+            (self.ptr + crate::builds::offset(super::LayoutId::PartyMemberMasterId)) as *mut u32
+        }
+        #[inline]
+        pub unsafe fn set_master_id(&self, val: u32) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::PartyMemberMasterId)) as *mut u32, val) };
+        }
+        #[inline]
+        pub unsafe fn area_id(&self) -> u32 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::PartyMemberAreaId)) as *const u32) }
+        }
+        #[inline]
+        pub fn area_id_ptr(&self) -> *mut u32 {
+            (self.ptr + crate::builds::offset(super::LayoutId::PartyMemberAreaId)) as *mut u32
+        }
+        #[inline]
+        pub unsafe fn set_area_id(&self, val: u32) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::PartyMemberAreaId)) as *mut u32, val) };
+        }
+        #[inline]
+        pub unsafe fn pos(&self) -> crate::abi::Vec3 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::PartyMemberPos)) as *const crate::abi::Vec3) }
+        }
+        #[inline]
+        pub fn pos_ptr(&self) -> *mut crate::abi::Vec3 {
+            (self.ptr + crate::builds::offset(super::LayoutId::PartyMemberPos)) as *mut crate::abi::Vec3
+        }
+        #[inline]
+        pub unsafe fn set_pos(&self, val: crate::abi::Vec3) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::PartyMemberPos)) as *mut crate::abi::Vec3, val) };
+        }
         #[inline]
         pub unsafe fn object_id(&self) -> u32 {
             unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::PartyMemberObjectId)) as *const u32) }
@@ -14823,6 +15256,18 @@ pub mod views {
         pub const fn new(ptr: isize) -> Self { Self { ptr } }
         #[inline]
         pub const fn is_null(self) -> bool { self.ptr == 0 }
+        #[inline]
+        pub unsafe fn weather_types(&self) -> isize {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::TwoDimWeatherTypes)) as *const isize) }
+        }
+        #[inline]
+        pub fn weather_types_ptr(&self) -> *mut isize {
+            (self.ptr + crate::builds::offset(super::LayoutId::TwoDimWeatherTypes)) as *mut isize
+        }
+        #[inline]
+        pub unsafe fn set_weather_types(&self, val: isize) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::TwoDimWeatherTypes)) as *mut isize, val) };
+        }
         #[inline]
         pub unsafe fn damage_levels(&self) -> isize {
             unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::TwoDimDamageLevels)) as *const isize) }
@@ -20178,6 +20623,12 @@ pub mod fns {
         let p = crate::symbols::resolve_sym(super::SymId::SdlGetWindowSize);
         if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), SdlGetWindowSizeFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
     }
+    pub type SdlGetWindowFlagsFn = unsafe extern "C" fn(isize) -> u32;
+    #[inline]
+    pub fn sdl_get_window_flags() -> Option<SdlGetWindowFlagsFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::SdlGetWindowFlags);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), SdlGetWindowFlagsFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
     pub type ActivateTargetModeFn = unsafe extern "C" fn(isize) -> ();
     #[inline]
     pub fn activate_target_mode() -> Option<ActivateTargetModeFn> {
@@ -20527,6 +20978,12 @@ pub mod fns {
     pub fn stbtt_pack_font_ranges() -> Option<StbttPackFontRangesFn> {
         let p = crate::symbols::resolve_sym(super::SymId::StbttPackFontRanges);
         if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), StbttPackFontRangesFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type AuroraTtfLoadFn = unsafe extern "C" fn(isize, f32, *mut i32, i32, f32, f32, f32, isize) -> ();
+    #[inline]
+    pub fn aurora_ttf_load() -> Option<AuroraTtfLoadFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::AuroraTtfLoad);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), AuroraTtfLoadFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
     }
     pub type EncodingSingleCharToUtf8Fn = unsafe extern "C" fn(u8, i32) -> i32;
     #[inline]
@@ -20966,6 +21423,12 @@ pub mod fns {
         let p = crate::symbols::resolve_sym(super::SymId::AreaStopWeather);
         if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), AreaStopWeatherFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
     }
+    pub type AmbientSoundThunderFn = unsafe extern "C" fn(isize, i32) -> ();
+    #[inline]
+    pub fn ambient_sound_thunder() -> Option<AmbientSoundThunderFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::AmbientSoundThunder);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), AmbientSoundThunderFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
     pub type ModuleSetTimeOfDayStateFn = unsafe extern "C" fn(isize, u8, u32, i32) -> ();
     #[inline]
     pub fn module_set_time_of_day_state() -> Option<ModuleSetTimeOfDayStateFn> {
@@ -21205,6 +21668,30 @@ pub mod fns {
     pub fn test_direct_line() -> Option<TestDirectLineFn> {
         let p = crate::symbols::resolve_sym(super::SymId::TestDirectLine);
         if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), TestDirectLineFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type AreaNoNonWalkPolysInDoorsFn = unsafe extern "C" fn(isize, f32, f32, f32, f32, f32, f32, f32, u32, *mut u32, i32, isize, i32) -> i32;
+    #[inline]
+    pub fn area_no_non_walk_polys_in_doors() -> Option<AreaNoNonWalkPolysInDoorsFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::AreaNoNonWalkPolysInDoors);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), AreaNoNonWalkPolysInDoorsFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type CreatureSetWayPointsFn = unsafe extern "C" fn(isize, u16, isize) -> ();
+    #[inline]
+    pub fn creature_set_way_points() -> Option<CreatureSetWayPointsFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::CreatureSetWayPoints);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), CreatureSetWayPointsFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type ObjSetAnimationFn = unsafe extern "C" fn(isize, u16) -> i32;
+    #[inline]
+    pub fn obj_set_animation() -> Option<ObjSetAnimationFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::ObjSetAnimation);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), ObjSetAnimationFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type HandleServerToPlayerCreatureUpdate_UpdateFn = unsafe extern "C" fn(isize, u32, u32) -> i32;
+    #[inline]
+    pub fn handle_server_to_player_creature_update_update() -> Option<HandleServerToPlayerCreatureUpdate_UpdateFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::HandleServerToPlayerCreatureUpdate_Update);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), HandleServerToPlayerCreatureUpdate_UpdateFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
     }
     pub type ClearLineOfSightOneWayFn = unsafe extern "C" fn(isize, crate::abi::VectorArg, crate::abi::VectorArg, *mut crate::abi::Vec3) -> i32;
     #[inline]
@@ -22680,6 +23167,78 @@ pub mod fns {
         let p = crate::symbols::resolve_sym(super::SymId::PartyMemberPortraitClick);
         if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), PartyMemberPortraitClickFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
     }
+    pub type GuiInGameToggleMapFn = unsafe extern "C" fn(isize) -> ();
+    #[inline]
+    pub fn gui_in_game_toggle_map() -> Option<GuiInGameToggleMapFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::GuiInGameToggleMap);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), GuiInGameToggleMapFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type GuiInGameDisableGuiPanelFn = unsafe extern "C" fn(isize, i32, u32) -> ();
+    #[inline]
+    pub fn gui_in_game_disable_gui_panel() -> Option<GuiInGameDisableGuiPanelFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::GuiInGameDisableGuiPanel);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), GuiInGameDisableGuiPanelFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type GuiInGameEnableGuiPanelFn = unsafe extern "C" fn(isize, i32, i32, u32) -> ();
+    #[inline]
+    pub fn gui_in_game_enable_gui_panel() -> Option<GuiInGameEnableGuiPanelFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::GuiInGameEnableGuiPanel);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), GuiInGameEnableGuiPanelFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type GuiInGamePopUpGuiPanelFn = unsafe extern "C" fn(isize, i32) -> ();
+    #[inline]
+    pub fn gui_in_game_pop_up_gui_panel() -> Option<GuiInGamePopUpGuiPanelFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::GuiInGamePopUpGuiPanel);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), GuiInGamePopUpGuiPanelFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type AreaRemoveMapPinFn = unsafe extern "C" fn(isize, u32) -> ();
+    #[inline]
+    pub fn area_remove_map_pin() -> Option<AreaRemoveMapPinFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::AreaRemoveMapPin);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), AreaRemoveMapPinFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type NetLayerGetGameMasterPermisionFn = unsafe extern "C" fn(isize) -> i32;
+    #[inline]
+    pub fn net_layer_get_game_master_permision() -> Option<NetLayerGetGameMasterPermisionFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::NetLayerGetGameMasterPermision);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), NetLayerGetGameMasterPermisionFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type MsgCreateWriteMessageFn = unsafe extern "C" fn(isize, u32, u32, i32) -> ();
+    #[inline]
+    pub fn msg_create_write_message() -> Option<MsgCreateWriteMessageFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::MsgCreateWriteMessage);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), MsgCreateWriteMessageFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type MsgWriteFloatFn = unsafe extern "C" fn(isize, f32, f32, i32) -> ();
+    #[inline]
+    pub fn msg_write_float() -> Option<MsgWriteFloatFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::MsgWriteFloat);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), MsgWriteFloatFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type MsgWriteIntFn = unsafe extern "C" fn(isize, i32, i32) -> ();
+    #[inline]
+    pub fn msg_write_int() -> Option<MsgWriteIntFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::MsgWriteInt);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), MsgWriteIntFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type MsgWriteCExoStringFn = unsafe extern "C" fn(isize, isize, i32) -> ();
+    #[inline]
+    pub fn msg_write_c_exo_string() -> Option<MsgWriteCExoStringFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::MsgWriteCExoString);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), MsgWriteCExoStringFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type MsgGetWriteMessageFn = unsafe extern "C" fn(isize, isize, isize) -> i32;
+    #[inline]
+    pub fn msg_get_write_message() -> Option<MsgGetWriteMessageFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::MsgGetWriteMessage);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), MsgGetWriteMessageFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type MsgWriteObjectIdClientFn = unsafe extern "C" fn(isize, u32) -> ();
+    #[inline]
+    pub fn msg_write_object_id_client() -> Option<MsgWriteObjectIdClientFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::MsgWriteObjectIdClient);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), MsgWriteObjectIdClientFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
     pub type AurPrintStringFn = unsafe extern "C" fn(*mut u8, i32, i32, f32, f32, f32, f32, *mut u8) -> ();
     #[inline]
     pub fn aur_print_string() -> Option<AurPrintStringFn> {
@@ -23477,6 +24036,13 @@ impl crate::hooks::HookManager {
     pub unsafe fn chain_sdl_get_window_size(&mut self, handler: fns::SdlGetWindowSizeFn, priority: i32) -> *mut fns::SdlGetWindowSizeFn {
         self.chain_sym(SymId::SdlGetWindowSize, handler as *const () as usize as isize, priority) as *mut fns::SdlGetWindowSizeFn
     }
+    pub unsafe fn install_sdl_get_window_flags(&mut self, handler: fns::SdlGetWindowFlagsFn) -> Option<fns::SdlGetWindowFlagsFn> {
+        let t = self.install_sym(SymId::SdlGetWindowFlags, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::SdlGetWindowFlagsFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_sdl_get_window_flags(&mut self, handler: fns::SdlGetWindowFlagsFn, priority: i32) -> *mut fns::SdlGetWindowFlagsFn {
+        self.chain_sym(SymId::SdlGetWindowFlags, handler as *const () as usize as isize, priority) as *mut fns::SdlGetWindowFlagsFn
+    }
     pub unsafe fn install_activate_target_mode(&mut self, handler: fns::ActivateTargetModeFn) -> Option<fns::ActivateTargetModeFn> {
         let t = self.install_sym(SymId::ActivateTargetMode, handler as *const () as usize as isize);
         if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::ActivateTargetModeFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
@@ -23875,6 +24441,13 @@ impl crate::hooks::HookManager {
     }
     pub unsafe fn chain_stbtt_pack_font_ranges(&mut self, handler: fns::StbttPackFontRangesFn, priority: i32) -> *mut fns::StbttPackFontRangesFn {
         self.chain_sym(SymId::StbttPackFontRanges, handler as *const () as usize as isize, priority) as *mut fns::StbttPackFontRangesFn
+    }
+    pub unsafe fn install_aurora_ttf_load(&mut self, handler: fns::AuroraTtfLoadFn) -> Option<fns::AuroraTtfLoadFn> {
+        let t = self.install_sym(SymId::AuroraTtfLoad, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::AuroraTtfLoadFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_aurora_ttf_load(&mut self, handler: fns::AuroraTtfLoadFn, priority: i32) -> *mut fns::AuroraTtfLoadFn {
+        self.chain_sym(SymId::AuroraTtfLoad, handler as *const () as usize as isize, priority) as *mut fns::AuroraTtfLoadFn
     }
     pub unsafe fn install_encoding_single_char_to_utf8(&mut self, handler: fns::EncodingSingleCharToUtf8Fn) -> Option<fns::EncodingSingleCharToUtf8Fn> {
         let t = self.install_sym(SymId::EncodingSingleCharToUtf8, handler as *const () as usize as isize);
@@ -24387,6 +24960,13 @@ impl crate::hooks::HookManager {
     pub unsafe fn chain_area_stop_weather(&mut self, handler: fns::AreaStopWeatherFn, priority: i32) -> *mut fns::AreaStopWeatherFn {
         self.chain_sym(SymId::AreaStopWeather, handler as *const () as usize as isize, priority) as *mut fns::AreaStopWeatherFn
     }
+    pub unsafe fn install_ambient_sound_thunder(&mut self, handler: fns::AmbientSoundThunderFn) -> Option<fns::AmbientSoundThunderFn> {
+        let t = self.install_sym(SymId::AmbientSoundThunder, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::AmbientSoundThunderFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_ambient_sound_thunder(&mut self, handler: fns::AmbientSoundThunderFn, priority: i32) -> *mut fns::AmbientSoundThunderFn {
+        self.chain_sym(SymId::AmbientSoundThunder, handler as *const () as usize as isize, priority) as *mut fns::AmbientSoundThunderFn
+    }
     pub unsafe fn install_module_set_time_of_day_state(&mut self, handler: fns::ModuleSetTimeOfDayStateFn) -> Option<fns::ModuleSetTimeOfDayStateFn> {
         let t = self.install_sym(SymId::ModuleSetTimeOfDayState, handler as *const () as usize as isize);
         if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::ModuleSetTimeOfDayStateFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
@@ -24666,6 +25246,34 @@ impl crate::hooks::HookManager {
     }
     pub unsafe fn chain_test_direct_line(&mut self, handler: fns::TestDirectLineFn, priority: i32) -> *mut fns::TestDirectLineFn {
         self.chain_sym(SymId::TestDirectLine, handler as *const () as usize as isize, priority) as *mut fns::TestDirectLineFn
+    }
+    pub unsafe fn install_area_no_non_walk_polys_in_doors(&mut self, handler: fns::AreaNoNonWalkPolysInDoorsFn) -> Option<fns::AreaNoNonWalkPolysInDoorsFn> {
+        let t = self.install_sym(SymId::AreaNoNonWalkPolysInDoors, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::AreaNoNonWalkPolysInDoorsFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_area_no_non_walk_polys_in_doors(&mut self, handler: fns::AreaNoNonWalkPolysInDoorsFn, priority: i32) -> *mut fns::AreaNoNonWalkPolysInDoorsFn {
+        self.chain_sym(SymId::AreaNoNonWalkPolysInDoors, handler as *const () as usize as isize, priority) as *mut fns::AreaNoNonWalkPolysInDoorsFn
+    }
+    pub unsafe fn install_creature_set_way_points(&mut self, handler: fns::CreatureSetWayPointsFn) -> Option<fns::CreatureSetWayPointsFn> {
+        let t = self.install_sym(SymId::CreatureSetWayPoints, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::CreatureSetWayPointsFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_creature_set_way_points(&mut self, handler: fns::CreatureSetWayPointsFn, priority: i32) -> *mut fns::CreatureSetWayPointsFn {
+        self.chain_sym(SymId::CreatureSetWayPoints, handler as *const () as usize as isize, priority) as *mut fns::CreatureSetWayPointsFn
+    }
+    pub unsafe fn install_obj_set_animation(&mut self, handler: fns::ObjSetAnimationFn) -> Option<fns::ObjSetAnimationFn> {
+        let t = self.install_sym(SymId::ObjSetAnimation, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::ObjSetAnimationFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_obj_set_animation(&mut self, handler: fns::ObjSetAnimationFn, priority: i32) -> *mut fns::ObjSetAnimationFn {
+        self.chain_sym(SymId::ObjSetAnimation, handler as *const () as usize as isize, priority) as *mut fns::ObjSetAnimationFn
+    }
+    pub unsafe fn install_handle_server_to_player_creature_update_update(&mut self, handler: fns::HandleServerToPlayerCreatureUpdate_UpdateFn) -> Option<fns::HandleServerToPlayerCreatureUpdate_UpdateFn> {
+        let t = self.install_sym(SymId::HandleServerToPlayerCreatureUpdate_Update, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::HandleServerToPlayerCreatureUpdate_UpdateFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_handle_server_to_player_creature_update_update(&mut self, handler: fns::HandleServerToPlayerCreatureUpdate_UpdateFn, priority: i32) -> *mut fns::HandleServerToPlayerCreatureUpdate_UpdateFn {
+        self.chain_sym(SymId::HandleServerToPlayerCreatureUpdate_Update, handler as *const () as usize as isize, priority) as *mut fns::HandleServerToPlayerCreatureUpdate_UpdateFn
     }
     pub unsafe fn install_clear_line_of_sight_one_way(&mut self, handler: fns::ClearLineOfSightOneWayFn) -> Option<fns::ClearLineOfSightOneWayFn> {
         let t = self.install_sym(SymId::ClearLineOfSightOneWay, handler as *const () as usize as isize);
@@ -26339,6 +26947,90 @@ impl crate::hooks::HookManager {
     }
     pub unsafe fn chain_party_member_portrait_click(&mut self, handler: fns::PartyMemberPortraitClickFn, priority: i32) -> *mut fns::PartyMemberPortraitClickFn {
         self.chain_sym(SymId::PartyMemberPortraitClick, handler as *const () as usize as isize, priority) as *mut fns::PartyMemberPortraitClickFn
+    }
+    pub unsafe fn install_gui_in_game_toggle_map(&mut self, handler: fns::GuiInGameToggleMapFn) -> Option<fns::GuiInGameToggleMapFn> {
+        let t = self.install_sym(SymId::GuiInGameToggleMap, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::GuiInGameToggleMapFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_gui_in_game_toggle_map(&mut self, handler: fns::GuiInGameToggleMapFn, priority: i32) -> *mut fns::GuiInGameToggleMapFn {
+        self.chain_sym(SymId::GuiInGameToggleMap, handler as *const () as usize as isize, priority) as *mut fns::GuiInGameToggleMapFn
+    }
+    pub unsafe fn install_gui_in_game_disable_gui_panel(&mut self, handler: fns::GuiInGameDisableGuiPanelFn) -> Option<fns::GuiInGameDisableGuiPanelFn> {
+        let t = self.install_sym(SymId::GuiInGameDisableGuiPanel, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::GuiInGameDisableGuiPanelFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_gui_in_game_disable_gui_panel(&mut self, handler: fns::GuiInGameDisableGuiPanelFn, priority: i32) -> *mut fns::GuiInGameDisableGuiPanelFn {
+        self.chain_sym(SymId::GuiInGameDisableGuiPanel, handler as *const () as usize as isize, priority) as *mut fns::GuiInGameDisableGuiPanelFn
+    }
+    pub unsafe fn install_gui_in_game_enable_gui_panel(&mut self, handler: fns::GuiInGameEnableGuiPanelFn) -> Option<fns::GuiInGameEnableGuiPanelFn> {
+        let t = self.install_sym(SymId::GuiInGameEnableGuiPanel, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::GuiInGameEnableGuiPanelFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_gui_in_game_enable_gui_panel(&mut self, handler: fns::GuiInGameEnableGuiPanelFn, priority: i32) -> *mut fns::GuiInGameEnableGuiPanelFn {
+        self.chain_sym(SymId::GuiInGameEnableGuiPanel, handler as *const () as usize as isize, priority) as *mut fns::GuiInGameEnableGuiPanelFn
+    }
+    pub unsafe fn install_gui_in_game_pop_up_gui_panel(&mut self, handler: fns::GuiInGamePopUpGuiPanelFn) -> Option<fns::GuiInGamePopUpGuiPanelFn> {
+        let t = self.install_sym(SymId::GuiInGamePopUpGuiPanel, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::GuiInGamePopUpGuiPanelFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_gui_in_game_pop_up_gui_panel(&mut self, handler: fns::GuiInGamePopUpGuiPanelFn, priority: i32) -> *mut fns::GuiInGamePopUpGuiPanelFn {
+        self.chain_sym(SymId::GuiInGamePopUpGuiPanel, handler as *const () as usize as isize, priority) as *mut fns::GuiInGamePopUpGuiPanelFn
+    }
+    pub unsafe fn install_area_remove_map_pin(&mut self, handler: fns::AreaRemoveMapPinFn) -> Option<fns::AreaRemoveMapPinFn> {
+        let t = self.install_sym(SymId::AreaRemoveMapPin, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::AreaRemoveMapPinFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_area_remove_map_pin(&mut self, handler: fns::AreaRemoveMapPinFn, priority: i32) -> *mut fns::AreaRemoveMapPinFn {
+        self.chain_sym(SymId::AreaRemoveMapPin, handler as *const () as usize as isize, priority) as *mut fns::AreaRemoveMapPinFn
+    }
+    pub unsafe fn install_net_layer_get_game_master_permision(&mut self, handler: fns::NetLayerGetGameMasterPermisionFn) -> Option<fns::NetLayerGetGameMasterPermisionFn> {
+        let t = self.install_sym(SymId::NetLayerGetGameMasterPermision, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::NetLayerGetGameMasterPermisionFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_net_layer_get_game_master_permision(&mut self, handler: fns::NetLayerGetGameMasterPermisionFn, priority: i32) -> *mut fns::NetLayerGetGameMasterPermisionFn {
+        self.chain_sym(SymId::NetLayerGetGameMasterPermision, handler as *const () as usize as isize, priority) as *mut fns::NetLayerGetGameMasterPermisionFn
+    }
+    pub unsafe fn install_msg_create_write_message(&mut self, handler: fns::MsgCreateWriteMessageFn) -> Option<fns::MsgCreateWriteMessageFn> {
+        let t = self.install_sym(SymId::MsgCreateWriteMessage, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::MsgCreateWriteMessageFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_msg_create_write_message(&mut self, handler: fns::MsgCreateWriteMessageFn, priority: i32) -> *mut fns::MsgCreateWriteMessageFn {
+        self.chain_sym(SymId::MsgCreateWriteMessage, handler as *const () as usize as isize, priority) as *mut fns::MsgCreateWriteMessageFn
+    }
+    pub unsafe fn install_msg_write_float(&mut self, handler: fns::MsgWriteFloatFn) -> Option<fns::MsgWriteFloatFn> {
+        let t = self.install_sym(SymId::MsgWriteFloat, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::MsgWriteFloatFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_msg_write_float(&mut self, handler: fns::MsgWriteFloatFn, priority: i32) -> *mut fns::MsgWriteFloatFn {
+        self.chain_sym(SymId::MsgWriteFloat, handler as *const () as usize as isize, priority) as *mut fns::MsgWriteFloatFn
+    }
+    pub unsafe fn install_msg_write_int(&mut self, handler: fns::MsgWriteIntFn) -> Option<fns::MsgWriteIntFn> {
+        let t = self.install_sym(SymId::MsgWriteInt, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::MsgWriteIntFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_msg_write_int(&mut self, handler: fns::MsgWriteIntFn, priority: i32) -> *mut fns::MsgWriteIntFn {
+        self.chain_sym(SymId::MsgWriteInt, handler as *const () as usize as isize, priority) as *mut fns::MsgWriteIntFn
+    }
+    pub unsafe fn install_msg_write_c_exo_string(&mut self, handler: fns::MsgWriteCExoStringFn) -> Option<fns::MsgWriteCExoStringFn> {
+        let t = self.install_sym(SymId::MsgWriteCExoString, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::MsgWriteCExoStringFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_msg_write_c_exo_string(&mut self, handler: fns::MsgWriteCExoStringFn, priority: i32) -> *mut fns::MsgWriteCExoStringFn {
+        self.chain_sym(SymId::MsgWriteCExoString, handler as *const () as usize as isize, priority) as *mut fns::MsgWriteCExoStringFn
+    }
+    pub unsafe fn install_msg_get_write_message(&mut self, handler: fns::MsgGetWriteMessageFn) -> Option<fns::MsgGetWriteMessageFn> {
+        let t = self.install_sym(SymId::MsgGetWriteMessage, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::MsgGetWriteMessageFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_msg_get_write_message(&mut self, handler: fns::MsgGetWriteMessageFn, priority: i32) -> *mut fns::MsgGetWriteMessageFn {
+        self.chain_sym(SymId::MsgGetWriteMessage, handler as *const () as usize as isize, priority) as *mut fns::MsgGetWriteMessageFn
+    }
+    pub unsafe fn install_msg_write_object_id_client(&mut self, handler: fns::MsgWriteObjectIdClientFn) -> Option<fns::MsgWriteObjectIdClientFn> {
+        let t = self.install_sym(SymId::MsgWriteObjectIdClient, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::MsgWriteObjectIdClientFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_msg_write_object_id_client(&mut self, handler: fns::MsgWriteObjectIdClientFn, priority: i32) -> *mut fns::MsgWriteObjectIdClientFn {
+        self.chain_sym(SymId::MsgWriteObjectIdClient, handler as *const () as usize as isize, priority) as *mut fns::MsgWriteObjectIdClientFn
     }
     pub unsafe fn install_aur_print_string(&mut self, handler: fns::AurPrintStringFn) -> Option<fns::AurPrintStringFn> {
         let t = self.install_sym(SymId::AurPrintString, handler as *const () as usize as isize);

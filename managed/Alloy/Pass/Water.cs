@@ -8,7 +8,7 @@ namespace CX.Alloy;
 internal static class Water
 {
     internal static readonly KnobGroup G;
-    internal static readonly Knob<bool> Enabled, Rect;
+    internal static readonly Knob<bool> Enabled;
     internal static readonly Knob<float> Clarity, Shore, Ripples, Shine, Surfaces;
 
     static Water()
@@ -16,10 +16,9 @@ internal static class Water
         G = KnobGroup.Declare("water", "Graphics", "World", master: "Water",
             masterHelp: "Draw water (the stock water shader, reflecting the finished frame). Off, no water is drawn "
                       + "at all: there is no stock water pass left behind it, so this is a cfg-only switch.",
-            masterTier: Tier.ChatOnly, order: 346, title: "Water");
+            masterTier: Tier.ChatOnly, order: 346, title: "Water", alloyOnly: true);
         Enabled = G.Master!.AllowServer();
         G.Status = FrameSnapshot.Describe;
-        Rect = G.Toggle("rect", "rect", true, Tier.ChatOnly).AllowServer();
         Surfaces = G.Slider("surfaces", "Water on painted water", 0f, 1f, 0.05f, 1f, tier: Tier.Advanced,
                             help: "Ponds and streams that the game draws as a flat painted texture -- a rippling water texture, or "
                                 + "one named as water -- get a water surface over the paint: moving ripples, reflections and the "

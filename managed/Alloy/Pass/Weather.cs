@@ -65,26 +65,37 @@ internal static unsafe partial class Weather
 
     static Weather()
     {
-        G = KnobGroup.Declare("weather", "Graphics", "World", master: "Weather",
-            masterHelp: "Rain and snow drawn by CX: wind-leaning drops and flakes that stop under cover, and ground "
-                      + "that wets, puddles and snows over. Off, the game's own rain and snow sheets fall instead.",
-            masterChanged: MasterChanged, order: 342, title: "Weather");
+        G = KnobGroup.Declare("weather", "Graphics", "Weather & Storms", master: "Enhanced weather",
+            masterHelp: "Replaces classic rain and snow with wind-driven precipitation, roof shelter, puddles, snow cover, and thunderstorms. Turn off to restore classic weather.",
+            masterChanged: MasterChanged, order: 650, title: "Weather & storms", alloyOnly: true);
         Enabled = G.Master!.Ladder(Quality.Preset, Quality.Classic(false, true)).AllowServer();
         G.Status = Describe;
-        DeclareKnobs();
-        DeclareCoverKnobs();
-        DeclareShelterKnobs();
-        DeclareSurfaceKnobs();
-        G.Section("Surfaces");
-        Puddles = G.Slider("puddles", "Puddles", 0f, 1f, 0.05f, 0.5f, tier: Tier.Advanced,
-                           help: "How much of level ground pools in the rain: low is a few small pools in the dips, high is broad sheets. "
-                               + "A server may set it for its own areas.").AllowServer();
+
+        G.Section("Precipitation & ground");
+        DeclareDrawUserKnobs();
+        DeclareSurfaceUserKnobs();
+        DeclareStormKnobs(out StormEnabled, out StormFlash, out StormBolts, out StormMood, out StormThunder, out StormChance);
+        DeclareStormColorKnob(out StormColor);
+
+        G.Section("Rain & snow");
+        DeclareBlurKnob();
         DeclareSplashKnobs();
+        DeclareDripAndDrawChatKnobs();
+        DeclareCoverKnobs();
+
+        G.Section("Ground & puddles");
+        Puddles = G.Slider("puddles", "Puddle coverage", 0f, 1f, 0.05f, 0.5f, tier: Tier.Advanced,
+                           help: "How much standing water pools on flat ground during rain. Lower keeps small dips; higher creates broad puddles.").AllowServer();
+        DeclareSurfaceAdvKnobs();
+
+        G.Section("Footsteps");
         DeclareTrackKnobs();
         SnowLayer.DeclareKnobs(G);
         DeclareWetStepKnob();
-        DeclareMapKnobs();
+
         G.Section("");
+        DeclareShelterKnobs();
+        DeclareMapKnobs();
         RainRows = G.Text("rainrows", "Rain rows", "1,3,6,9", Tier.ChatOnly,
                           help: "weathertypes.2da rows drawn as rain (stock: 1).", changed: ParseRows).AllowServer();
         SnowRows = G.Text("snowrows", "Snow rows", "2,4,5,10", Tier.ChatOnly,
@@ -145,6 +156,7 @@ internal static unsafe partial class Weather
         if (SymbolMap.Require(log, "Weather", SymbolMap.TileSetGet))
             _tileSetSlot = hooks.ChainTileSetGet(&OnGetTileSet, TileSetPriority);
         InstallDraw(log);
+        InstallStorm(log, hooks);
         ArmWetStep(log);
         log.Info($"Weather: armed and {(Enabled.V ? "ON" : "IDLE")} -- rain rows {RainRows.V}, snow rows {SnowRows.V}");
     }
@@ -162,6 +174,7 @@ internal static unsafe partial class Weather
     {
         _area = area; Type = 0; Density = 0f; CurrentKind = Kind.None; _logged = 0f;
         ResetSurface();
+        ResetStorm();
         _arr.AwaitingPlacement = _arr.PlacedSlot != null;
         _arr.PlacedTicks = 0;
         int ok = _loadSlot != null ? (*_loadSlot)(area, camera, loadscreen) : 0;
@@ -203,12 +216,17 @@ internal static unsafe partial class Weather
             Type = type;
             Kind nextKind = KindOf(Type);
             ClearArrivalSurface();
+            ResetStorm();
             _log?.Info($"Weather: arrival {(type == 0 ? "stop" : $"switch to row {type} ({nextKind})")} cleared provisional row {wasType} ({wasKind}) "
                      + $"({(_arr.AwaitingPlacement ? "before placement" : $"{(now - _arr.PlacedTicks) / (float)Stopwatch.Frequency:F2} s after placement")})");
             Density = d; CurrentKind = nextKind; _logged = d; _sets++;
             return _origSet(area, type, Silence(nextKind) ? 0f : density);
         }
-        if (type != 0) Type = type;
+        if (type != 0)
+        {
+            if (type != Type) MarkStormColorDirty(modelsToo: true);
+            Type = type;
+        }
         else if (density <= 0f) Type = 0;
         Kind k = KindOf(Type);
         // The stop edge is density reaching 0 from above on row 0; an up-ramp's first 0% tick is not one.
@@ -394,5 +412,5 @@ internal static unsafe partial class Weather
     }
 
     internal static string Describe() => _off ? "UNAVAILABLE"
-        : $"{(Enabled.V ? "on" : "off")} row {Type} {CurrentKind} density {Density * 100f:F0}% ({_sets} sets){DescribeDraw()}{SurfaceStats()}; {SnowLayer.Stats()}";
+        : $"{(Enabled.V ? "on" : "off")} row {Type} {CurrentKind} density {Density * 100f:F0}% ({_sets} sets){DescribeDraw()}{SurfaceStats()}{StormStats()}; {SnowLayer.Stats()}";
 }

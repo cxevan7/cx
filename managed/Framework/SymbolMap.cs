@@ -354,6 +354,12 @@ internal static unsafe class SymbolMap
     /// <inheritdoc cref="SdlSetWindowSize"/>
     [Fn("void(IntPtr window, int* w, int* h)")]
     public const string SdlGetWindowSize = "SDL_GetWindowSize";
+    /// <summary><c>SDL_GetWindowFlags(SDL_Window*)</c>: live SDL2 window flag bitmask (<c>SDL_WINDOW_MINIMIZED</c>,
+    /// <c>SDL_WINDOW_HIDDEN</c>, <c>SDL_WINDOW_INPUT_FOCUS</c>), read by background audio muting on both OSes.</summary>
+    [Fn("uint(IntPtr window)")]
+    public const string SdlGetWindowFlags = "SDL_GetWindowFlags";
+    /// <summary><c>g_pWindow</c> (<c>SDL_Window*</c>): the game's main SDL window pointer, exported by name on both OSes.</summary>
+    public const string MainWindow = "g_pWindow";
     /// <summary><c>CActionTarget::ActivateTargetMode()</c> @0x9652b0 -- the one funnel every "pick a target" mode
     /// reaches (quickbar spell/feat/item, radial, DM tool, script <c>SetupScriptTargetMode</c>); the subclasses only
     /// build the mode and call this last. Takes <c>this</c> and nothing else, returns void, on both builds.</summary>
@@ -651,6 +657,10 @@ internal static unsafe class SymbolMap
     public const string StbttPackSetOversampling   = "stbtt_PackSetOversampling";
     [Fn("int(byte* spc, byte* fontdata, int fontIndex, byte* ranges, int numRanges)")]
     public const string StbttPackFontRanges        = "stbtt_PackFontRanges";
+    /// <summary><c>CAuroraTTFTexture::Load</c>: engine TTF rasteriser entry point, hooked so untrusted server/hak
+    /// <c>.ttf</c> resources are validated with the Rust SFNT reader before reaching <c>stb_truetype</c>.</summary>
+    [Fn("void(CAuroraTTFTexture this, float height, int* codepoints, int count, float contrast, float outlineBright, float outlineOpacity, IntPtr outData)")]
+    public const string AuroraTtfLoad              = "_ZN17CAuroraTTFTexture4LoadEfPiifffP10AurTTFData";
     /// <summary><c>Encoding::SingleCharToUTF8(char, Encoding::Locale)</c> @0x5fcef0 -- one codepage byte to its
     /// Unicode codepoint, honouring the client's locale and a module's <c>encoding.2da</c> override. Returns
     /// <c>int</c>, which the MSVC export name carries and the Itanium one does not.</summary>
@@ -1167,6 +1177,11 @@ internal static unsafe class SymbolMap
     /// <summary>CNWCArea::StopWeather(unsigned char). ABI: <c>(CNWCArea*, uchar)</c>; the byte is unused.</summary>
     [Fn("void(CNWCArea this, byte kind)")]
     public const string AreaStopWeather = "_ZN8CNWCArea11StopWeatherEh";
+    /// <summary>CNWCAmbientSound::Thunder(int rolling). ABI: <c>(CNWCAmbientSound*, int)</c>; 0 plays a close
+    /// thunder crack (<c>as_wt_thundercl1..4</c>), non-zero plays distant rolling thunder (<c>as_wt_thunderds1..4</c>).
+    /// Anchored on Windows as the sole callee of <c>CNWCArea::Update</c>'s lightning branch taking <c>ambientSound</c> + 0/1.</summary>
+    [Fn("void(CNWCAmbientSound this, int rolling)")]
+    public const string AmbientSoundThunder = "_ZN16CNWCAmbientSound7ThunderEi";
 
     // ---- the day/night machine. Three layers: CNWCModule::SetTimeOfDayState is the
     //      state machine (1 day, 2 night, 3 dawn, 4 dusk); the four CNWCArea::SetAs* switch the area between
@@ -1519,6 +1534,26 @@ internal static unsafe class SymbolMap
     /// <see cref="EngineLayout.PathfindSpaceArgs"/>; both Vectors by value, so SysV xmm pairs and Win64 pointers.</summary>
     [Fn("int(CNWCArea this, CNWCCreature creature, VectorArg from, VectorArg to, float space, float height, int checkCreatures)")]
     public const string TestDirectLine = "_ZN8CNWCArea14TestDirectLineEP12CNWCCreature6VectorS2_ffi";
+    /// <summary><c>CNWArea::NoNonWalkPolysInDoors(float x1, y1, x2, y2, zMin, zMax, radius, uint callerOid, uint&amp; blockingOid, int checkOpen, CExoArrayList&lt;CGameObject*&gt;* exclude, int transparent)</c>
+    /// @0x734a70 (Windows name-exported @rva 0x298700) -- the door-only leg of <see cref="TestDirectLine"/> (<c>CNWCArea</c>
+    /// inherits <c>CNWArea</c> at offset 0 on both builds). Returns 1 = clear of closed/closing doors, 0 = blocked;
+    /// zero heap allocation when <c>transparent == 0</c>.</summary>
+    [Fn("int(CNWCArea this, float x1, float y1, float x2, float y2, float zMin, float zMax, float radius, uint callerOid, uint* blockingOid, int checkOpen, IntPtr excludeList, int transparent)")]
+    public const string AreaNoNonWalkPolysInDoors = "_ZN7CNWArea21NoNonWalkPolysInDoorsEfffffffjRjiP13CExoArrayListIP11CGameObjectEi";
+    /// <summary><c>CNWCCreature::SetWayPoints(ushort count, Vector* points)</c> @0x81ff30 (Windows rva 0x80b0d0) --
+    /// replaces or frees the client walk waypoint array and resets <see cref="EngineLayout.CreatureWaypointCursor"/>.
+    /// Guard with <c>waypointCount != 0</c> before calling <c>(0, null)</c>.</summary>
+    [Fn("void(CNWCCreature this, ushort count, IntPtr points)")]
+    public const string CreatureSetWayPoints = "_ZN12CNWCCreature12SetWayPointsEtP6Vector";
+    /// <summary><c>CNWCObject::SetAnimation(ushort anim)</c> @0x8e4bc0 (Windows rva 0x764300) -- switches the object's
+    /// active animation and plays it on its anim base. Called at the tail of <c>WalkUpdateLocation</c> when a walk ends.</summary>
+    [Fn("int(CNWCObject this, ushort anim)")]
+    public const string ObjSetAnimation = "_ZN10CNWCObject12SetAnimationEt";
+    /// <summary><c>CNWCMessage::HandleServerToPlayerCreatureUpdate_Update(uint objectId, uint flags)</c> @0x8a1550
+    /// (Windows rva 0x781e80) -- applies server creature position, animation, waypoint, and driving updates. Chained by
+    /// <c>StepGuardRustService</c> to clear stale <see cref="EngineLayout.CreatureDriving"/> when no drive key is held.</summary>
+    [Fn("int(IntPtr msg, uint objectId, uint flags)")]
+    public const string HandleServerToPlayerCreatureUpdate_Update = "_ZN11CNWCMessage41HandleServerToPlayerCreatureUpdate_UpdateEjj";
     /// <summary><c>CNWCArea::ClearLineOfSightOneWay(Vector from, Vector to, Vector* hit)</c> @0x704620 -- the area's
     /// walkmesh sight test, objects never blocking it: 1 = clear, 0 = blocked with the blocking point written to the
     /// non-null <c>hit</c>. A point off every tile reads clear. Interact's sight test, raised 1m as the server's
@@ -2726,6 +2761,55 @@ internal static unsafe class SymbolMap
     [Fn("void(CPanelPartyMember this)")]
     public const string PartyMemberPortraitClick = "_ZN17CPanelPartyMember19HandlePortraitClickEv";
 
+    // ---- area map & map-pin messaging ----
+    /// <summary><c>CGuiInGame::ToggleMap()</c> (Linux nm @0x671880, Windows rva 0x6fc5a0): opens or closes the stock
+    /// area map panel. Hooked directly by <c>MapService</c> so the M key, HUD map button, and radial open CX Map.</summary>
+    [Fn("void(CGuiInGame this)")]
+    public const string GuiInGameToggleMap = "_ZN10CGuiInGame9ToggleMapEv";
+    /// <summary><c>CGuiInGame::DisableGuiPanel(int panel, uint target)</c> (Linux nm @0x6709f0, Windows rva 0x6f7160):
+    /// server-sent GUI panel disable (panel 2 = minimap/area map, target = area OID or 0x7f000000 for global).</summary>
+    [Fn("void(CGuiInGame this, int panel, uint target)")]
+    public const string GuiInGameDisableGuiPanel = "_ZN10CGuiInGame15DisableGuiPanelEij";
+    /// <summary><c>CGuiInGame::EnableGuiPanel(int panel, int clear, uint target)</c> (Linux nm @0x672c40, Windows
+    /// rva 0x6f75d0): clears a server-sent GUI panel disable when <c>clear != 0</c>.</summary>
+    [Fn("void(CGuiInGame this, int panel, int clear, uint target)")]
+    public const string GuiInGameEnableGuiPanel = "_ZN10CGuiInGame14EnableGuiPanelEiij";
+    /// <summary><c>CGuiInGame::PopUpGuiPanel(int panel)</c> (Linux nm @0x6723b0, Windows rva 0x6f9c40): server-driven
+    /// popup of a GUI panel (panel 2 = area map), bypassing the disabled gate without toggling an open map closed.</summary>
+    [Fn("void(CGuiInGame this, int panel)")]
+    public const string GuiInGamePopUpGuiPanel = "_ZN10CGuiInGame13PopUpGuiPanelEi";
+    /// <summary><c>CNWCArea::RemoveMapPin(uint pinId)</c> (Linux nm @0x704c10, Windows rva 0x7e4b00): removes a
+    /// client-side player map pin locally after sending the removal packet.</summary>
+    [Fn("void(CNWCArea this, uint pinId)")]
+    public const string AreaRemoveMapPin = "_ZN8CNWCArea12RemoveMapPinEj";
+    /// <summary><c>CNetLayer::GetGameMasterPermision()</c> (exported on both OSes): non-zero when the connected
+    /// client holds Dungeon Master permissions (gates DM map click-to-jump).</summary>
+    [Fn("int(CNetLayer this)")]
+    public const string NetLayerGetGameMasterPermision = "_ZNK9CNetLayer22GetGameMasterPermisionEv";
+    /// <summary><c>CNWMessage::CreateWriteMessage(uint len, uint recipient, int clear)</c> (exported both OSes):
+    /// prepares the engine message writer before packing map-pin or DM-jump payloads.</summary>
+    [Fn("void(IntPtr msg, uint len, uint recipient, int clear)")]
+    public const string MsgCreateWriteMessage = "_ZN10CNWMessage18CreateWriteMessageEjji";
+    /// <summary><c>CNWMessage::WriteFLOAT(float val, float scale, int bits)</c> (exported both OSes).</summary>
+    [Fn("void(IntPtr msg, float val, float scale, int bits)")]
+    public const string MsgWriteFloat = "_ZN10CNWMessage10WriteFLOATEffi";
+    /// <summary><c>CNWMessage::WriteINT(int val, int bits)</c> (exported both OSes).</summary>
+    [Fn("void(IntPtr msg, int val, int bits)")]
+    public const string MsgWriteInt = "_ZN10CNWMessage8WriteINTEii";
+    /// <summary><c>CNWMessage::WriteCExoString(CExoString text, int bits)</c> (exported both OSes). Note ABI:
+    /// by-value <c>CExoString</c> is passed by pointer on both SysV and Win64, but Win64 callee frees the buffer
+    /// while Linux caller owns and destroys it.</summary>
+    [Fn("void(IntPtr msg, IntPtr text, int bits)")]
+    public const string MsgWriteCExoString = "_ZN10CNWMessage15WriteCExoStringE10CExoStringi";
+    /// <summary><c>CNWMessage::GetWriteMessage(byte** dataOut, uint* sizeOut)</c> (exported both OSes): returns
+    /// non-zero and yields the packed message buffer for <see cref="SendPlayerToServerMessage"/>.</summary>
+    [Fn("int(IntPtr msg, IntPtr dataOut, IntPtr sizeOut)")]
+    public const string MsgGetWriteMessage = "_ZN10CNWMessage15GetWriteMessageEPPhPj";
+    /// <summary><c>CNWCMessage::WriteOBJECTIDClient(uint oid)</c> (Linux nm @0x7d78a0, Windows rva 0x9737f0):
+    /// writes a raw 4-byte object ID for DM GotoPoint messages.</summary>
+    [Fn("void(IntPtr msg, uint oid)")]
+    public const string MsgWriteObjectIdClient = "_ZN11CNWCMessage19WriteOBJECTIDClientEj";
+
     // ---- the engine's debug string layer ----
     /// <summary><c>AurPrintString(const char* text, int col, int row, float r, float g, float b, float a, const char*
     /// font)</c> @0x435f30 -- the ONE draw primitive of the <c>AurPostString</c> / <c>AurPrintString</c> layer: the
@@ -3093,12 +3177,15 @@ internal static unsafe class SymbolMap
         [StbttPackEnd]               = Nm("stbtt_PackEnd"),
         [StbttPackSetOversampling]   = Nm("stbtt_PackSetOversampling"),
         [StbttPackFontRanges]        = Nm("stbtt_PackFontRanges"),
+        [AuroraTtfLoad]              = Nm("?Load@CAuroraTTFTexture@@QEAAXMPEAHHMMMPEAUAurTTFData@@@Z"),
         [EncodingSingleCharToUtf8]   = Nm("?SingleCharToUTF8@Encoding@@YAHDW4Locale@1@@Z"),
         [SdlGlGetProcAddress]        = Nm("SDL_GL_GetProcAddress"),
         [SdlGetMouseState]           = Nm("SDL_GetMouseState"),
         [SdlCaptureMouse]            = Nm("SDL_CaptureMouse"),
         [SdlSetWindowSize]           = Nm("SDL_SetWindowSize"),
         [SdlGetWindowSize]           = Nm("SDL_GetWindowSize"),
+        [SdlGetWindowFlags]          = Nm("SDL_GetWindowFlags"),
+        [MainWindow]                 = Nm("?g_pWindow@@3PEAUSDL_Window@@EA"),
         [SdlStartTextInput]          = Nm("SDL_StartTextInput"),
         [SdlGetClipboardText]        = Nm("SDL_GetClipboardText"),
         [SdlSetClipboardText]        = Nm("SDL_SetClipboardText"),
@@ -3183,9 +3270,10 @@ internal static unsafe class SymbolMap
         //       Start/Stop are the two callees of HandleServerToPlayerArea's case 4 (ReadBOOL ? Start : Stop), bodies
         //       identical to Linux (+0x2f1, +0x2ec = 6000, CNWCAmbientSound::Rain). All field offsets Same.
         [TileSetGet]       = Nm("?GetTileSet@CNWTileSetManager@@QEAAPEAVCNWTileSet@@AEBVCResRef@@@Z"),
-        [AreaSetWeather]   = At(),
-        [AreaStartWeather] = At(),
-        [AreaStopWeather]  = At(),
+        [AreaSetWeather]      = At(),
+        [AreaStartWeather]    = At(),
+        [AreaStopWeather]     = At(),
+        [AmbientSoundThunder] = At(),
 
         // --- the day/night machine. Anchor chain, all confirmed body-for-body against the Linux originals
         //     and all field displacements identical: the two global-light setters by their unique
@@ -3269,6 +3357,10 @@ internal static unsafe class SymbolMap
         [UpdateDriveMode] = At(),   // the one function carrying both 499999 and 250000 (ScanOffsets)
         [WalkUpdateLocation] = At(),   // the one function with both "RUNDIST" and "WALKDIST" (StringRefs)
         [TestDirectLine] = At(),       // WalkPlayerToPoint's 7-slot line-test callee (docs/windows-symbols.md)
+        [AreaNoNonWalkPolysInDoors] = Nm("?NoNonWalkPolysInDoors@CNWArea@@QEAAHMMMMMMMIAEAIHPEAV?$CExoArrayList@PEAVCGameObject@@@@H@Z"),
+        [CreatureSetWayPoints] = At(), // EvaluateNewWayPoints's and CreatureUpdate_Update's waypoint array writer (+0x298/+0x2a0/+0x2d0)
+        [ObjSetAnimation] = At(),      // WalkUpdateLocation arrival tail callee (writes CNWCObject+0x5c and calls animBase+0x80)
+        [HandleServerToPlayerCreatureUpdate_Update] = At(), // creature update message handler citing "HandleServerToPlayerCreatureUpdate_Update"
         [ClearLineOfSightOneWay] = At(),   // the client area's (from*, to*, hit*) sight test; body matched to Linux's
         [SdlSetRelativeMouseMode] = Nm("SDL_SetRelativeMouseMode"),
         [SdlWarpMouseInWindow] = Nm("SDL_WarpMouseInWindow"),
@@ -3702,6 +3794,20 @@ internal static unsafe class SymbolMap
         [SendInputCancelAction]  = At(),   // 6 / 20
         [SendInputAttack]        = At(),   // 6 / 2
         [PartyMemberPortraitClick] = At(), // PB_PNL_MEMBER ctor +0x120 callback; member oid at +0x328
+
+        // ---- area map & map-pin messaging ----
+        [GuiInGameToggleMap]       = At(), // HandleMapButton & PopUpGuiPanel case 2 target (not inlined on Win)
+        [GuiInGameDisableGuiPanel] = At(), // panel 2 = area map, inserts target into disabled tree + deactivates +0xb8
+        [GuiInGameEnableGuiPanel]  = At(), // panel 2 clear != 0 erases target from disabled tree
+        [GuiInGamePopUpGuiPanel]   = At(), // sets disable override, dispatches panel switch (case 2 -> ToggleMap)
+        [AreaRemoveMapPin]         = At(), // removes pin by id from CNWCArea +0x2b8/+0x2c0 list
+        [NetLayerGetGameMasterPermision] = Nm("?GetGameMasterPermision@CNetLayer@@QEBAHXZ"),
+        [MsgCreateWriteMessage]    = Nm("?CreateWriteMessage@CNWMessage@@QEAAXIIH@Z"),
+        [MsgWriteFloat]            = Nm("?WriteFLOAT@CNWMessage@@QEAAXMMH@Z"),
+        [MsgWriteInt]              = Nm("?WriteINT@CNWMessage@@QEAAXHH@Z"),
+        [MsgWriteCExoString]       = Nm("?WriteCExoString@CNWMessage@@QEAAXVCExoString@@H@Z"),
+        [MsgGetWriteMessage]       = Nm("?GetWriteMessage@CNWMessage@@QEAAHPEAPEAEPEAI@Z"),
+        [MsgWriteObjectIdClient]   = At(), // writes raw 4-byte OID (no WriteType tag) for DM GotoPoint 0x1f/0x50 & 0x83
 
         // ---- the camera seam ---- both name-exported (Camera and CNWTileSet are in nwmain.exe's export table,
         // confirmed against it: ?RenderScene@Camera@@UEAAXXZ and ?GetEnvMapResRef@CNWTileSet@@QEAA?AVCResRef@@XZ).

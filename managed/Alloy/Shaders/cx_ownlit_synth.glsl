@@ -243,7 +243,7 @@ void main()
     float occl = screenAo;
     if ((slots & (CX_SLOT_NORMAL | CX_SLOT_HEIGHT)) != 0)
     {
-        bool ai = (slots & CX_SLOT_AIMAP) != 0;
+        bool ai = d.leaf.z > 0.5;   // AlloyRenderer.DbWriteLeaf: the normal map was AI-derived
         // CX-221: the frame the MESH supplied, from the arena's packed tangent word, or -- for a mesh
         // whose word is zero, which is how "no tangent pool" arrives -- a cotangent frame from
         // screen-space derivatives (Mikkelsen). The supplied one is per VERTEX and interpolated, so a
@@ -569,4 +569,20 @@ void main()
     if (uViz == 32) { frag = vec4(N * 0.5 + 0.5, 1.0); return; }
     if (uViz == 33) { frag = vec4(pbr, 1.0); return; }
     float spec = pbr.x, rough = pbr.y, metal = pbr.z;
+    // Area border treatment (alloy.borderfade): border tiles (CX_SLOT_BORDER) plus placeables placed past the
+    // playable boundary (d.emi.w >= 0 excludes creatures & VFX). Vanilla mode tests placement origin so playable
+    // overhanging canopies aren't hard-sliced; smooth mode evaluates continuous world distance across the edge.
+    vec3 cxBorderMul = vec3(1.0);
+    float cxBorderSpec = 1.0, cxBorderHaze = 0.0;
+    bool cxBorder = uBorderBox.z > 0.5
+        && ((slots & CX_SLOT_BORDER) != 0
+            || (d.emi.w >= 0.0
+                && (uBorderBox.z >= 1.5 ? CxBorderDist(vWorld) > 0.0
+                                        : (d.emi.w < 0.5 && CxBorderDist(d.model[3].xyz) > 0.0))));
+    if (cxBorder)
+    {
+        CxBorderTerms(vWorld, cxBorderMul, cxBorderSpec, cxBorderHaze);
+        matAmbient *= cxBorderMul;
+        matDiffuse *= cxBorderMul;
+    }
 

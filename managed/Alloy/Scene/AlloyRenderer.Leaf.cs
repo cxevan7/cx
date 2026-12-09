@@ -27,8 +27,9 @@ public sealed unsafe partial class AlloyRenderer
                    : _oLit[i] && r.EmiW >= 0f && DrawRecipe.WaterLook(recipe) ? WaterLookCode
                    : Lighting.Leaves.V && DrawRecipe.LeafWhy(recipe) != DrawRecipe.LeafWhyNone ? -1f - DrawRecipe.LeafWhy(recipe) : 0f;
         uint xy = Halves(c.X, c.Y), zw = Halves(c.Z, code);
-        bool moved = BitConverter.SingleToUInt32Bits(r.Leaf.X) != xy || BitConverter.SingleToUInt32Bits(r.Leaf.Y) != zw;
-        r.Leaf.X = BitConverter.UInt32BitsToSingle(xy); r.Leaf.Y = BitConverter.UInt32BitsToSingle(zw);
+        float ai = DrawRecipe.AiMapped(recipe) ? 1f : 0f;   // cx_ownlit_synth's AI-map flag: the slot mask has no exact bit left
+        bool moved = BitConverter.SingleToUInt32Bits(r.Leaf.X) != xy || BitConverter.SingleToUInt32Bits(r.Leaf.Y) != zw || r.Leaf.Z != ai;
+        r.Leaf.X = BitConverter.UInt32BitsToSingle(xy); r.Leaf.Y = BitConverter.UInt32BitsToSingle(zw); r.Leaf.Z = ai;
         return moved;
     }
 

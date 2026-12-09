@@ -42,12 +42,12 @@ void main()
     vec3 c, L; float att, f2, ndlRaw, ndl;
     // past the light's authored reach nothing lands, bounce included: the builder's dark stays dark (ADR 0038)
     if (!CxPointLight(uBakeLight, uBakeColor, vWorld, N, c, L, att, f2, ndlRaw, ndl)) discard;
-    bool direct = ndl > 0.0;
-    if (!direct && uBakeBounce <= 0.0) discard;
+    bool front = ndl > 0.0;
+    if (!front && uBakeBounce <= 0.0) discard;
     // the step's slot of the scratch array: the same receiver the frame's cube slots go through
-    float sh = direct ? CxLocalShadow(uBakeCube, vWorld, N, ndlRaw, 0.0, 0.0) : 0.0;
+    float sh = front ? CxLocalShadow(uBakeCube, vWorld, N, ndlRaw, 0.0, 0.0) : 0.0;
     vec3 unsh = CxPointDiffuse(c, att, ndlRaw, ndl);
-    if (!direct) unsh = vec3(0.0);   // a back face takes the bounce alone, as it took nothing before
+    if (!front) unsh = vec3(0.0);   // a back face takes the bounce alone, as it took nothing before
     vec3 lit = unsh * mix(uLocalFloor, 1.0, sh);
     vec3 direct = unsh * sh;
     float gi = uLocalSoft.w;

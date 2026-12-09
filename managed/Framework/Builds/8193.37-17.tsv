@@ -311,6 +311,7 @@ offset	ShaderExposedRuntimeData	dialogCamera	0x9c	0x9c	# RtDialogCamera
 offset	ShaderExposedRuntimeData	inCutscene	0xa0	0xa0	# RtInCutscene
 offset	Material	slotStride	0x10	0x10	# MatSlotStride
 offset	SharedMaterial	slot0	0xd8	0xd8	# SharedSlot0
+offset	CAuroraTTFTexture	res	0x8	0x8	# AuroraTtfRes
 offset	CRes	sizeof	0x60	0x60	# SizeOfCRes
 offset	CRes	data	0x20	0x20	# CResData
 offset	CRes	size	0x30	0x30	# CResSize
@@ -385,6 +386,7 @@ offset	CTwoDimArrays	footstepSounds	0x200	0x200	# TwoDimFootstepSounds
 offset	CTwoDimArrays	visualEffects	0x280	0x280	# TwoDimVisualEffects
 offset	CTwoDimArrays	cloakModel	0x1d8	0x1d8	# TwoDimCloakModel
 offset	CTwoDimArrays	itemVisualEffects	0x260	0x260	# TwoDimItemVisualEffects
+offset	CTwoDimArrays	weatherTypes	0x268	0x268	# TwoDimWeatherTypes
 offset	CTwoDimArrays	damageLevels	0x238	0x238	# TwoDimDamageLevels
 offset	CTwoDimArrays	actions	0x1e8	0x1e8	# TwoDimActions
 offset	C2DA	rows	0x50	0x50	# TwoDaRows
@@ -416,12 +418,12 @@ offset	CPanelActionQueue	current	0x158	0x150	# ActionQueueCurrent
 offset	CPanelActionQueue	queuedItems	0xf8	0xf0	# ActionQueueQueued
 offset	CPanelActionQueue	queuedCount	0x100	0xf8	# ActionQueueCount
 offset	CPanelActionQueueButton	targetId	0x104	0xe4	# ActionQueueBtnTarget
-offset	CPanelActionQueueButton	isSpecialAttack	0x108	0xe8	# ActionQueueBtnSpecialAttack
 offset	CPanelActionQueueButton	actionType	0x10c	0xec	# ActionQueueBtnType
 offset	CPanelActionQueueButton	groupId	0x10e	0xee	# ActionQueueBtnGroup
 offset	CNWCCreature	aiState	0x39e	0x37e	# CreatureAiState
 offset	CNWCCreature	aiTarget	0x3a4	0x384	# CreatureAiTarget
 offset	CNWCObject	animation	0x5c	0x5c	# ObjAnimation
+offset	CNWCObject	loopingAnimation	0x64	0x64	# ObjLoopingAnimation
 offset	CNWCCreature	aiFlags	0x39c	0x37c	# CreatureAiFlags
 offset	CNWCCreature	driveEnabled	0x43c	0x41c	# CreatureDriveEnabled
 offset	CNWCCreature	facingTarget	0x2c8	0x2a8	# CreatureFacingTarget
@@ -598,6 +600,7 @@ offset	CNWCArea	shadowOpacity	0x104	0x104	# AreaShadowOpacity
 offset	CNWCArea	sunDirection	0xcc	0xcc	# AreaSunDirection
 offset	CNWCArea	moonDirection	0xac	0xac	# AreaMoonDirection
 offset	CNWCArea	lightningFlash	0x2e4	0x2e4	# AreaLightningFlash
+offset	CNWCArea	chanceLightning	0xe3	0xe3	# AreaChanceLightning
 offset	CNWCModule	transitionElapsed	0x174	0x174	# ModuleTransitionElapsed
 offset	CNWCModule	transitionLength	0x178	0x178	# ModuleTransitionLength
 offset	CNWCAmbientSound	music	0x188	0x188	# AmbientMusic
@@ -883,6 +886,7 @@ rva	_ZN8CNWCArea12ReloadBorderEv	0x7e1e40	# AreaReloadBorder
 rva	_ZN8CNWCArea10SetWeatherEhf	0x7e63c0	# AreaSetWeather
 rva	_ZN8CNWCArea12StartWeatherEh	0x7e69a0	# AreaStartWeather
 rva	_ZN8CNWCArea11StopWeatherEh	0x7e69e0	# AreaStopWeather
+rva	_ZN16CNWCAmbientSound7ThunderEi	0x878150	# AmbientSoundThunder
 rva	_ZN10CNWCModule17SetTimeOfDayStateEhji	0x7cfbb0	# ModuleSetTimeOfDayState
 rva	_ZN8CNWCArea9SetAsDawnEv	0x7e5330	# AreaSetAsDawn
 rva	_ZN8CNWCArea9SetAsDuskEv	0x7e5580	# AreaSetAsDusk
@@ -905,6 +909,9 @@ rva	_ZN10CNWCModule15SetDialogCameraEhj	0x7cfa90	# SetDialogCamera
 rva	_ZN21CClientExoAppInternal15UpdateDriveModeEv	0x6f1e40	# UpdateDriveMode
 rva	_ZN12CNWCCreature18WalkUpdateLocationEv	0x8114d0	# WalkUpdateLocation
 rva	_ZN8CNWCArea14TestDirectLineEP12CNWCCreature6VectorS2_ffi	0x7e6a20	# TestDirectLine
+rva	_ZN12CNWCCreature12SetWayPointsEtP6Vector	0x80b0d0	# CreatureSetWayPoints
+rva	_ZN10CNWCObject12SetAnimationEt	0x764300	# ObjSetAnimation
+rva	_ZN11CNWCMessage41HandleServerToPlayerCreatureUpdate_UpdateEjj	0x781e80	# HandleServerToPlayerCreatureUpdate_Update
 rva	_ZN8CNWCArea22ClearLineOfSightOneWayE6VectorS0_PS0_	0x7da6d0	# ClearLineOfSightOneWay
 rva	_ZN10CGuiInGame9ToggleOffEv	0x6fc6f0	# GuiInGameToggleOff
 rva	_ZN10CGuiInGame11UnToggleOffEv	0x6fc900	# GuiInGameUnToggleOff
@@ -1339,3 +1346,28 @@ offset	CNWCStats_Spell	spellId	0x0	0x0	# MemSpellId
 offset	CNWCStats_Spell	readied	0x4	0x4	# MemSpellReadied
 offset	CNWCStats_Spell	metaType	0x8	0x8	# MemSpellMetaType
 offset	CNWCStats_Spell	isDomain	0x10	0x10	# MemSpellIsDomain
+offset	CNWCArea	name	0x238	0x238	# AreaName
+offset	CNWCArea	mapPins	0x2b8	0x2b8	# AreaMapPins
+offset	CNWCArea	mapPinCount	0x2c0	0x2c0	# AreaMapPinCount
+offset	CNWTile	orientation	0x24	0x24	# TileOrientation
+offset	CNWTile	explored	0x30	0x30	# TileExplored
+offset	CNWTile	tileData	0x40	0x40	# TileData
+offset	CNWTileData	mapIcon	0x21	0x21	# TileDataMapIcon
+offset	CNWCMapPin	asObject	0x0	0x0	# MapPinAsObject
+offset	CNWCMapPin	enabled	0x190	0x170	# MapPinEnabled
+offset	CNWCMapPin	note	0x198	0x178	# MapPinNote
+offset	CNWCMapPin	id	0x1a8	0x188	# MapPinId
+offset	CNWCMapPin	isPlayer	0x1ac	0x18c	# MapPinIsPlayer
+offset	CGuiInGame	areaMap	0xb8	0xb8	# GuiInGameAreaMap
+offset	CPanelPartyMember	name	0x200	0x1f0	# PartyMemberName
+offset	CPanelPartyMember	hp	0x210	0x200	# PartyMemberHp
+offset	CPanelPartyMember	maxHp	0x214	0x204	# PartyMemberMaxHp
+offset	CPanelPartyMember	masterId	0x340	0x338	# PartyMemberMasterId
+offset	CPanelPartyMember	areaId	0x364	0x35c	# PartyMemberAreaId
+offset	CPanelPartyMember	pos	0x368	0x360	# PartyMemberPos
+rva	_ZN10CGuiInGame9ToggleMapEv	0x6fc5a0	# GuiInGameToggleMap
+rva	_ZN10CGuiInGame15DisableGuiPanelEij	0x6f7160	# GuiInGameDisableGuiPanel
+rva	_ZN10CGuiInGame14EnableGuiPanelEiij	0x6f75d0	# GuiInGameEnableGuiPanel
+rva	_ZN10CGuiInGame13PopUpGuiPanelEi	0x6f9c40	# GuiInGamePopUpGuiPanel
+rva	_ZN8CNWCArea12RemoveMapPinEj	0x7e4b00	# AreaRemoveMapPin
+rva	_ZN11CNWCMessage19WriteOBJECTIDClientEj	0x9737f0	# MsgWriteObjectIdClient

@@ -6,6 +6,11 @@
     <ImplicitUsings>enable</ImplicitUsings>
 
     <PublishAot>true</PublishAot>
+    <!-- cx_managed is rooted whole (TrimmerRootAssembly) and ILC still validates AOT at publish time;
+         ILLink's Roslyn dataflow analyzer burns >95% of csc analyzer CPU time for zero diagnostics. -->
+    <EnableTrimAnalyzer>false</EnableTrimAnalyzer>
+    <EnableAotAnalyzer>false</EnableAotAnalyzer>
+    <EnableSingleFileAnalyzer>false</EnableSingleFileAnalyzer>
     <NativeLib>Shared</NativeLib>
     <AssemblyName>cx_managed</AssemblyName>
     <!-- The Windows version resource (Properties > Details): without these every field reads "cx_managed", and
@@ -16,7 +21,9 @@
     <Copyright>Copyright (c) 2026 Michał Piasecki</Copyright>
     <!-- `dotnet publish -r win-x64` cross-compiles the .dll on Linux (unsupported by
          Microsoft, works): see the win-x64 block below and build-win.sh. -->
+    <RuntimeIdentifiers>linux-x64;win-x64</RuntimeIdentifiers>
     <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">linux-x64</RuntimeIdentifier>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <!-- Packs come from nuget.org, as in the release build, never from the SDK's own packs/ folder: a distro's
          SDK may patch the OpenSSL shim there to open libssl at one fixed path (tools/ssl-by-name.sh refuses it). -->
     <PrunePackageTargetingPackRoots>$(NetCoreTargetingPackRoot)</PrunePackageTargetingPackRoots>
@@ -37,7 +44,7 @@
   <!-- Compiler rules (ADR 0031). A call listed in BannedSymbols.txt is RS0030 and the repository's own analyzers
        (tools/analyzers/) refuse what names no symbol, such as a pointer plus an offset; .editorconfig makes both errors. -->
   <ItemGroup>
-    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="4.14.0" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="5.6.0" PrivateAssets="all" />
     <AdditionalFiles Include="BannedSymbols.txt" />
     <ProjectReference Include="../tools/analyzers/cx_analyzers.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
@@ -48,9 +55,9 @@
        which the publish drops in the output folder and the build scripts stage BESIDE the extender rather
        than linking in: shaderc alone is 9 MB with notices of its own (packaging/licenses.sh). -->
   <ItemGroup>
-    <PackageReference Include="Vortice.Vulkan" Version="3.3.0" />
-    <PackageReference Include="Vortice.ShaderCompiler" Version="1.9.0" />
-    <PackageReference Include="Vortice.VulkanMemoryAllocator" Version="1.8.0" />
+    <PackageReference Include="Vortice.Vulkan" Version="3.4.0" />
+    <PackageReference Include="Vortice.ShaderCompiler" Version="1.10.0" />
+    <PackageReference Include="Vortice.VulkanMemoryAllocator" Version="1.9.0" />
   </ItemGroup>
 
   <!-- The leg replay console (tools/anim) reads the engine-free leg core and the recording format as internals. -->
