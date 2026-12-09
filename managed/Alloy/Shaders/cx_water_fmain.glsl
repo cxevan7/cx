@@ -226,6 +226,8 @@ float CxWaterBodyShadow(float tr)
 
 // cx.shader slot "water": the open-water look terms a plugin may add over the stock port (each a no-op by default)
 #include "cx_plug_water.glsl"
+// cx.shader slot "wake": a plugin's surface simulation (rings, wakes, crest foam); the default adds nothing
+#include "cx_plug_wake.glsl"
 
 void main()
 {
@@ -295,6 +297,8 @@ void main()
     int waveIter = vDepth > 25.0 ? 2 : CX_WAVE_ITERATIONS;
     vec3 N = CxWaterNormal(vWaterSurfaceCoords, fMainWaveNoise0, fLastMainWave, vLastShiftedPos, dispConverged, waveIter);
     N = CxPlugWaterNormal(N, vWaterSurfaceCoords.xy, fTick, vSurfaceNormalWorld);
+    float fWakeFoam = 0.0;
+    N = CxPlugWakeNormal(N, vWaterSurfaceCoords.xy, vSurfaceNormalWorld, fWakeFoam);
     // rain rings the surface too (weather.splash), on a level one; the same world-sized rings the puddles carry
     float fSplashFade = 0.0;
     if (uSplash > 0.0 && vSurfaceNormalWorld.z > 0.9)
@@ -427,6 +431,7 @@ void main()
         CxBorderWaterTerms(vWorld, wDim, wHaze);
         lit = CxBorderHaze(lit * wDim, wHaze);
     }
+    if (uCapture == 0 && fWakeFoam > 0.0) lit = CxPlugWakeFoam(lit, fWakeFoam, fIce.x, uAreaAmbient + DiffuseLight);
 
     // #129's term views, kept: water composites four things that can each be wrong on their own and
     // look identical in the sum. 9 = what is seen THROUGH the surface, 10 = the reflection,

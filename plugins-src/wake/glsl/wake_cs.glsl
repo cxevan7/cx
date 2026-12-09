@@ -1,0 +1,57 @@
+#version 460 core
+// wake: one substep of the damped wave equation over the window, (h, h_prev) per cell. Sim.Step is its CPU twin.
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(rg32f, binding = 0) uniform readonly image2D uWakeFrom;
+layout(rg32f, binding = 1) uniform writeonly image2D uWakeTo;
+layout(r32f, binding = 2) uniform readonly image2D uWakeWater;
+
+uniform vec4 uWakeWin;    // x, y: the window's scroll since the last step (cells); z: cells a side; w: metres a cell
+uniform vec4 uWakeOrigin; // xy: the window's lower-left corner (world); zw: the water mask's
+uniform vec4 uWakeStep;   // x: (c dt / dx)^2; y: velocity keep; z: seconds from the sources' sample; w: 1 = clear
+uniform vec4 uWakeMask;   // x: mask texels a metre; y, z: its size; w: sources
+uniform vec4 uWakeEdge;   // x: the absorbing rim, cells; y: the sponge's keep at the rim; z: 0 = frozen flat; w: height clamp
+uniform vec4 uWakeSrc[64];
+
+vec2 WakeOld(ivec2 q, int n)
+{
+    return all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, ivec2(n))) ? imageLoad(uWakeFrom, q).xy : vec2(0.0);
+}
+
+bool WakeWater(vec2 world)
+{
+    ivec2 t = ivec2(floor((world - uWakeOrigin.zw) * uWakeMask.x));
+    if (any(lessThan(t, ivec2(0))) || any(greaterThanEqual(t, ivec2(uWakeMask.yz)))) return false;
+    return imageLoad(uWakeWater, t).r > 0.5;
+}
+
+void main()
+{
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (uWakeStep.w > 0.5) { imageStore(uWakeTo, p, vec4(0.0)); return; }
+    int n = int(uWakeWin.z);
+    if (p.x >= n || p.y >= n) return;
+    vec2 world = uWakeOrigin.xy + (vec2(p) + 0.5) * uWakeWin.w;
+    if (!WakeWater(world)) { imageStore(uWakeTo, p, vec4(0.0)); return; }
+    ivec2 o = p + ivec2(uWakeWin.xy);
+    vec2 c = WakeOld(o, n);
+    float lap = (4.0 * (WakeOld(o + ivec2(1, 0), n).x + WakeOld(o + ivec2(-1, 0), n).x
+                      + WakeOld(o + ivec2(0, 1), n).x + WakeOld(o + ivec2(0, -1), n).x)
+               + (WakeOld(o + ivec2(1, 1), n).x + WakeOld(o + ivec2(-1, 1), n).x
+                + WakeOld(o + ivec2(1, -1), n).x + WakeOld(o + ivec2(-1, -1), n).x)
+               - 20.0 * c.x) / 6.0;
+    int edge = min(min(p.x, p.y), min(n - 1 - p.x, n - 1 - p.y));
+    float sponge = max(uWakeEdge.x, 1.0);
+    float keep = uWakeStep.y * mix(uWakeEdge.y, 1.0, clamp(float(edge) / sponge, 0.0, 1.0));
+    float h = c.x + (c.x - c.y) * keep + uWakeStep.x * lap;
+    int count = int(uWakeMask.w);
+    for (int i = 0; i < count; i++)
+    {
+        vec4 a = uWakeSrc[2 * i], b = uWakeSrc[2 * i + 1];
+        vec2 d = world - (a.xy + b.xy * uWakeStep.z);
+        float d2 = dot(d, d), r2 = a.z * a.z;
+        if (d2 <= 9.0 * r2) h += a.w * exp(-d2 / r2);
+    }
+    h = clamp(h * uWakeEdge.z, -uWakeEdge.w, uWakeEdge.w);
+    imageStore(uWakeTo, p, vec4(h, c.x, 0.0, 0.0));
+}

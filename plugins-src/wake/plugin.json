@@ -1,0 +1,8 @@
+{
+  "id": "wake",
+  "version": "1.0.0",
+  "kind": "native",
+  "name": "Water that moves as you wade",
+  "license": "MIT",
+  "library": "cx_wake.dll"
+}

@@ -83,6 +83,8 @@ public sealed unsafe partial class AlloyRenderer
         cl.BeginLabel("light clusters"u8);
         VkClusterBuild(vk, cl, log);
         cl.EndLabel();
+        // cx.pass frame.compute: a plugin's own compute steps, ahead of every stage that samples what they publish
+        VkPluginComputes(vk, cl, viewport, near, far, log);
         // the submit the async fog waits on: the bake, the froxel table and the uploads it reads are in it, and the
         // prepass through the sky run beside it. On the default synchronous path the volume builds right here, ahead of
         // the G-buffer and the sky, so every pass of this frame reads this frame's sum instead of splitting across two.

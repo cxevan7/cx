@@ -93,6 +93,17 @@ internal static class VkPrograms
         return WorldDepth.Translate(Final(v, log, what, true), Final(f, log, what, true), units, pull: false);
     }
 
+    /// <summary>A plugin's compute step (cx.pass v2) as the compute stages GL would build: its CX includes spliced, the
+    /// sizing tokens expanded, translated with <see cref="Units"/>. <paramref name="src"/> is the text it came from.</summary>
+    internal static VkProgramText PluginComputeText(string cs, string name, out string src)
+    {
+        src = "";
+        if (!ShaderSource.TryExpand(cs, name + " cs", out string? c) || c == null)
+            return new VkProgramText { Error = "its text is over the include budget" };
+        src = ShaderResource.Tokens(c);
+        return VkGlsl.TranslateCompute(src, Units);
+    }
+
     /// <summary>Is <paramref name="id"/> one of the grass pass's programs, which bind the grass sampler table?</summary>
     private static bool IsGrass(Id id) => id is Id.Grass or Id.GrassBlade or Id.GrassDepth or Id.GrassBladeDepth or Id.GrassMotion or Id.GrassBladeMotion;
 

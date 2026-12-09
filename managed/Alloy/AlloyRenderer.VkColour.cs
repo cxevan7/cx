@@ -1441,6 +1441,8 @@ public sealed unsafe partial class AlloyRenderer
                     return new ImageBinding(e.Binding, lm, lms);
                 if (VkWxSampled(e.Name, out ImageId wx, out SamplerId wxs))
                     return new ImageBinding(e.Binding, wx, wxs);
+                if (VkPluginImage(e.Name, out ImageId pim, out SamplerId pis))   // cx.pass v2's published image
+                    return new ImageBinding(e.Binding, pim, pis);
                 break;
         }
         return VkStandInOf(e.StandIn, e.Binding, s);

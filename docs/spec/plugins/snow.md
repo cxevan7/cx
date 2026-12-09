@@ -50,7 +50,7 @@ surfacemat row) and `tile_tris` (the drawn tile triangles), plus `focus`. The fo
 |---|---|---|
 | `cx.snow.stride` | `CxSnowStrideCtx` | after each new footfall a creature makes (from the foot geometry, or the stand-in stamp) |
 
-### cx.pass (v1) — `sdk/services/cx_pass.h`
+### cx.pass (v1; v2 adds the compute step, see [wake.md](wake.md)) — `sdk/services/cx_pass.h`
 
 A plugin's own Vulkan pass: `declare` (init only) names the pass, its insertion point, its GLSL (CX includes by name),
 its inputs (`CX_PASS_LIT`: CX's lit world terms and, while lighting is on, the cluster light SSBOs), its data image's

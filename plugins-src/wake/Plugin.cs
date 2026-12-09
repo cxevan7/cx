@@ -1,0 +1,263 @@
+// Wakes: water that moves as creatures walk through it. A damped wave field over a window around the camera's focus runs
+// on the GPU (cx.pass frame.compute), stirred by footfalls (cx.snow.stride) and moving bodies (cx.creature), held flat off
+// the water (cx.snow walk_faces) and under ice (cx.water); the water stage reads it through cx.shader's wake slot.
+using System.Diagnostics;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
+using CX.PluginSdk;
+
+namespace CX.Plugins.Wake;
+
+internal static unsafe class Plugin
+{
+    /// <summary>The step's vec4 uniforms, in the order handed to cx.pass, and its source array.</summary>
+    private static readonly string[] Uniforms = ["uWakeWin", "uWakeOrigin", "uWakeStep", "uWakeMask", "uWakeEdge"];
+    private const int UWin = 0, UOrigin = 1, UStep = 2, UMask = 3, UEdge = 4;
+    private const string SourceArray = "uWakeSrc";
+    /// <summary>The step's images: the two (h, h_prev) states it ping-pongs, and the water mask.</summary>
+    private const int ImageA = 0, ImageB = 1, ImageMask = 2;
+    /// <summary>The published image's name: the slot reads it as CX_PLUG_IMAGE_WAKE.</summary>
+    private const string ImageName = "wake";
+    /// <summary>How far out bodies stir the field: the window's half-diagonal.</summary>
+    private const float BodyRange = Sim.Span * 0.71f;
+    /// <summary>The slot's slope gain and foam gain at strength 1.</summary>
+    private const float SlopeGain = 1f, FoamGain = 1f;
+
+    private sealed class WakeState
+    {
+        public CxPassService* Ps;
+        public CxShaderService* Sh;
+        public CxWaterService* Wa;
+        public CxSnowService* Sn;
+        public CxCreatureService* Cr;
+        public int Strength = -1, Quality = -1;
+        public int Step = -1, ParamXf = -1, ParamLook = -1;
+        public readonly Mask.MaskState Mask = new();
+        public readonly Sources.SourceState Src = new();
+        public readonly Vector4[] Packed = new Vector4[Sim.ArrayLen];
+        public readonly CxCreature[] Bodies = new CxCreature[Sim.MaxSources];
+        public int BodyCount, SourceCount;
+        /// <summary>The field: the image holding the latest state, its window cell and size, and whether it is flat.</summary>
+        public int Cur = ImageA, Cells, WinX, WinY;
+        public bool Flat = true;
+        public float Acc;
+        public long Last, Epoch = Stopwatch.GetTimestamp();
+        public long Frames, Steps;
+        public bool Said;
+    }
+
+    private static readonly WakeState _s = new();
+
+    [UnmanagedCallersOnly(EntryPoint = "cx_plugin_init", CallConvs = [typeof(CallConvCdecl)])]
+    private static int Init(CxHostTable* host, int self)
+    {
+        if (!Cx.Attach(host, self)) return 1;
+        _s.Ps = Cx.Service<CxPassService>("cx.pass", 2);
+        _s.Sh = Cx.Service<CxShaderService>("cx.shader", 1);
+        _s.Wa = Cx.Service<CxWaterService>("cx.water", 1);
+        _s.Sn = Cx.Service<CxSnowService>("cx.snow", 1);
+        _s.Cr = Cx.Service<CxCreatureService>("cx.creature", 1);
+        if (_s.Ps == null || _s.Sh == null || _s.Wa == null || _s.Sn == null || _s.Cr == null)
+        { Cx.Log("this CX lacks cx.pass 2, cx.shader, cx.water, cx.snow or cx.creature -- not loaded"); return 1; }
+        _s.Strength = Cx.Slider("strength", "Wake strength", 0f, 2f, 0.05f, 1f,
+            "How strongly creatures stir the water they walk through: the rings at each step, the wake behind a moving body "
+            + "and the foam on their crests. 0 = still water.", CxAbi.TierAdvanced);
+        _s.Quality = Cx.Choice("quality", "Wake detail", [Sim.QualityLow, Sim.QualityHigh], ["Low (50 cm)", "High (25 cm)"], Sim.QualityHigh,
+            "The wave field's cell over the 64 m around you. Low costs a quarter as much and keeps only the broader waves.",
+            CxAbi.TierAdvanced);
+        _s.Step = DeclareStep(self);
+        if (_s.Step < 0) { Cx.Log($"cx.pass refused the wave step ({_s.Step}) -- not loaded"); return 1; }
+        int pub = _s.Ps->Publish(self, _s.Step, Pin(ImageName));
+        if (pub < 0) { Cx.Log($"cx.pass refused to publish the wave field ({pub}) -- not loaded"); return 1; }
+        _s.ParamXf = _s.Sh->Param(self, Pin("wake"));
+        _s.ParamLook = _s.Sh->Param(self, Pin("wakelook"));
+        int slot = _s.Sh->Splice(self, Pin("wake"), Pin(Glsl.Read("wake_slot.glsl")));
+        if (_s.ParamXf < 0 || _s.ParamLook < 0 || slot < 0)
+        { Cx.Log($"cx.shader refused (params {_s.ParamXf}/{_s.ParamLook}, slot {slot}) -- not loaded"); return 1; }
+        if (Cx.On("cx.snow.stride", CxAbi.After, &OnStride) < 0) Cx.Log("cx.snow.stride refused a callback: footfalls are made up from movement");
+        Cx.Command("wake", "Says what the wave field is doing.", &OnStats);
+        Cx.Command("wakecheck", "Runs the wake plugin's own checks.", &OnCheck);
+        Cx.Log("loaded");
+        return 0;
+    }
+
+    /// <summary>The wave step at frame.compute: its GLSL, two RG32F states and the R32F water mask, the uniforms and the
+    /// source array.</summary>
+    private static int DeclareStep(int self)
+    {
+        CxPassImage* im = stackalloc CxPassImage[3];
+        im[ImageA] = new CxPassImage { Width = Sim.Side, Height = Sim.Side, Format = CxPassAbi.Rg32F };
+        im[ImageB] = im[ImageA];
+        im[ImageMask] = new CxPassImage { Width = Mask.Side, Height = Mask.Side, Format = CxPassAbi.R32F };
+        byte** names = (byte**)NativeMemory.Alloc((nuint)(Uniforms.Length * sizeof(byte*)));
+        for (int i = 0; i < Uniforms.Length; i++) names[i] = Pin(Uniforms[i]);
+        var d = new CxComputeDesc
+        {
+            Size = (uint)sizeof(CxComputeDesc), Name = Pin("wake"), Point = Pin(CxPassAbi.FrameCompute), Cs = Pin(Glsl.Read("wake_cs.glsl")),
+            Images = im, ImageCount = 3, Uniforms = names, UniformCount = Uniforms.Length, Array = Pin(SourceArray), ArrayLen = Sim.ArrayLen,
+            Record = &OnRecord, User = null,
+        };
+        return _s.Ps->Compute(self, &d);
+    }
+
+    /// <summary>A NUL-terminated UTF-8 copy held for the process: init only.</summary>
+    private static byte* Pin(string s)
+    {
+        byte[] b = Encoding.UTF8.GetBytes(s + "\0");
+        byte* p = (byte*)NativeMemory.Alloc((nuint)b.Length);
+        b.CopyTo(new Span<byte>(p, b.Length));
+        return p;
+    }
+
+    private static float Now() => (float)((Stopwatch.GetTimestamp() - _s.Epoch) / (double)Stopwatch.Frequency);
+
+    /// <summary>cx.snow.stride: a footfall that lands in the water rings it. The body's size and speed are the nearest
+    /// body cx.creature listed last frame (the stride's id is the game's, not the scene's).</summary>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int OnStride(void* user, void* ctx)
+    {
+        var c = (CxSnowStrideCtx*)ctx;
+        float now = Now();
+        _s.Src.LastStride = now;
+        if (!Mask.WaterAt(_s.Mask, c->X, c->Y)) return CxAbi.Continue;
+        var at = new Vector2(c->X, c->Y);
+        float radius = Sources.RefRadius, speed = 0f, best = 1f;
+        for (int i = 0; i < _s.BodyCount; i++)
+        {
+            ref readonly CxCreature b = ref _s.Bodies[i];
+            float d = Vector2.Distance(at, new Vector2(b.Pos.X, b.Pos.Y));
+            if (d < best) { best = d; radius = b.Radius; speed = new Vector2(b.Vel.X, b.Vel.Y).Length(); }
+        }
+        Sources.Footfall(_s.Src, at, radius, speed, now);
+        return CxAbi.Continue;
+    }
+
+    /// <summary>cx.pass frame.compute: the substeps this frame owes, each a dispatch from one state image into the other.
+    /// Render thread, every frame: allocates nothing except on the frame the water mask is rastered.</summary>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void OnRecord(void* user, CxPassRec* rec)
+    {
+        WakeState s = _s;
+        long t = Stopwatch.GetTimestamp();
+        float frame = s.Last == 0 ? 0f : (t - s.Last) / (float)Stopwatch.Frequency;
+        s.Last = t;
+        s.Frames++;
+        if (Mask.Tick(s.Mask, s.Sn))
+            fixed (float* w = s.Mask.Water) s.Ps->Upload(s.Step, ImageMask, w, s.Mask.Gen);
+        float strength = Cx.GetFloat(s.Strength), ice = s.Wa->Ice();
+        bool water = s.Mask.WaterTexels > 0 && s.Mask.Scene == s.Sn->GroundScene();
+        if (!water || strength <= 0f || ice >= Sim.Frozen) { Idle(rec); return; }
+        int quality = Cx.GetInt(s.Quality), cells = Sim.Cells(quality);
+        float dx = Sim.Dx(quality);
+        int steps = Sim.Substeps(ref s.Acc, frame);
+        if (steps == 0) return;
+        Vector2 focus;
+        s.Sn->Focus((float*)&focus);
+        (int wx, int wy) = Sim.WindowCell(focus, dx, cells);
+        int shiftX = wx - s.WinX, shiftY = wy - s.WinY;
+        bool restart = s.Flat || cells != s.Cells || Math.Abs(shiftX) >= cells || Math.Abs(shiftY) >= cells;
+        Gather(focus, strength * (1f - ice));
+        CxPassService* ps = s.Ps;
+        fixed (Vector4* src = s.Packed) ps->SetArray(rec, src, s.SourceCount * 2);
+        ps->Set(rec, UMask, Mask.TexelsPerM, Mask.Side, Mask.Side, s.SourceCount);
+        ps->Set(rec, UEdge, Math.Max(cells / Sim.SpongeDiv, 1), Sim.SpongeKeep, 1f, Sim.MaxHeight);
+        ps->Set(rec, UOrigin, wx * dx, wy * dx, s.Mask.OriginX, s.Mask.OriginY);
+        if (restart && (Clear(rec) < 0 || Clear(rec) < 0)) return;
+        float c2 = Sim.Courant2(dx), keep = Sim.Keep(ice);
+        int groups = cells / Sim.Group;
+        for (int i = 0; i < steps; i++)
+        {
+            bool first = i == 0 && !restart;
+            ps->Set(rec, UWin, first ? shiftX : 0, first ? shiftY : 0, cells, dx);
+            ps->Set(rec, UStep, c2, keep, -(steps - 1 - i) * Sim.SubDt, 0f);
+            if (Dispatch(rec, groups) < 0) return;
+        }
+        ps->Show(rec, s.Cur);
+        s.Flat = false;
+        s.Cells = cells;
+        s.WinX = wx;
+        s.WinY = wy;
+        s.Steps += steps;
+        s.Sh->SetParam(s.ParamXf, wx * dx, wy * dx, 1f / (Sim.Side * dx), 1f);
+        s.Sh->SetParam(s.ParamLook, SlopeGain, FoamGain * MathF.Min(strength, 1f), cells / (float)Sim.Side, 0f);
+        if (!s.Said) { s.Said = true; Cx.Log($"LIVE -- {cells}x{cells} cells at {dx * 100f:F0} cm, {steps} substep(s) this frame"); }
+    }
+
+    /// <summary>One dispatch from the current state into the other; the other is current after.</summary>
+    private static int Dispatch(CxPassRec* rec, int groups)
+    {
+        WakeState s = _s;
+        int to = s.Cur == ImageA ? ImageB : ImageA;
+        s.Ps->Bind(rec, 0, s.Cur);
+        s.Ps->Bind(rec, 1, to);
+        s.Ps->Bind(rec, 2, ImageMask);
+        int r = s.Ps->Dispatch(rec, groups, groups, 1);
+        if (r >= 0) s.Cur = to;
+        return r;
+    }
+
+    /// <summary>Zeroes the whole of the other state image and makes it current.</summary>
+    private static int Clear(CxPassRec* rec)
+    {
+        _s.Ps->Set(rec, UWin, 0f, 0f, Sim.Side, Sim.Dx(Sim.QualityHigh));
+        _s.Ps->Set(rec, UStep, 0f, 0f, 0f, 1f);
+        return Dispatch(rec, Sim.Side / Sim.Group);
+    }
+
+    /// <summary>No water here, the knob at 0 or the water frozen: one clearing step shown, then nothing until it stirs.</summary>
+    private static void Idle(CxPassRec* rec)
+    {
+        WakeState s = _s;
+        s.Acc = 0f;
+        s.Sh->SetParam(s.ParamXf, 0f, 0f, 0f, 0f);
+        if (s.Flat) return;
+        if (Clear(rec) < 0) return;
+        s.Ps->Show(rec, s.Cur);
+        s.Flat = true;
+    }
+
+    /// <summary>The frame's sources: the live footfall rings, then each moving body standing in the water, nearest first
+    /// as cx.creature keeps them; a body also makes up its footfalls while the stride point is quiet.</summary>
+    private static void Gather(Vector2 focus, float gain)
+    {
+        WakeState s = _s;
+        float now = Now();
+        fixed (CxCreature* b = s.Bodies) s.BodyCount = Math.Max(s.Cr->Nearby(focus.X, focus.Y, BodyRange, b, s.Bodies.Length), 0);
+        int count = 0;
+        Span<Vector4> into = s.Packed;
+        for (int i = 0; i < s.BodyCount; i++)
+        {
+            ref readonly CxCreature c = ref s.Bodies[i];
+            if (!Mask.StandsIn(s.Mask, c.Pos.X, c.Pos.Y, c.Pos.Z)) continue;
+            var at = new Vector2(c.Pos.X, c.Pos.Y);
+            if (Sources.MadeUpStep(s.Src, c.Id, at, c.Radius, now))
+                Sources.Footfall(s.Src, at, c.Radius, new Vector2(c.Vel.X, c.Vel.Y).Length(), now);
+        }
+        Sources.AddPulses(s.Src, into, ref count, now, gain);
+        for (int i = 0; i < s.BodyCount; i++)
+        {
+            ref readonly CxCreature c = ref s.Bodies[i];
+            if ((c.Flags & CxCreatureAbi.Fresh) != 0 || !Mask.StandsIn(s.Mask, c.Pos.X, c.Pos.Y, c.Pos.Z)) continue;
+            var vel = new Vector2(c.Vel.X, c.Vel.Y);
+            Sources.Add(into, ref count, new Vector2(c.Pos.X, c.Pos.Y), Sources.StirRadius(c.Radius), Sources.Push(vel.Length(), c.Radius) * gain, vel);
+        }
+        s.SourceCount = count;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void OnStats(void* user, byte* args, byte* reply, int cap) => Cx.Reply(reply, cap, Stats());
+
+    private static string Stats()
+    {
+        WakeState s = _s;
+        string mask = s.Mask.Water.Length == 0 ? "no water mask yet" : $"water mask {s.Mask.WaterTexels} water texel(s) of {s.Mask.Faces} face(s)";
+        string field = s.Flat ? "the field is flat" : $"{s.Cells}x{s.Cells} cells at {Sim.Span / s.Cells * 100f:F0} cm, window at ({s.WinX}, {s.WinY})";
+        return $"wake: {field}; {mask}; {s.BodyCount} body(ies) near, {s.SourceCount} source(s) last frame; "
+             + $"{s.Src.Footfalls} footfall(s) ({s.Src.MadeUp} made up); {s.Steps} substep(s) over {s.Frames} frame(s); ice {s.Wa->Ice():F2}";
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void OnCheck(void* user, byte* args, byte* reply, int cap) => Cx.Reply(reply, cap, Checks.Run());
+}

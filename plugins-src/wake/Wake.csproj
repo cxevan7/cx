@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../../sdk/dotnet/CxPlugin.props" />
+  <PropertyGroup>
+    <AssemblyName>cx_wake</AssemblyName>
+    <RootNamespace>CX.Plugins.Wake</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- the wave step and the water slot, handed to cx.pass and cx.shader as text -->
+    <EmbeddedResource Include="glsl/*.glsl" LogicalName="%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>
