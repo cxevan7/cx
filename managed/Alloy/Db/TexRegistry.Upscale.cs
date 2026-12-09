@@ -2,35 +2,29 @@ using System;
 using System.Runtime.InteropServices;
 using CX.Framework;
 using CX.Graphics;
+using CX.Services.Plugins.Host;
 
 namespace CX.Alloy.Db;
 
 /// <summary>
-/// alloy.upscale: a small model diffuse rebuilt at twice its size as it loads, so stock 256 and 512 px textures hold up
-/// close. Lanczos-2 with each output clamped to its four nearest source texels (no ringing), wrapping unless the texture
-/// clamps so a tiling texture stays seamless, a light contrast-adaptive sharpen, then the full chain re-encoded in the
-/// texture's own BC format. Only what <see cref="Job.Cuts"/> marks (a model's diffuse slot) is touched.
+/// The cx.texture upscale seam (<see cref="TextureHost"/>): a model's colour texture a plugin offers to rebuild, swapped for
+/// the disk cache's rebuild at once or upgraded in the background by the plugin's pixels, then the full chain re-encoded
+/// in the texture's own BC format (cutout mips kept as <see cref="MipChain.Dds"/> keeps them). Only what
+/// <see cref="Job.Cuts"/> marks (a model's diffuse slot) is offered; nothing happens unless a plugin hooks both points.
 /// </summary>
 internal static unsafe partial class TexRegistry
 {
-    /// <summary>How far the sharpen pushes a texel from its four neighbours' mean, at most.</summary>
-    private const float UpscaleSharpen = 0.35f;
-    /// <summary>Alpha at or above this stays in after the rebuild of a hard cutout.</summary>
-    private const int UpscaleAlphaIn = 128;
-    /// <summary>The smallest side worth the work: a tiny texture is a flat colour or a gradient.</summary>
-    private const int UpscaleMinSide = 32;
-
-    /// <summary>Bumped whenever the rebuild's output changes, so no cache file from an older rebuild is read.</summary>
-    private const ulong UpscaleVersion = 4;
+    /// <summary>Bumped whenever CX's side of a rebuild (the key, the file, the encode) changes, so no older cache file is read.</summary>
+    private const ulong UpscaleVersion = 5;
     /// <summary>Bytes ahead of the chain in a cache file: width, height and levels.</summary>
     private const int UpscaleHeader = 12;
 
-    /// <summary>alloy.upscale or alloy.upscaleai changed: every model diffuse is read again under the new setting on the
-    /// next game tick. The knobs change on the input thread, so the flag carries it over.</summary>
+    /// <summary>The plugin's settings changed: every upscaled texture is read again on the next game tick. A plugin asks
+    /// from any thread, so the flag carries it over.</summary>
     private sealed class UpscaleReloadState { public volatile bool Wanted; }
     private static readonly UpscaleReloadState _upReload = new();
 
-    /// <summary>The knobs' change callback: any thread.</summary>
+    /// <summary>cx.texture's <c>reload</c>: any thread.</summary>
     internal static void UpscaleChanged() => _upReload.Wanted = true;
 
     /// <summary>The reload <see cref="UpscaleChanged"/> asked for, on the game thread. The cache answers the upscaled
@@ -51,16 +45,33 @@ internal static unsafe partial class TexRegistry
         }
     }
 
-    /// <summary>Does alloy.upscale cover job <paramref name="j"/>, a <paramref name="f"/> DDS?</summary>
-    private static bool UpscaleWanted(Job j, DdsReader.Fmt f)
+    /// <summary>cx.texture's flags for job <paramref name="j"/>.</summary>
+    private static uint UpFlags(Job j)
+        => (j.Clamp ? 0 : TextureHost.FlagWrap) | (j.Cov == TexCoverage.Cutout ? TextureHost.FlagCutout : 0)
+           | (j.EnvMap ? TextureHost.FlagEnvMap : 0) | (j.Loc.ResType == TgaResType ? TextureHost.FlagTga : 0);
+
+    /// <summary>A plain model colour texture, one cell, read whole: what the upscale offer may cover.</summary>
+    private static bool UpscaleShape(Job j)
+        => TextureHost.Upscales && j.Cuts && !j.DataTexture && !j.Tail && !j.Upgrade && j.GridX * j.GridY <= 1 && !j.Cycle
+           && !ScreenTexture(j.Resref);
+
+    /// <summary>The variant a plugin wants job <paramref name="j"/> upscaled under, asked once per job; 0 for none.</summary>
+    private static ulong UpscaleOffer(Job j, int kind)
     {
-        int cap = Renderer.Upscale.V;
-        return cap > 0 && j.Cuts && !j.DataTexture && !j.Tail && !j.Upgrade && j.GridX * j.GridY <= 1 && !j.Cycle && !ScreenTexture(j.Resref)
-               && f is DdsReader.Fmt.Bc1 or DdsReader.Fmt.Bc2 or DdsReader.Fmt.Bc3 or DdsReader.Fmt.Bc7
-               && Math.Max(j.W, j.H) <= cap && Math.Min(j.W, j.H) >= UpscaleMinSide;
+        if (!j.UpAsked)
+        {
+            j.UpAsked = true;
+            j.UpVariant = TextureHost.Offer(j.Resref, kind, j.W, j.H, UpFlags(j));
+        }
+        return j.UpVariant;
     }
 
-    /// <summary>The cache key of an upscale: the original level 0's bytes and every term the rebuild reads.</summary>
+    /// <summary>Does the upscale offer cover job <paramref name="j"/>, a <paramref name="f"/> DDS?</summary>
+    private static bool UpscaleWanted(Job j, DdsReader.Fmt f)
+        => UpscaleShape(j) && f is DdsReader.Fmt.Bc1 or DdsReader.Fmt.Bc2 or DdsReader.Fmt.Bc3 or DdsReader.Fmt.Bc7
+           && UpscaleOffer(j, TextureHost.KindRgba8) != 0;
+
+    /// <summary>The cache key of an upscale, before its variant: the original level 0's bytes and every term CX reads.</summary>
     private static ulong UpscaleKey(ReadOnlySpan<byte> level0, Job j, DdsReader.Fmt f)
     {
         ulong h = 14695981039346656037UL;
@@ -71,11 +82,8 @@ internal static unsafe partial class TexRegistry
         return h;
     }
 
-    /// <summary>The cache key with whether the AI rebuild made it and at what scale folded in, so a classic or 2x rebuild
-    /// never answers for an AI 4x one.</summary>
-    private static ulong UpscaleKeyAi(ulong key, bool ai, int factor)
-        => (((key ^ (ai ? 0xA1UL + (ulong)AiModelWanted : 0x0CUL)) * 1099511628211UL ^ (ulong)factor) * 1099511628211UL
-            ^ (ai ? (ulong)MathF.Round(UpscaleProtect * 20f) : 0UL)) * 1099511628211UL;
+    /// <summary>The cache key with the plugin's variant folded in, so one setting's rebuild never answers for another's.</summary>
+    private static ulong UpscaleKeyOf(ulong key, ulong variant) => (key ^ variant) * 1099511628211UL;
 
     private static string UpscalePath(string resref, ulong key)
         => System.IO.Path.Combine(UserFolders.Cache, "textures", $"{resref.ToLowerInvariant()}-{key:x16}.up");
@@ -101,29 +109,24 @@ internal static unsafe partial class TexRegistry
     /// <summary><paramref name="key"/> with a source kind folded in.</summary>
     private static ulong UpscaleKindOf(ulong key, ulong kind) => (key ^ kind) * 1099511628211UL;
 
-    /// <summary>The disk cache's rebuild of job <paramref name="j"/> under <paramref name="key"/>: its size, levels and chain,
-    /// copied into a native buffer the job takes. False when the cache holds none that fits the job's size.</summary>
+    /// <summary>The disk cache's rebuild of job <paramref name="j"/> under <paramref name="key"/> and the offer's variant: its
+    /// size, levels and chain, copied into a native buffer the job takes. False when the cache holds none that fits.</summary>
     private static bool UpscaleCached(Job j, ulong key, out int w2, out int h2, out int levels, out NativeBuffer<byte> chain)
     {
         chain = default;
         w2 = h2 = levels = 0;
-        int factor = UpscaleFactor(j.W, j.H, AiWanted);
-        if (CacheFile.Read(UpscalePath(j.Resref, UpscaleKeyAi(key, AiWanted, factor))) is not { Length: > UpscaleHeader } blob) return false;
+        if (CacheFile.Read(UpscalePath(j.Resref, UpscaleKeyOf(key, j.UpVariant))) is not { Length: > UpscaleHeader } blob) return false;
         w2 = BitConverter.ToInt32(blob, 0); h2 = BitConverter.ToInt32(blob, 4); levels = BitConverter.ToInt32(blob, 8);
-        if (w2 != j.W * factor || h2 != j.H * factor || levels != Levels(w2, h2)) return false;
+        if (!TextureHost.UpscaleFits(j.W, j.H, w2, h2) || levels != Levels(w2, h2)) return false;
         chain = new NativeBuffer<byte>();
         chain.TakeExact(blob.Length - UpscaleHeader);
         blob.AsSpan(UpscaleHeader).CopyTo(chain.Span);
         return true;
     }
 
-    /// <summary>Does alloy.upscale cover a TGA model texture of <paramref name="px"/> channels: colour, not data, one cell, no ripple.</summary>
+    /// <summary>Does the upscale offer cover a TGA model texture of <paramref name="px"/> channels: colour, not data, one cell, no ripple.</summary>
     private static bool UpscaleTgaWanted(Job j, int px)
-    {
-        int cap = Renderer.Upscale.V;
-        return cap > 0 && px is 3 or 4 && j.Cuts && !j.DataTexture && !j.Tail && !j.Upgrade && j.GridX * j.GridY <= 1 && !j.Cycle && !j.Arturo.On && !ScreenTexture(j.Resref)
-               && Math.Max(j.W, j.H) <= cap && Math.Min(j.W, j.H) >= UpscaleMinSide;
-    }
+        => px is 3 or 4 && UpscaleShape(j) && !j.Arturo.On && UpscaleOffer(j, TextureHost.KindRgba8) != 0;
 
     /// <summary>A decoded TGA job (<paramref name="sheet"/>, <paramref name="px"/> channels) swapped for its cached rebuild,
     /// a BC chain, or queued for one; true when it was swapped. Its rebuild is BC3 with alpha and BC1 without.</summary>
@@ -152,8 +155,8 @@ internal static unsafe partial class TexRegistry
         j.Channels = f == DdsReader.Fmt.Bc3 ? 4 : 3;
     }
 
-    /// <summary>A finished job alloy.upscale covers and the cache did not hold: its level 0 copied into a background
-    /// upgrade, which <see cref="UpgradeWork"/> rebuilds on an idle worker and whose upload replaces this one.</summary>
+    /// <summary>A finished job the offer covers and the cache did not hold: its level 0 copied into a background upgrade,
+    /// which <see cref="UpgradeWork"/> has the plugin rebuild on the upgrade thread and whose upload replaces this one.</summary>
     private static void QueueUpgrade(Job j, DdsReader.Fmt f, ReadOnlySpan<byte> stored)
     {
         if (j.Native || j.Why != null || !UpscaleWanted(j, f)) return;
@@ -175,55 +178,82 @@ internal static unsafe partial class TexRegistry
         u.Fast = false; u.Tail = false; u.Native = false; u.GridX = 1; u.GridY = 1; u.FullW = 0; u.Cycle = false;
         u.Pixels = null; u.Arturo = default; u.Ripple = null;
         u.PltLayers = j.PltLayers; u.Upgrade = true; u.Normal = false; u.Height = false; u.Rough = false; u.UpSource = source; u.UpFmt = f; u.UpKey = key;
+        u.UpAsked = true; u.UpVariant = j.UpVariant;
         lock (_gate) { _inUp.Enqueue(u); Monitor.PulseAll(_gate); }
     }
 
-    /// <summary>The background rebuild: decode, upscale, the full chain re-encoded (cutout mips kept as
-    /// <see cref="MipChain.Dds"/> keeps them), written to the disk cache, and left on the job for its upload.</summary>
+    /// <summary>The background rebuild: decode, the plugin's upscale (<see cref="TextureHost.UpscalePoint"/>), the full chain
+    /// re-encoded (cutout mips kept as <see cref="MipChain.Dds"/> keeps them), written to the disk cache, and left on the
+    /// job for its upload.</summary>
     private static void UpgradeWork(Job j)
     {
         if (j.Kind == TexKind.Plt) { PltWork(j); return; }
         DdsReader.Fmt f = j.UpFmt, outFmt = UpscaleOut(f);
         bool bc3 = outFmt == DdsReader.Fmt.Bc3;
-        bool hard = j.Cov == TexCoverage.Cutout;
         bool tga = j.Loc.ResType == TgaResType;
         byte[] src = tga ? j.UpSource! : DecodeRgba(j.UpSource, j.W, j.H, f);
         j.UpSource = null;
-        byte[] level = Upscale2x(src, j.W, j.H, !j.Clamp, hard);
-        int factor = UpscaleFactor(j.W, j.H, true);
-        byte[]? ai = AiUpscale(src, j.W, j.H, !j.Clamp, level, factor, hard);
-        if (ai != null) level = ai;
-        else factor = 2;
-        int w2 = j.W * factor, h2 = j.H * factor;
-        int levels = Levels(w2, h2);
+        if (!PluginUpscale(j, TextureHost.KindRgba8, src, out byte[] level, out int w2, out int h2, out string note)) return;
+        byte[] file = EncodeChainFile(level, w2, h2, bc3, out int levels);
+        Span<byte> chainOut = file.AsSpan(UpscaleHeader);
+        if (!j.EnvMap) MipChain.Dds(chainOut, w2, h2, levels, outFmt);
+        WriteUpscale(j, file);
+        var chain = new NativeBuffer<byte>();
+        chain.TakeExact(chainOut.Length);
+        chainOut.CopyTo(chain.Span);
+        j.Data = chain.Pointer; j.Native = true;
+        j.UpNote = $"upscaled {(tga ? "TGA " : "")}{j.W}x{j.H} -> {w2}x{h2} ({note})";
+        j.W = w2; j.H = h2; j.Levels = levels; j.Bytes = chain.Length;
+        if (tga || outFmt != f) BcChain(j, outFmt);
+    }
+
+    /// <summary>The plugin's upscale of job <paramref name="j"/>'s level 0 <paramref name="src"/> (layout
+    /// <paramref name="kind"/>); false, with the job failed, when it made none. The job's variant becomes what was made.</summary>
+    private static bool PluginUpscale(Job j, int kind, byte[] src, out byte[] level, out int w2, out int h2, out string note)
+    {
+        byte[]?[] images = new byte[]?[4];
+        int[] iw = new int[4], ih = new int[4];
+        ulong variant = j.UpVariant;
+        bool ok = TextureHost.Run(TextureHost.UpscalePoint, j.Resref, kind, j.W, j.H, UpFlags(j), 0, src, ref variant, images, iw, ih,
+                                  out note, out string why);
+        level = images[0] ?? [];
+        w2 = iw[0]; h2 = ih[0];
+        if (!ok || images[0] == null) { j.Why = why.Length > 0 ? why : "the plugin made no upscale"; return false; }
+        j.UpVariant = variant;
+        if (note.Length == 0) note = "plugin";
+        return true;
+    }
+
+    /// <summary>A whole BC chain of RGBA8 <paramref name="level"/> in the cache's file layout (size, levels, chain): each mip
+    /// box-halved from the one above.</summary>
+    private static byte[] EncodeChainFile(byte[] level, int w, int h, bool bc3, out int levels)
+    {
+        levels = Levels(w, h);
         long bytes = 0;
-        for (int l = 0, lw = w2, lh = h2; l < levels; l++, lw = Math.Max(lw / 2, 1), lh = Math.Max(lh / 2, 1))
+        for (int l = 0, lw = w, lh = h; l < levels; l++, lw = Math.Max(lw / 2, 1), lh = Math.Max(lh / 2, 1))
             bytes += BcnEncode.LevelSize(lw, lh, bc3);
         byte[] file = new byte[UpscaleHeader + bytes];
-        BitConverter.TryWriteBytes(file.AsSpan(0, 4), w2);
-        BitConverter.TryWriteBytes(file.AsSpan(4, 4), h2);
+        BitConverter.TryWriteBytes(file.AsSpan(0, 4), w);
+        BitConverter.TryWriteBytes(file.AsSpan(4, 4), h);
         BitConverter.TryWriteBytes(file.AsSpan(8, 4), levels);
         Span<byte> chainOut = file.AsSpan(UpscaleHeader);
         int at = 0;
-        for (int l = 0, lw = w2, lh = h2; l < levels; l++)
+        for (int l = 0, lw = w, lh = h; l < levels; l++)
         {
             int n = BcnEncode.LevelSize(lw, lh, bc3);
             BcnEncode.EncodeLevel(level, lw, lh, bc3, chainOut.Slice(at, n));
             at += n;
             if (l + 1 < levels) level = Halve(level, lw, lh, out lw, out lh);
         }
-        if (!j.EnvMap) MipChain.Dds(chainOut, w2, h2, levels, outFmt);
-        string path = UpscalePath(j.Resref, UpscaleKeyAi(j.UpKey, ai != null, factor));
+        return file;
+    }
+
+    /// <summary>The upgrade's cache file, under the variant the plugin made it with.</summary>
+    private static void WriteUpscale(Job j, byte[] file)
+    {
+        string path = UpscalePath(j.Resref, UpscaleKeyOf(j.UpKey, j.UpVariant));
         System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
         CacheFile.Write(path, file);
-        var chain = new NativeBuffer<byte>();
-        chain.TakeExact(chainOut.Length);
-        chainOut.CopyTo(chain.Span);
-        j.Data = chain.Pointer; j.Native = true;
-        string how = ai != null ? $"AI {AiModelNames[AiModelWanted]}, {factor}x, protect {UpscaleProtect:F2}" : "classic 2x";
-        j.UpNote = $"upscaled {(tga ? "TGA " : "")}{j.W}x{j.H} -> {w2}x{h2} ({how})";
-        j.W = w2; j.H = h2; j.Levels = levels; j.Bytes = chain.Length;
-        if (tga || outFmt != f) BcChain(j, outFmt);
     }
 
     /// <summary>Level 0 of a BC1 or BC3 image as RGBA8. The decoder answers BC1 as RGB, three bytes a texel (the engine
@@ -242,122 +272,9 @@ internal static unsafe partial class TexRegistry
         return rgba;
     }
 
-    /// <summary>RGBA8 <paramref name="src"/> at twice its size: Lanczos-2, each output clamped to the range of the four
-    /// source texels nearest it, then sharpened; <paramref name="hard"/> keeps a cutout's alpha binary.</summary>
-    internal static byte[] Upscale2x(byte[] src, int w, int h, bool wrap, bool hard)
-    {
-        int w2 = w * 2, h2 = h * 2;
-        // the two output phases sit a quarter texel either side of a source centre: four taps each, their source
-        // columns and rows worked out once (the wrap's modulo stays out of the inner loops)
-        Span<float> we = stackalloc float[4], wo = stackalloc float[4];
-        Taps(0.75f, we);   // an even output's frac past its left tap
-        Taps(0.25f, wo);
-        int[][] tx = TapIndex(w2, w, wrap), ty = TapIndex(h2, h, wrap);
-        int[] nx = NearIndex(w2, w, wrap), ny = NearIndex(h2, h, wrap);
-        float[] mid = new float[w2 * h * 4];
-        for (int y = 0; y < h; y++)
-        {
-            int row = y * w;
-            for (int x = 0; x < w2; x++)
-            {
-                bool even = (x & 1) == 0;
-                float k0 = even ? we[0] : wo[0], k1 = even ? we[1] : wo[1], k2 = even ? we[2] : wo[2], k3 = even ? we[3] : wo[3];
-                int t0 = At(tx[0][x], row, 1, 0), t1 = At(tx[1][x], row, 1, 0);
-                int t2 = At(tx[2][x], row, 1, 0), t3 = At(tx[3][x], row, 1, 0);
-                int o = At(x, y, w2, 0);
-                for (int c = 0; c < 4; c++)
-                    mid[o + c] = k0 * src[t0 + c] + k1 * src[t1 + c] + k2 * src[t2 + c] + k3 * src[t3 + c];
-            }
-        }
-        float[] up = new float[w2 * h2 * 4];
-        for (int y = 0; y < h2; y++)
-        {
-            bool even = (y & 1) == 0;
-            float k0 = even ? we[0] : wo[0], k1 = even ? we[1] : wo[1], k2 = even ? we[2] : wo[2], k3 = even ? we[3] : wo[3];
-            int r0 = At(0, ty[0][y], w2, 0), r1 = At(0, ty[1][y], w2, 0);
-            int r2 = At(0, ty[2][y], w2, 0), r3 = At(0, ty[3][y], w2, 0);
-            int sy = y >> 1, syn = ny[y];
-            for (int x = 0; x < w2; x++)
-            {
-                int sx = x >> 1, sxn = nx[x];
-                int q = At(x, 0, 0, 0), o = At(x, y, w2, 0);
-                int a0 = At(sx, sy, w, 0), b0 = At(sxn, sy, w, 0), d0 = At(sx, syn, w, 0), e0 = At(sxn, syn, w, 0);
-                for (int c = 0; c < 4; c++)
-                {
-                    float s = k0 * mid[r0 + q + c] + k1 * mid[r1 + q + c] + k2 * mid[r2 + q + c] + k3 * mid[r3 + q + c];
-                    // the anti-ringing clamp: never past the four source texels this output lies between
-                    byte a = src[a0 + c], b = src[b0 + c], d = src[d0 + c], e = src[e0 + c];
-                    float lo = Math.Min(Math.Min(a, b), Math.Min(d, e)), hi = Math.Max(Math.Max(a, b), Math.Max(d, e));
-                    up[o + c] = Math.Clamp(s, lo, hi);
-                }
-            }
-        }
-        byte[] dst = new byte[w2 * h2 * 4];
-        int[] xl = new int[w2], xr = new int[w2];
-        for (int x = 0; x < w2; x++) { xl[x] = Edge(x - 1, w2, wrap); xr[x] = Edge(x + 1, w2, wrap); }
-        for (int y = 0; y < h2; y++)
-        {
-            int yu = Edge(y - 1, h2, wrap), yd = Edge(y + 1, h2, wrap);
-            for (int x = 0; x < w2; x++)
-            {
-                int o = At(x, y, w2, 0);
-                int l = At(xl[x], y, w2, 0), r = At(xr[x], y, w2, 0);
-                int u = At(x, yu, w2, 0), dn = At(x, yd, w2, 0);
-                for (int c = 0; c < 3; c++)
-                {
-                    float v = up[o + c], m = 0.25f * (up[l + c] + up[r + c] + up[u + c] + up[dn + c]);
-                    // contrast-adaptive: a texel already far from its neighbours is pushed less
-                    float ks = UpscaleSharpen * (1f - Math.Min(Math.Abs(v - m) / 64f, 1f));
-                    dst[o + c] = (byte)Math.Clamp(v + (v - m) * ks + 0.5f, 0f, 255f);
-                }
-                float al = up[o + 3];
-                dst[o + 3] = hard ? (al >= UpscaleAlphaIn ? (byte)255 : (byte)0) : (byte)Math.Clamp(al + 0.5f, 0f, 255f);
-            }
-        }
-        return dst;
-    }
-
-    /// <summary>Per tap, for each of <paramref name="n2"/> outputs, the source index (of <paramref name="n"/>) it reads.</summary>
-    private static int[][] TapIndex(int n2, int n, bool wrap)
-    {
-        int[][] t = [new int[n2], new int[n2], new int[n2], new int[n2]];
-        for (int i = 0; i < n2; i++)
-        {
-            int i0 = (i >> 1) - ((i & 1) == 0 ? 1 : 0);
-            for (int k = 0; k < 4; k++) t[k][i] = Edge(i0 - 1 + k, n, wrap);
-        }
-        return t;
-    }
-
-    /// <summary>For each output, the source neighbour on its side of the nearest texel: the clamp's second column or row.</summary>
-    private static int[] NearIndex(int n2, int n, bool wrap)
-    {
-        int[] t = new int[n2];
-        for (int i = 0; i < n2; i++) t[i] = Edge((i >> 1) + ((i & 1) == 0 ? -1 : 1), n, wrap);
-        return t;
-    }
-
-    /// <summary>Lanczos-2 weights for the four taps around a sample <paramref name="frac"/> past the second, normalised.</summary>
-    private static void Taps(float frac, Span<float> k)
-    {
-        float sum = 0f;
-        for (int t = 0; t < 4; t++) { k[t] = Lanczos2(t - 1 - frac); sum += k[t]; }
-        for (int t = 0; t < 4; t++) k[t] /= sum;
-    }
-
-    private static float Lanczos2(float x)
-    {
-        if (x == 0f) return 1f;
-        if (MathF.Abs(x) >= 2f) return 0f;
-        float px = MathF.PI * x;
-        return 2f * MathF.Sin(px) * MathF.Sin(px / 2f) / (px * px);
-    }
-
     /// <summary>Channel <paramref name="c"/> of texel (<paramref name="x"/>, <paramref name="y"/>) in a <paramref name="w"/>
-    /// wide RGBA8 or RGBA float image.</summary>
+    /// wide RGBA8 image.</summary>
     private static int At(int x, int y, int w, int c) => (y * w + x) * 4 + c;
-
-    private static int Edge(int i, int n, bool wrap) => wrap ? ((i % n) + n) % n : Math.Clamp(i, 0, n - 1);
 
     /// <summary>One box-filtered mip below RGBA8 <paramref name="src"/>.</summary>
     private static byte[] Halve(byte[] src, int w, int h, out int w2, out int h2)
@@ -376,56 +293,43 @@ internal static unsafe partial class TexRegistry
         return d;
     }
 
-    /// <summary>Off-device: a flat texture stays flat, a step stays inside its two levels, and a hard cutout stays binary.</summary>
+    /// <summary>Off-device: CX's half of a rebuild. A plugin's image re-encodes keeping its brightness and its alpha where
+    /// it was, the formats map as the encoder can carry them, a cached size is checked against the source, and the
+    /// textures no plugin is offered are told apart. The pixel work itself is the plugin's own check.</summary>
     internal static bool UpscaleSelfCheck(ExtenderLog log)
     {
         var check = new Checker(log);
-        byte[] flat = new byte[8 * 8 * 4];
-        Array.Fill(flat, (byte)120);
-        byte[] f2 = Upscale2x(flat, 8, 8, true, false);
-        check.Expect(f2.Length == 16 * 16 * 4 && Array.TrueForAll(f2, b => b == 120), "a flat texture upscales flat");
-        byte[] step = new byte[8 * 8 * 4];
-        for (int y = 0; y < 8; y++)
-            for (int x = 0; x < 8; x++)
-                for (int c = 0; c < 4; c++) step[At(x, y, 8, c)] = x < 4 ? (byte)40 : (byte)200;
-        byte[] s2 = Upscale2x(step, 8, 8, false, true);
-        bool inside = true, binary = true;
-        for (int i = 0; i < s2.Length; i += 4)
-        {
-            for (int c = 0; c < 3; c++) inside &= s2[i + c] >= 40 - 40 * UpscaleSharpen && s2[i + c] <= 200 + 55;
-            binary &= s2[i + 3] is 0 or 255;
-        }
-        check.Expect(inside, "a step's upscale rings no further than the sharpen allows");
-        check.Expect(binary, "a hard cutout's alpha stays 0 or 255");
-        // the round trip the loader runs, per format: encode a known image, decode it as the upscale does, upscale,
-        // re-encode, decode again -- the colour must come back near the original's and alpha where it was
         foreach (DdsReader.Fmt f in (ReadOnlySpan<DdsReader.Fmt>)[DdsReader.Fmt.Bc1, DdsReader.Fmt.Bc3])
         {
             bool bc3 = f == DdsReader.Fmt.Bc3;
-            byte[] img = new byte[32 * 32 * 4];
-            for (int y = 0; y < 32; y++)
-                for (int x = 0; x < 32; x++)
+            // a 2x image as a plugin hands it back (nearest, so the oracle is the source itself), through the chain encode
+            byte[] img = new byte[64 * 64 * 4];
+            for (int y = 0; y < 64; y++)
+                for (int x = 0; x < 64; x++)
                 {
-                    img[At(x, y, 32, 0)] = (byte)(60 + x * 4); img[At(x, y, 32, 1)] = (byte)(90 + y * 3);
-                    img[At(x, y, 32, 2)] = 70; img[At(x, y, 32, 3)] = bc3 && x < 8 ? (byte)0 : (byte)255;
+                    img[At(x, y, 64, 0)] = (byte)(60 + x / 2 * 4); img[At(x, y, 64, 1)] = (byte)(90 + y / 2 * 3);
+                    img[At(x, y, 64, 2)] = 70; img[At(x, y, 64, 3)] = bc3 && x < 16 ? (byte)0 : (byte)255;
                 }
-            byte[] enc = new byte[BcnEncode.LevelSize(32, 32, bc3)];
-            BcnEncode.EncodeLevel(img, 32, 32, bc3, enc);
-            byte[] up = Upscale2x(DecodeRgba(enc, 32, 32, f), 32, 32, true, bc3);
-            byte[] enc2 = new byte[BcnEncode.LevelSize(64, 64, bc3)];
-            BcnEncode.EncodeLevel(up, 64, 64, bc3, enc2);
-            byte[] back = DecodeRgba(enc2, 64, 64, f);
+            byte[] file = EncodeChainFile(img, 64, 64, bc3, out int levels);
+            check.Expect(levels == Levels(64, 64) && BitConverter.ToInt32(file, 0) == 64 && BitConverter.ToInt32(file, 8) == levels,
+                         $"{f}: the cache file says its size and levels");
+            byte[] back = DecodeRgba(file.AsSpan(UpscaleHeader), 64, 64, f);
             long sum0 = 0, sum1 = 0;
             for (int i = 0; i < img.Length; i += 4) sum0 += img[i] + img[i + 1] + img[i + 2];
             for (int i = 0; i < back.Length; i += 4) sum1 += back[i] + back[i + 1] + back[i + 2];
-            double mean0 = sum0 / (32.0 * 32 * 3), mean1 = sum1 / (64.0 * 64 * 3);
-            check.Expect(Math.Abs(mean0 - mean1) < 6, $"{f}: an upscaled texture keeps its brightness ({mean0:F1} -> {mean1:F1})");
+            double mean0 = sum0 / (64.0 * 64 * 3), mean1 = sum1 / (64.0 * 64 * 3);
+            check.Expect(Math.Abs(mean0 - mean1) < 6, $"{f}: a plugin's image keeps its brightness through the encode ({mean0:F1} -> {mean1:F1})");
             check.Expect(back[At(40, 20, 64, 3)] == 255 && (!bc3 || back[At(4, 20, 64, 3)] == 0),
-                         $"{f}: alpha stays where it was through the round trip");
+                         $"{f}: alpha stays where it was through the encode");
         }
         check.Expect(UpscaleOut(DdsReader.Fmt.Bc1) == DdsReader.Fmt.Bc1 && UpscaleOut(DdsReader.Fmt.Bc2) == DdsReader.Fmt.Bc3
                      && UpscaleOut(DdsReader.Fmt.Bc7) == DdsReader.Fmt.Bc3, "DXT1 rebuilds as DXT1; DXT3 and BC7, which carry alpha, as DXT5");
-        PltUpscaleSelfCheck(check);
+        check.Expect(TextureHost.UpscaleFits(256, 128, 512, 256) && TextureHost.UpscaleFits(256, 128, 1024, 512)
+                     && !TextureHost.UpscaleFits(256, 128, 512, 512) && !TextureHost.UpscaleFits(256, 128, 256, 128)
+                     && !TextureHost.UpscaleFits(256, 128, 1280, 640) && !TextureHost.UpscaleFits(256, 128, 600, 300),
+                     "an upscale is the same whole 2x..4x on both sides");
+        check.Expect(UpscaleKeyOf(1, 2) != UpscaleKeyOf(1, 3) && UpscaleKeyOf(1, 2) != UpscaleKeyOf(2, 2), "the variant keys the cache file");
+        ScreenHeadSelfCheck(check);
         log.Info(check.Ok ? "TexRegistry.UpscaleSelfCheck: passed" : "TexRegistry.UpscaleSelfCheck: FAILED");
         return check.Ok;
     }

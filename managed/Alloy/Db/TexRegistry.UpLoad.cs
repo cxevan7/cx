@@ -5,8 +5,9 @@ using CX.Graphics;
 
 namespace CX.Alloy.Db;
 
-/// <summary>Fork-owned: the upscale and derived-map jobs' share of the load path -- their job fields, queue, worker
-/// thread, per-frame drain and landing. Kept out of <c>TexRegistry.Load.cs</c> so upstream merges meet one call per hook.</summary>
+/// <summary>The cx.texture seam's share of the load path (<see cref="CX.Services.Plugins.Host.TextureHost"/>): the upscale and
+/// derived-map jobs' fields, queue, worker thread, per-frame drain and landing. Kept out of <c>TexRegistry.Load.cs</c> so
+/// upstream merges meet one call per hook.</summary>
 internal static unsafe partial class TexRegistry
 {
     /// <summary>The cell each slot was keyed under: the Rust table keeps its own copy and gives none back, and a derived
@@ -38,7 +39,7 @@ internal static unsafe partial class TexRegistry
 
     private sealed partial class Job
     {
-        /// <summary><see cref="Data"/> is a plain native allocation (alloy.upscale's rebuilt chain), not a prepared DDS buffer.</summary>
+        /// <summary><see cref="Data"/> is a plain native allocation (a plugin's rebuilt chain), not a prepared DDS buffer.</summary>
         public bool Native;
         /// <summary>An upscale upgrade: <see cref="UpSource"/> is the original chain it rebuilds, and its upload replaces the
         /// slot's finished image once.</summary>
@@ -51,12 +52,16 @@ internal static unsafe partial class TexRegistry
         public bool Rough;
         public byte[]? UpSource;
         public ulong UpKey;
+        /// <summary>The plugin's variant the job is rebuilt under (the offer's, then what was made), and whether the offer
+        /// was asked yet: once per job.</summary>
+        public ulong UpVariant;
+        public bool UpAsked;
         /// <summary>What the upgrade did, for cx.log.</summary>
         public string? UpNote;
         public DdsReader.Fmt UpFmt;
     }
 
-    /// <summary>alloy.upscale's background upgrades: a job no other queue is waiting behind, and its finished uploads.
+    /// <summary>The plugin's background upgrades: a job no other queue is waiting behind, and its finished uploads.
     /// Never counted in <see cref="InFlight"/>, so no loading screen waits on one.</summary>
     private static readonly Queue<Job> _inUp = new(), _outUp = new();
     /// <summary>Upgrades said on cx.log so far, and how many are said before it goes quiet.</summary>
@@ -67,7 +72,7 @@ internal static unsafe partial class TexRegistry
     /// <summary>Marks a fresh job as an upgrade or derived-map job by what slot <paramref name="i"/> holds.</summary>
     private static void OfferUp(Job j, int i)
     {
-        j.Native = false; j.Upgrade = false; j.UpSource = null;
+        j.Native = false; j.Upgrade = false; j.UpSource = null; j.UpAsked = false; j.UpVariant = 0;
         j.Normal = _cell[i] is NormalCell or HeightCell or RoughCell;
         j.Height = _cell[i] == HeightCell;
         j.Rough = _cell[i] == RoughCell;
@@ -76,8 +81,8 @@ internal static unsafe partial class TexRegistry
     /// <summary>Starts the thread the upgrade and derived-map jobs run on.</summary>
     private static void StartUpWorker()
     {
-        // the upscale and normal-map rebuilds on a thread of their own: one waits on the GPU for seconds, and a load
-        // worker held by one left the UI's own textures queued behind it
+        // the plugin's rebuilds on a thread of their own: one can wait on the GPU for seconds, and a load worker held
+        // by one left the UI's own textures queued behind it
         new Thread(static () =>
         {
             while (true)
