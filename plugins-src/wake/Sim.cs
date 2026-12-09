@@ -27,7 +27,7 @@ internal static class Sim
     internal const int SpongeDiv = 16;
     internal const float SpongeKeep = 0.85f;
     /// <summary>The highest a cell may stand, metres: a clamp against a runaway, never reached by the sources.</summary>
-    internal const float MaxHeight = 0.5f;
+    internal const float MaxHeight = 0.15f;
     /// <summary>Ice over which the field is held flat; below it ice adds this damping per second per unit of ice.</summary>
     internal const float Frozen = 0.98f;
     internal const float IceDamping = 12f;
@@ -103,10 +103,12 @@ internal static class Sim
             float lap = (4f * (e + w + nn + s) + (ne + nw + se + sw) - 20f * c.X) / 6f;
             int edge = Math.Min(Math.Min(x, y), Math.Min(n - 1 - x, n - 1 - y));
             float keep = a.Keep * float.Lerp(SpongeKeep, 1f, Math.Clamp(edge / (float)sponge, 0f, 1f));
-            float h = c.X + (c.X - c.Y) * keep + a.Courant2 * lap;
-            for (int i = 0; i < count; i++) h += SourceAt(sources[2 * i], sources[2 * i + 1], world, a.TOff);
-            h = Math.Clamp(h * a.IceHold, -MaxHeight, MaxHeight);
-            dst[at] = new Vector2(h, c.X);
+            float h = c.X + (c.X - c.Y) * keep + a.Courant2 * lap, push = 0f;
+            for (int i = 0; i < count; i++) push += SourceAt(sources[2 * i], sources[2 * i + 1], world, a.TOff);
+            // a source moves the surface this step; h_prev moves with it so it never builds into velocity
+            h = Math.Clamp((h + push) * a.IceHold, -MaxHeight, MaxHeight);
+            float prev = Math.Clamp((c.X + push) * a.IceHold, -MaxHeight, MaxHeight);
+            dst[at] = new Vector2(h, prev);
         }
     }
 

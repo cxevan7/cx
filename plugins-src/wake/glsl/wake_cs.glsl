@@ -43,15 +43,17 @@ void main()
     int edge = min(min(p.x, p.y), min(n - 1 - p.x, n - 1 - p.y));
     float sponge = max(uWakeEdge.x, 1.0);
     float keep = uWakeStep.y * mix(uWakeEdge.y, 1.0, clamp(float(edge) / sponge, 0.0, 1.0));
-    float h = c.x + (c.x - c.y) * keep + uWakeStep.x * lap;
+    float h = c.x + (c.x - c.y) * keep + uWakeStep.x * lap, push = 0.0;
     int count = int(uWakeMask.w);
     for (int i = 0; i < count; i++)
     {
         vec4 a = uWakeSrc[2 * i], b = uWakeSrc[2 * i + 1];
         vec2 d = world - (a.xy + b.xy * uWakeStep.z);
         float d2 = dot(d, d), r2 = a.z * a.z;
-        if (d2 <= 9.0 * r2) h += a.w * exp(-d2 / r2);
+        if (d2 <= 9.0 * r2) push += a.w * exp(-d2 / r2);
     }
-    h = clamp(h * uWakeEdge.z, -uWakeEdge.w, uWakeEdge.w);
-    imageStore(uWakeTo, p, vec4(h, c.x, 0.0, 0.0));
+    // a source moves the surface this step; h_prev moves with it so it never builds into velocity
+    h = clamp((h + push) * uWakeEdge.z, -uWakeEdge.w, uWakeEdge.w);
+    float prev = clamp((c.x + push) * uWakeEdge.z, -uWakeEdge.w, uWakeEdge.w);
+    imageStore(uWakeTo, p, vec4(h, prev, 0.0, 0.0));
 }

@@ -8,14 +8,14 @@ internal static class Sources
 {
     /// <summary>A footfall's ring train: how long it pumps the water and its peak forcing, m/s of surface, for a body of
     /// <see cref="RefRadius"/>; a run's is this many times that.</summary>
-    internal const float PulseSec = 0.3f, StepForcing = 0.25f, RunScale = 2.5f;
+    internal const float PulseSec = 0.3f, StepForcing = 0.5f, RunScale = 2.5f;
     /// <summary>A moving body's push, m/s of surface per m/s of its speed, the speed it counts up to, and the slowest move
     /// that stirs at all.</summary>
     internal const float PushPerSpeed = 0.05f, MaxSpeed = 6f, MinSpeed = 0.25f;
     /// <summary>Speed past which a body runs, m/s.</summary>
     internal const float RunSpeed = 3f;
     /// <summary>The body every size is relative to, its share that stirs, and the narrowest source, metres.</summary>
-    internal const float RefRadius = 0.5f, StirShare = 0.6f, MinStir = 0.2f, MaxStir = 2f;
+    internal const float RefRadius = 0.5f, StirShare = 1f, MinStir = 0.5f, MaxStir = 2f;
     /// <summary>A body's own stride length, as a share of its radius past the reference, between footfalls it makes up when
     /// cx.snow.stride is quiet (interiors, weather off); and how long a quiet stride point is trusted to be on.</summary>
     internal const float StepLenM = 0.9f, StrideQuietSec = 2f;

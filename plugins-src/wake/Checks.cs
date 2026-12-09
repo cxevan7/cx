@@ -29,6 +29,7 @@ internal static class Checks
         Stamping();
         Scroll();
         Ring();
+        Walk();
         Held();
         Raster();
         Footfalls();
@@ -133,15 +134,45 @@ internal static class Checks
         float e = f[C * N + C + 6].X, w = f[C * N + C - 6].X, n = f[(C + 6) * N + C].X, s = f[(C - 6) * N + C].X;
         Expect(MathF.Abs(e - w) < 1e-6f && MathF.Abs(e - n) < 1e-6f && MathF.Abs(e - s) < 1e-6f && e != 0f,
                $"a centred ring is the same east, west, north and south ({e:E2}, {w:E2}, {n:E2}, {s:E2})");
-        int peak = 0;
+        // the front, not the peak: a 2D ring trails a tail behind it
         float best = 0f;
+        for (int k = 0; k < C - 2; k++) best = MathF.Max(best, MathF.Abs(f[C * N + C + k].X));
+        int front = 0;
         for (int k = 0; k < C - 2; k++)
-            if (MathF.Abs(f[C * N + C + k].X) > best) { best = MathF.Abs(f[C * N + C + k].X); peak = k; }
-        float metres = peak * Dx;
-        Expect(metres > 0.4f && metres < 2.2f, $"after a second the ring stands about a wave speed out ({metres:F2} m)");
+            if (MathF.Abs(f[C * N + C + k].X) > best * 0.02f) front = k;
+        float metres = front * Dx;
+        Expect(metres > 0.6f && metres < 2.4f, $"after a second the ring's front is about a wave speed out ({metres:F2} m)");
         float e1 = Energy(f);
         for (int i = 0; i < 600; i++) { Sim.Step(f, g, a, [], 0, null); (f, g) = (g, f); }
         Expect(e1 > 0f && Energy(f) < e1 * 0.05f, $"ten seconds on, the damping and the rim have taken it ({Energy(f) / e1:F3} of it left)");
+    }
+
+    /// <summary>A body wading across for three seconds, footfalls and push, leaves centimetre ripples: a source moves the
+    /// surface, it does not build up speed (v68 drove the field to its clamp and over the whole pool).</summary>
+    private static void Walk()
+    {
+        const int N = 96;
+        const float Dx = 0.25f, Speed = 1.8f;
+        var f = new Vector2[N * N];
+        var g = new Vector2[N * N];
+        Span<Vector4> src = stackalloc Vector4[Sim.ArrayLen];
+        var s = new Sources.SourceState();
+        Sim.StepArgs a = Args(N, Dx, keep: Sim.Keep(0f));
+        float walked = 0f, top = 0f;
+        for (int i = 0; i < 180; i++)
+        {
+            float now = i * Sim.SubDt;
+            var at = new Vector2(4f + Speed * now, N * Dx * 0.5f);
+            walked += Speed * Sim.SubDt;
+            if (walked >= Sources.StepLenM) { walked = 0f; Sources.Footfall(s, at, Sources.RefRadius, Speed, now); }
+            int count = 0;
+            Sources.AddPulses(s, src, ref count, now, 1f);
+            Sources.Add(src, ref count, at, Sources.StirRadius(Sources.RefRadius), Sources.Push(Speed, Sources.RefRadius), new Vector2(Speed, 0f));
+            Sim.Step(f, g, a, src, count, null);
+            (f, g) = (g, f);
+            foreach (Vector2 v in f) top = MathF.Max(top, MathF.Abs(v.X));
+        }
+        Expect(top > 0.005f && top < 0.1f, $"a walk across stirs centimetres, never the clamp ({top * 100f:F1} cm)");
     }
 
     /// <summary>Off the water a cell stays flat whatever stirs next to it; full ice and a clear flatten everything.</summary>
