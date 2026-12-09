@@ -125,3 +125,20 @@ plugin registers through `cx.look` (`sdk/services/cx_look.h`).
 
 A slot may also sample the one image a `cx.pass` v2 compute step publishes, through `#include "cx_plug_images.glsl"`
 (`CX_PLUG_IMAGE_<NAME>`, unit 28), and the creatures near a point come from `cx.creature` (`sdk/services/cx_creature.h`).
+
+#### Writing slot GLSL
+
+- Read parameters only after `#include "cx_plug_params.glsl"`, and published images only after
+  `#include "cx_plug_images.glsl"`. Do not include `cx_pass.glsl` from a slot: the parameters text includes it where
+  the stage has the block, and leaves it out where the stage declares the parameters loose (`CX_PLUG_LOOSE`, today only
+  the reflection history behind `tblend`).
+- `#include` resolves only CX's own libraries. A file of the plugin's own (looks' `decode.glsl`, ice's
+  `ice_solid.glsl`) must be spliced into the text by the plugin before `splice()`; CX never sees it by name.
+- A slot's text lands in every stage that includes that slot, all plugins at once. Top-level names must not clash with
+  CX's or with another slot's, and a function the stage cannot reach (a fragment-only builtin in a vertex slot) fails
+  that program's compile.
+
+The in-tree plugins keep their GLSL in `plugins-src/<id>/glsl/`, embedded into the plugin. `PluginShaders.SelfCheck`
+(`tools/selfcheck/run.sh`) embeds the same files, registers every plugin's slots, parameters, pass and compute texts
+at once through the real `cx.shader` and `cx.pass` paths, and compiles every Alloy program, graphics and compute, to
+SPIR-V. A new plugin text belongs in its `glsl/` folder and in that check's table.
