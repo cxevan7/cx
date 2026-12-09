@@ -1,7 +1,8 @@
-// The AI texture models (alloy.upscaleai, alloy.ainormals) through ONNX Runtime's DirectML provider, behind a flat C API
-// for cx_managed (DirectPInvoke "cxai", Windows only). onnxruntime.dll is loaded at runtime from the install folder, so
-// a missing runtime or GPU only turns the AI work off -- version.dll never fails to load for it. One session per slot:
-// 0 the upscaler, 1 the normal-map model.
+// The aitex plugin's AI texture models (its upscaleai and ainormals rows) through ONNX Runtime's DirectML provider, behind
+// a flat C API exported from cxai.dll, a helper the plugin's manifest lists (Windows only). CX copies it, onnxruntime.dll
+// and the models into the folder it loads cx_aitex.dll from, and the plugin loads this from beside itself; onnxruntime.dll
+// is loaded from the folder cxai_open names, so a missing runtime or GPU only turns the AI work off -- the plugin never
+// fails to load for it. One session per slot: 0 the upscaler, 1 the normal-map model.
 #include <windows.h>
 #include <onnxruntime_c_api.h>
 #include <dml_provider_factory.h>
@@ -12,6 +13,7 @@ static const OrtApi* s_api;
 static OrtEnv* s_env;
 static OrtSession* s_session[Slots];
 static OrtMemoryInfo* s_mem;
+#define CXAI_EXPORT __declspec(dllexport)
 static SRWLOCK s_run = SRWLOCK_INIT;   // one call at a time: the DirectML provider takes no open or Run beside a Run
 
 // 0 = ok, else a stage code with the ORT status released.
@@ -28,7 +30,7 @@ extern "C" {
 // 6 no DirectML provider (no D3D12 GPU), 7 the session refused the model, 8 memory info, 9 a bad slot.
 static int Open(int slot, const wchar_t* dir, const wchar_t* model);
 
-int cxai_open(int slot, const wchar_t* dir, const wchar_t* model)
+CXAI_EXPORT int cxai_open(int slot, const wchar_t* dir, const wchar_t* model)
 {
     if (slot < 0 || slot >= Slots) return 9;
     AcquireSRWLockExclusive(&s_run);
@@ -75,7 +77,7 @@ static int Open(int slot, const wchar_t* dir, const wchar_t* model)
 }
 
 // <slot>'s model released, so another can be opened there; the runtime and its environment stay.
-void cxai_close(int slot)
+CXAI_EXPORT void cxai_close(int slot)
 {
     if (slot < 0 || slot >= Slots) return;
     AcquireSRWLockExclusive(&s_run);
@@ -85,7 +87,7 @@ void cxai_close(int slot)
 
 // One tile through <slot>: <in> is 1 x <c> x <h> x <w> float, <out> receives up to <outCount> floats of the output.
 // 0 when it ran.
-int cxai_run(int slot, const float* in, int c, int w, int h, float* out, int outCount)
+CXAI_EXPORT int cxai_run(int slot, const float* in, int c, int w, int h, float* out, int outCount)
 {
     if (slot < 0 || slot >= Slots || !s_session[slot]) return 1;
     AcquireSRWLockExclusive(&s_run);
