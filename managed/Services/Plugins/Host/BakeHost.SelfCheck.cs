@@ -52,7 +52,8 @@ internal static unsafe class BakeHostSelfCheck
     private static void Seam(Checker check)
     {
         string fs = ShaderSource.Get("cx_bake_f.glsl"), slot = ShaderSource.Get(ShaderHost.SlotPrefix + "bake" + ShaderHost.SlotSuffix);
-        check.Expect(fs.Contains("#include \"cx_plug_bake.glsl\"", StringComparison.Ordinal)
+        // Get splices includes, so the slot's own definitions stand where the #include was
+        check.Expect(fs.Contains("bool CxPlugBakeBackLit(vec4 p)", StringComparison.Ordinal)
                      && fs.Contains("uniform vec4 uBakePlug;", StringComparison.Ordinal)
                      && fs.Contains("CxPlugBakeBackLit(uBakePlug)", StringComparison.Ordinal)
                      && fs.Contains("CxPlugBakeAdd(uBakePlug, c, att)", StringComparison.Ordinal),
