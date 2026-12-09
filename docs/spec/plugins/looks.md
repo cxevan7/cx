@@ -14,7 +14,8 @@ plugin. With the plugin off, every term below is gone and each slot keeps its do
 | tile-edge normals | `seam` | lit | `CX_PLUG_LOOKLIT.z` |
 | surface detail on plain textures | `detail` | lit | `CX_PLUG_LOOKLIT.x` |
 | contact shadows | `contact` | lit | `CX_PLUG_LOOKLIT.w` (reach, m) |
-| water on painted water | `wlook` | lit | `CX_PLUG_LOOKPAINT.x`, `CX_PLUG_LOOKWATER.zw`, `icepaint` slot |
+| water on painted water | `wlook` | lit | `CX_PLUG_LOOKPAINT.x`, `CX_PLUG_LOOKWATER.zw`, `icepaint` and `wakelit` slots |
+| no snow on painted water | `nosnow` | lit | `CX_PLUG_LOOKPAINT.x`: `bool CxPlugNoSnow(CxDraw d)` gates the weather's snow cover (`cx_wx_litsplice.glsl`) |
 | clarity, shore and foam, fine ripples, shine | `water` | owned water | `CX_PLUG_LOOKWATER` (x, y, z, w) |
 | ground blended across tile edges | `tblend` | reflection history (loose) | `CX_PLUG_LOOKLIT.z` |
 

@@ -78,7 +78,10 @@ internal static unsafe class Plugin
         if (pub < 0) { Cx.Log($"cx.pass refused to publish the wave field ({pub}) -- not loaded"); return 1; }
         _s.ParamXf = _s.Sh->Param(self, Pin("wake"));
         _s.ParamLook = _s.Sh->Param(self, Pin("wakelook"));
-        int slot = _s.Sh->Splice(self, Pin("wake"), Pin(Glsl.Read("wake_slot.glsl")));
+        int slot = _s.Sh->Splice(self, Pin("wake"), Pin(Glsl.Stage("wake_slot.glsl")));
+        // painted water (the looks plugin's wlook) takes the same field; a CX without the slot still has the water mesh
+        int paint = _s.Sh->Splice(self, Pin("wakelit"), Pin(Glsl.Stage("wake_paint.glsl")));
+        if (paint < 0) Cx.Log($"cx.shader has no wakelit slot ({paint}): painted water stays still");
         if (_s.ParamXf < 0 || _s.ParamLook < 0 || slot < 0)
         { Cx.Log($"cx.shader refused (params {_s.ParamXf}/{_s.ParamLook}, slot {slot}) -- not loaded"); return 1; }
         if (Cx.On("cx.snow.stride", CxAbi.After, &OnStride) < 0) Cx.Log("cx.snow.stride refused a callback: footfalls are made up from movement");

@@ -1,5 +1,9 @@
 // painted water's ice is a plugin's (cx.shader slot "icepaint"), at file scope ahead of main
 #include "cx_plug_icepaint.glsl"
+// and the waves a plugin stirs in it (cx.shader slot "wakelit")
+#include "cx_plug_wakelit.glsl"
+// and the draws it keeps snow off (cx.shader slot "nosnow")
+#include "cx_plug_nosnow.glsl"
 #include "cx_ownlit_synth.glsl"
 #include "cx_wx_litsplice.glsl"
     // cx.shader slot "wlook": painted water's layer, after the weather splice so it rides that film rather than racing it

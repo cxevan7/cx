@@ -31,7 +31,7 @@ internal static unsafe class Plugin
     private const int WaterLogCap = 20;
 
     /// <summary>The slots this plugin fills, each from glsl/&lt;slot&gt;.glsl (sway, leaf and wlook include the lane decode).</summary>
-    private static readonly string[] Slots = ["sway", "leaf", "wlook", "rim", "seam", "detail", "contact", "water", "tblend"];
+    private static readonly string[] Slots = ["sway", "leaf", "wlook", "rim", "seam", "detail", "contact", "water", "tblend", "nosnow"];
 
     [UnmanagedCallersOnly(EntryPoint = "cx_plugin_init", CallConvs = [typeof(CallConvCdecl)])]
     private static int Init(CxHostTable* host, int self)

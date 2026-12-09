@@ -3,7 +3,7 @@
 // CX_WATER_LOOK) takes a water layer over its paint -- moving ripples on the normal, the standing-water film the
 // reflection passes already draw, and the rain's rings on it. CX_PLUG_LOOKPAINT.x is its strength, CX_PLUG_LOOKWATER.z
 // the ripples and .w the shine. Its ice is the icepaint slot's (CxPlugIcePaintCover/Surface/Albedo, filled by the
-// ice plugin), open by default.
+// ice plugin), open by default; its waves are the wakelit slot's (CxPlugWakePaintTilt, filled by the wake plugin).
 #include "cx_plug_params.glsl"
 
 void CxPlugWaterLook(CxDraw d, vec3 V, inout vec3 N, inout vec3 albedo, inout float film, inout float filmRough,
@@ -29,6 +29,9 @@ void CxPlugWaterLook(CxDraw d, vec3 V, inout vec3 N, inout vec3 albedo, inout fl
         wlTilt -= dir * (cos(dot(wlP, dir) * k - wlT * (0.55 + 0.2 * float(i)) * 6.2831853) * (0.012 * k / (1.0 + float(i))));
     }
     wlTilt *= (0.6 + 1.8 * ripples) * (1.0 - wlIce);
+    // cx_plug_wakelit: the rings and wakes of whoever wades through it
+    float wlFoam;
+    wlTilt -= CxPlugWakePaintTilt(vWorld.xy, wlFoam) * (1.0 - wlIce);
     // near mirror: water's highlights are sharp glints, and a broad sheen is what reads as plastic
     float wlRing = 0.0, wlRough = 0.006;
     if (uCoverLayer.w > 0.0 && wlIce < 0.5)
@@ -50,4 +53,5 @@ void CxPlugWaterLook(CxDraw d, vec3 V, inout vec3 N, inout vec3 albedo, inout fl
     vec3 wlBed = albedo;
     albedo = CxWetSoak(albedo, 0.5 * surf) * mix(1.0, 0.45, surf);
     albedo = CxPlugIcePaintAlbedo(albedo, wlBed, wlCover);
+    albedo = mix(albedo, vec3(0.86, 0.9, 0.92), clamp(wlFoam, 0.0, 1.0) * (1.0 - wlIce) * 0.8);
 }

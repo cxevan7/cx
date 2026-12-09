@@ -38,11 +38,11 @@ internal static unsafe class PluginShadersSelfCheck
         new("ice", ["ice"], [("ice", "ice_water"), ("icepaint", "ice_paint")]),
         new("looks", ["looklit", "lookwater", "lookpaint"],
             [("sway", "sway"), ("leaf", "leaf"), ("wlook", "wlook"), ("rim", "rim"), ("seam", "seam"), ("detail", "detail"),
-             ("contact", "contact"), ("water", "water"), ("tblend", "tblend")]),
+             ("contact", "contact"), ("water", "water"), ("tblend", "tblend"), ("nosnow", "nosnow")]),
         new("meshsmooth", [], []),
         new("snow", [], [], Pass: ("snowlayer", "snow_vs", "snow_fs", "uSnowGround")),
         new("transitions", [], []),
-        new("wake", ["wake", "wakelook"], [("wake", "wake_slot")], Compute: ("wake", "wake_cs", "wake")),
+        new("wake", ["wake", "wakelook"], [("wake", "wake_slot"), ("wakelit", "wake_paint")], Compute: ("wake", "wake_cs", "wake")),
     ];
 
     /// <summary>The embedded stages that reach a slot and are not themselves a library of another stage, each built

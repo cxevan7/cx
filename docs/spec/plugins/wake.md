@@ -71,6 +71,7 @@ fast body leaves a continuous trail rather than a row of dots.
 | slot | included at | functions |
 |---|---|---|
 | `wake` | `cx_water_fmain.glsl`, file scope after `water` | `vec3 CxPlugWakeNormal(vec3 N, vec2 surf, vec3 surfN, out float foam)` is called right after `CxPlugWaterNormal`, before the rain rings and the ice mix. `vec3 CxPlugWakeFoam(vec3 lit, float foam, float ice, vec3 light)` is called on the composite after the border haze, outside a capture. |
+| `wakelit` | `cx_ownlit_main.glsl`, file scope (called by the `wlook` slot, e.g. the looks plugin's `glsl/wlook.glsl`) | `vec2 CxPlugWakePaintTilt(vec2 world, out float foam)`: the tilt the field adds to painted water (subtracted from the normal's xy) and its crest foam. The wake plugin reads the same field as the `wake` slot (`glsl/wake_field.glsl`). |
 
 The plugin's slot text reads the following:
 
