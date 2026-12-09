@@ -16,6 +16,13 @@ internal struct CxSnowTri
     public int Surface, CellX, CellY;
 }
 
+/// <summary>sdk/services/cx_snow.h <c>CxSnowCell</c>.</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct CxSnowCell
+{
+    public int X, Y;
+}
+
 /// <summary>sdk/services/cx_snow.h <c>CxSnowStrideCtx</c>.</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct CxSnowStrideCtx
@@ -38,7 +45,7 @@ internal unsafe struct CxSnowTable
     public delegate* unmanaged[Cdecl]<long> GroundSerial;
     public delegate* unmanaged[Cdecl]<uint> GroundScene;
     public delegate* unmanaged[Cdecl]<float> GroundCell;
-    public delegate* unmanaged[Cdecl]<int*, int, int> GroundCells;
+    public delegate* unmanaged[Cdecl]<CxSnowCell*, int, int> GroundCells;
     public delegate* unmanaged[Cdecl]<void*, delegate* unmanaged[Cdecl]<void*, CxSnowTri*, void>, int> WalkFaces;
     public delegate* unmanaged[Cdecl]<void*, delegate* unmanaged[Cdecl]<void*, CxSnowTri*, void>, int> TileTris;
     public delegate* unmanaged[Cdecl]<float*, void> Focus;
@@ -137,11 +144,11 @@ internal sealed unsafe class SnowHost : IPluginHostService
     private static float HGroundCell() => TileBuild.TileSize;
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static int HGroundCells(int* xy, int cap)
+    private static int HGroundCells(CxSnowCell* cells, int cap)
     {
         WalkCells.Owners(_s.Owners);
-        if (xy != null)
-            for (int i = 0; i < Math.Min(_s.Owners.Count, cap); i++) { xy[2 * i] = _s.Owners[i].Cx; xy[2 * i + 1] = _s.Owners[i].Cy; }
+        if (cells != null)
+            for (int i = 0; i < Math.Min(_s.Owners.Count, cap); i++) cells[i] = new CxSnowCell { X = _s.Owners[i].Cx, Y = _s.Owners[i].Cy };
         return _s.Owners.Count;
     }
 
@@ -236,10 +243,11 @@ internal sealed unsafe class SnowHost : IPluginHostService
     private static void HTrackBounds(float ax, float ay, float bx, float by, float pad, float now)
         => Weather.PluginTrackBounds(new Vector2(ax, ay), new Vector2(bx, by), pad, now);
 
-    /// <summary>For the self-check: drops what a plugin set or provided.</summary>
+    /// <summary>For the self-check: drops what it set and the provider it registered.</summary>
     internal static void ForgetSelfCheck()
     {
         _s.Depth = _s.GrassBuried = 0f;
+        if (_s.DepthPlugin != "selfcheck") return;
         _s.DepthFn = null;
         _s.DepthUser = null;
         _s.DepthPlugin = "";

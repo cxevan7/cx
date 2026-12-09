@@ -12,7 +12,7 @@
  *   ground_serial()         bumped whenever the area's walkmesh cells change or a new scene starts filing
  *   ground_scene()          the scene filing last, the one the player's area is in
  *   ground_cell()           a walkmesh cell's side, metres (one tile)
- *   ground_cells(xy, cap)   every live walkmesh cell of that scene as (column, row) pairs; returns the count
+ *   ground_cells(out, cap)  every live walkmesh cell of that scene (tile column and row); writes up to cap, returns the count
  *   walk_faces(user, fn)    every face the engine tests a step against, cell by cell, in world space: the cell's
  *                           own walkmesh only, with its surfacemat.2da row; returns the count
  *   tile_tris(user, fn)     every drawn triangle of the scene's tiles, in world space (surface and cell are -1)
@@ -35,6 +35,12 @@ typedef struct CxSnowTri
     int32_t surface;          /* surfacemat.2da row of a walkmesh face; -1 for a drawn tile triangle */
     int32_t cell_x, cell_y;   /* the walkmesh cell (tile column and row) the face is tested in; -1 for a tile triangle */
 } CxSnowTri;
+
+/* One walkmesh cell: its tile column and row. */
+typedef struct CxSnowCell
+{
+    int32_t x, y;
+} CxSnowCell;
 
 typedef void (*CxSnowTriFn)(void* user, const CxSnowTri* tri);
 typedef float (*CxSnowDepthFn)(void* user, float x, float y);
@@ -64,7 +70,7 @@ typedef struct CxSnowService
     int64_t (*ground_serial)(void);
     uint32_t (*ground_scene)(void);
     float (*ground_cell)(void);
-    int32_t (*ground_cells)(int32_t* xy, int32_t cap);
+    int32_t (*ground_cells)(CxSnowCell* out, int32_t cap);
     int32_t (*walk_faces)(void* user, CxSnowTriFn fn);
     int32_t (*tile_tris)(void* user, CxSnowTriFn fn);
     void (*focus)(float* xy);

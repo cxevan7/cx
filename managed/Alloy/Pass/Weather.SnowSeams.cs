@@ -126,7 +126,7 @@ internal static unsafe partial class Weather
         bool first = Press(t, 10, 12, 0.5f, 1f, 0.01f, Vector2.Zero, ref lo, ref hi);
         bool shallower = Press(t, 10, 12, 0.3f, 1f, 0.01f, Vector2.Zero, ref lo, ref hi);
         bool deeper = Press(t, 10, 12, 0.7f, 1f, 0.01f, Vector2.Zero, ref lo, ref hi);
-        check.Expect(first && !shallower && deeper && lo == 12 && hi == 12 && t[12 * TrackSize + 10].Depth == 0.7f,
+        check.Expect(first && !shallower && deeper && lo == 12 && hi == 12 && t.AsSpan(12 * TrackSize, TrackSize)[10].Depth == 0.7f,
             "a texel takes a press, keeps it over a shallower one and gives it to a deeper one, and marks its row");
     }
 }

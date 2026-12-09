@@ -184,10 +184,10 @@ internal sealed unsafe class PassHost : IPluginHostService
         if ((uint)uniform < (uint)e.Uniforms.Length) e.Staged[uniform] = new Vector4(x, y, z, w);
     }
 
-    /// <summary>For the self-check: drops every pass.</summary>
+    /// <summary>For the self-check: drops the passes it declared.</summary>
     internal static void ForgetSelfCheck()
     {
-        _s.Passes.Clear();
+        _s.Passes.RemoveAll(p => p.Plugin == "selfcheck");
         _s.Recording = -1;
     }
 }

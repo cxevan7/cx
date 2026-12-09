@@ -52,15 +52,15 @@ internal static unsafe class Ground
         long t0 = Stopwatch.GetTimestamp();
         s.Scene = sn->GroundScene();
         int n = sn->GroundCells(null, 0);
-        var xy = new int[Math.Max(2 * n, 2)];
-        fixed (int* p = xy) n = Math.Min(n, sn->GroundCells(p, n));
+        var cells = new CxSnowCell[Math.Max(n, 1)];
+        fixed (CxSnowCell* p = cells) n = Math.Min(n, sn->GroundCells(p, n));
         s.Cells = n;
         if (n == 0) { s.W = s.H = 0; s.Gen++; return; }
         int cx0 = int.MaxValue, cy0 = int.MaxValue, cx1 = int.MinValue, cy1 = int.MinValue;
         for (int i = 0; i < n; i++)
         {
-            cx0 = Math.Min(cx0, xy[2 * i]); cy0 = Math.Min(cy0, xy[2 * i + 1]);
-            cx1 = Math.Max(cx1, xy[2 * i]); cy1 = Math.Max(cy1, xy[2 * i + 1]);
+            cx0 = Math.Min(cx0, cells[i].X); cy0 = Math.Min(cy0, cells[i].Y);
+            cx1 = Math.Max(cx1, cells[i].X); cy1 = Math.Max(cy1, cells[i].Y);
         }
         // an area is at most 32x32 tiles; a wider span is a torn-down owner list, not ground to map
         if (cx1 - cx0 >= Layer.MaxCells || cy1 - cy0 >= Layer.MaxCells || cx0 < 0 || cy0 < 0) { s.W = s.H = 0; s.Gen++; return; }

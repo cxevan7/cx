@@ -11,6 +11,12 @@ public struct CxSnowTri
 }
 
 [StructLayout(LayoutKind.Sequential)]
+public struct CxSnowCell
+{
+    public int X, Y;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 public struct CxSnowStrideCtx
 {
     public uint Id;
@@ -30,7 +36,7 @@ public unsafe struct CxSnowService
     public delegate* unmanaged[Cdecl]<long> GroundSerial;
     public delegate* unmanaged[Cdecl]<uint> GroundScene;
     public delegate* unmanaged[Cdecl]<float> GroundCell;
-    public delegate* unmanaged[Cdecl]<int*, int, int> GroundCells;
+    public delegate* unmanaged[Cdecl]<CxSnowCell*, int, int> GroundCells;
     public delegate* unmanaged[Cdecl]<void*, delegate* unmanaged[Cdecl]<void*, CxSnowTri*, void>, int> WalkFaces;
     public delegate* unmanaged[Cdecl]<void*, delegate* unmanaged[Cdecl]<void*, CxSnowTri*, void>, int> TileTris;
     public delegate* unmanaged[Cdecl]<float*, void> Focus;
