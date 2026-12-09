@@ -145,7 +145,7 @@ internal static unsafe class Mask
     internal static string Under(MaskState m, Vector3 feet)
     {
         int t = TexelAt(m, feet.X, feet.Y);
-        if (t < 0) return $"you ({feet.X:F1}, {feet.Y:F1}, {feet.Z:F2}) are off the mask (origin {m.OriginX:F0}, {m.OriginY:F0})";
+        if (t < 0) return $"the focus ({feet.X:F1}, {feet.Y:F1}, {feet.Z:F2}) are off the mask (origin {m.OriginX:F0}, {m.OriginY:F0})";
         int tx = t % Side, ty = t / Side, reach = (int)(20f * TexelsPerM);
         float best = float.PositiveInfinity;
         for (int y = Math.Max(ty - reach, 0); y <= Math.Min(ty + reach, Side - 1); y++)
@@ -154,7 +154,7 @@ internal static unsafe class Mask
         string near = float.IsFinite(best) ? $"{best:F1} m" : "none within 20 m";
         string top = float.IsFinite(m.Top[t]) ? $"{m.Top[t]:F2}" : "no face";
         int surf = m.Surf.Length > t ? m.Surf[t] : -1;
-        return $"under you ({feet.X:F1}, {feet.Y:F1}, {feet.Z:F2}): surfacemat {surf}, face z {top}, "
+        return $"under the focus ({feet.X:F1}, {feet.Y:F1}, {feet.Z:F2}): surfacemat {surf}, face z {top}, "
              + $"{(m.Water[t] > 0.5f ? "water" : "not water")}; nearest water texel {near}";
     }
 

@@ -38,6 +38,8 @@ internal static unsafe class Plugin
         public readonly Sources.SourceState Src = new();
         public readonly Vector4[] Packed = new Vector4[Sim.ArrayLen];
         public readonly CxCreature[] Bodies = new CxCreature[Sim.MaxSources];
+        /// <summary>The focus point the last record read, for /wake's report.</summary>
+        public Vector2 Focus;
         public int BodyCount, SourceCount;
         /// <summary>The field: the image holding the latest state, its window cell and size, and whether it is flat.</summary>
         public int Cur = ImageA, Cells, WinX, WinY;
@@ -155,6 +157,7 @@ internal static unsafe class Plugin
         if (steps == 0) return;
         Vector2 focus;
         s.Sn->Focus((float*)&focus);
+        s.Focus = focus;
         (int wx, int wy) = Sim.WindowCell(focus, dx, cells);
         int shiftX = wx - s.WinX, shiftY = wy - s.WinY;
         bool restart = s.Flat || cells != s.Cells || Math.Abs(shiftX) >= cells || Math.Abs(shiftY) >= cells;
@@ -256,7 +259,19 @@ internal static unsafe class Plugin
         string field = s.Flat ? "the field is flat" : $"{s.Cells}x{s.Cells} cells at {Sim.Span / s.Cells * 100f:F0} cm, window at ({s.WinX}, {s.WinY})";
         return $"wake: {field}; {mask}; {s.BodyCount} body(ies) near, {s.SourceCount} source(s) last frame; "
              + $"{s.Src.Footfalls} footfall(s) ({s.Src.MadeUp} made up); {s.Steps} substep(s) over {s.Frames} frame(s); ice {s.Wa->Ice():F2}"
-             + (s.BodyCount > 0 && s.Mask.Water.Length > 0 ? "; " + Mask.Under(s.Mask, s.Bodies[0].Pos) : "");
+             + (s.Mask.Water.Length > 0 ? "; " + Mask.Under(s.Mask, FocusFeet(s)) : "");
+    }
+
+    /// <summary>The focus point, at the height of the body nearest it when one is held (NaN otherwise).</summary>
+    private static Vector3 FocusFeet(WakeState s)
+    {
+        float z = float.NaN, best = float.PositiveInfinity;
+        for (int i = 0; i < s.BodyCount; i++)
+        {
+            float d = Vector2.Distance(s.Focus, new Vector2(s.Bodies[i].Pos.X, s.Bodies[i].Pos.Y));
+            if (d < best) { best = d; z = s.Bodies[i].Pos.Z; }
+        }
+        return new Vector3(s.Focus, z);
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
