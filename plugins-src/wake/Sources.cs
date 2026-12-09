@@ -8,10 +8,10 @@ internal static class Sources
 {
     /// <summary>A footfall's ring train: how long it pumps the water and its peak forcing, m/s of surface, for a body of
     /// <see cref="RefRadius"/>; a run's is this many times that.</summary>
-    internal const float PulseSec = 0.3f, StepForcing = 0.5f, RunScale = 2.5f;
+    internal const float PulseSec = 0.3f, StepForcing = 1.5f, RunScale = 2.5f;
     /// <summary>A moving body's push, m/s of surface per m/s of its speed, the speed it counts up to, and the slowest move
     /// that stirs at all.</summary>
-    internal const float PushPerSpeed = 0.05f, MaxSpeed = 6f, MinSpeed = 0.25f;
+    internal const float PushPerSpeed = 0.15f, MaxSpeed = 6f, MinSpeed = 0.25f;
     /// <summary>Speed past which a body runs, m/s.</summary>
     internal const float RunSpeed = 3f;
     /// <summary>The body every size is relative to, its share that stirs, and the narrowest source, metres.</summary>
