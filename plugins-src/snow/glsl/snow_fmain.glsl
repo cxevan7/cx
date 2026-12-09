@@ -59,10 +59,16 @@ vec4 CxSnowLumps(vec2 p, float cells, float keep)
 /// How much of a lump field to keep at this pixel: gone before a lump would be under two pixels across.
 float CxSnowLumpFade(float pxPerM, float cells) { return 1.0 - smoothstep(0.25, 0.5, cells / max(pxPerM, 1e-3)); }
 
+/// The least up-share of a facet the layer draws: a steeper one is the grid hung from a ledge to the ground below
+/// (a bridge deck's side, a wall's foot), where no snow lies. A print's wall stays well under it.
+const float CX_SNOWL_SHEER = 0.25;
+
 void main()
 {
     // pixels per metre, taken before any discard so the quad's derivatives stay whole
     float pxPerM = 1.0 / max(max(fwidth(vWorld.x), fwidth(vWorld.y)), 1e-5);
+    vec3 facet = cross(dFdx(vWorld), dFdy(vWorld));
+    if (abs(facet.z) < CX_SNOWL_SHEER * length(facet)) discard;
     float kh = 1.0;
     if (uViz == 0)
     {
