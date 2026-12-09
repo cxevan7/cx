@@ -2,6 +2,7 @@ using System;
 using CX.Framework;
 using CX.Graphics.Rhi;
 using CX.Rhi;
+using CX.Services.Plugins.Host;
 
 namespace CX.Alloy;
 
@@ -15,7 +16,7 @@ internal static partial class Fsr
     /// <summary>What FSR holds across frames: the session's refusal, a pending history reset and the last size said. Replaced whole on context loss.</summary>
     private sealed class FsrState
     {
-        public string? Refused, DlssRefused;
+        public string? Refused, PluginRefused;
         public bool Reset = true, ScaleSaid;
         public (int, int, int, int) Said;
         public (int RenderW, int DisplayW, int Count) Phases;
@@ -27,8 +28,9 @@ internal static partial class Fsr
     /// refused it.</summary>
     internal static bool On => Post.Upscaler && _s.Refused == null && Post.Scale.V <= 1f;
 
-    /// <summary>DLSS is picked and nothing refused it this session; else the upscale is FSR's.</summary>
-    internal static bool UseDlss => Post.Aa.V == Post.AaDlss && _s.DlssRefused == null;
+    /// <summary>The plugin upscaler (cx.upscale) <c>post.aa</c> picks, loaded and not refused this session, or -1: the
+    /// upscale is then FSR's.</summary>
+    internal static int Plugin => _s.PluginRefused == null ? UpscaleHost.Find(Post.Aa.V) : -1;
 
     /// <summary>FSR's jitter sequence length for a <paramref name="renderW"/> frame on a <paramref name="displayW"/>
     /// display, as its library counts it, asked once per size.</summary>
@@ -43,8 +45,8 @@ internal static partial class Fsr
     /// <paramref name="dw"/> x <paramref name="dh"/>.</summary>
     internal static string Line(int rw, int rh, int dw, int dh) => $"PostStack: {Name} upscales the world from {rw}x{rh} to {dw}x{dh}";
 
-    /// <summary>The upscaler drawing: DLSS where it is picked and standing, else FSR 3.1.</summary>
-    private static string Name => UseDlss ? "DLSS" : "FSR 3.1";
+    /// <summary>The upscaler drawing: a plugin's where it is picked and standing, else FSR 3.1.</summary>
+    private static string Name => Plugin is int up and >= 0 ? UpscaleHost.Label(up) : "FSR 3.1";
 
     /// <summary>Say the upscale once per size, and once that a render scale above 1 leaves FSR off.</summary>
     internal static void Note(int rw, int rh, int dw, int dh, ExtenderLog log)
@@ -66,11 +68,11 @@ internal static partial class Fsr
     /// the frame goes back to TAA.</summary>
     internal static void Refuse(string why, ExtenderLog log)
     {
-        if (UseDlss)
+        if (Plugin is int up and >= 0)
         {
-            // DLSS stands down to FSR, not to TAA: the frame keeps an upscaler
-            _s.DlssRefused = why;
-            log.Always($"PostStack: DLSS is OFF for the session -- {why}. FSR 3.1 draws instead.");
+            // a plugin upscaler stands down to FSR, not to TAA: the frame keeps an upscaler
+            _s.PluginRefused = why;
+            log.Always($"PostStack: {UpscaleHost.Label(up)} is OFF for the session -- {why}. FSR 3.1 draws instead.");
             _s.Reset = true;
             return;
         }
@@ -83,7 +85,9 @@ internal static partial class Fsr
     /// <summary>The <c>post</c> panel's line: why FSR is off for the session, or empty.</summary>
     internal static string PanelLine()
         => _s.Refused != null ? $"FSR 3.1 is off for this session: {_s.Refused}."
-         : Post.Aa.V == Post.AaDlss && _s.DlssRefused != null ? $"DLSS is off for this session ({_s.DlssRefused}); FSR 3.1 draws instead."
+         : Post.Aa.V is Post.AaFsr or Post.AaSmaa or Post.AaOff ? ""
+         : _s.PluginRefused != null ? $"{UpscaleHost.Label(UpscaleHost.Find(Post.Aa.V))} is off for this session ({_s.PluginRefused}); FSR 3.1 draws instead."
+         : UpscaleHost.Find(Post.Aa.V) < 0 ? $"'{Post.Aa.V}' is not loaded (its plugin is off or missing); FSR 3.1 draws instead."
          : "";
 
     /// <summary>True once after the world edge: the next dispatch starts FSR's history over.</summary>

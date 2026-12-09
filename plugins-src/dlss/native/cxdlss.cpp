@@ -1,6 +1,7 @@
-// NVIDIA DLSS Super Resolution behind a flat C API for cx_managed (DirectPInvoke "cxdlss", Windows only): the NGX
-// device extensions to ask for, one context per render/display size, and its dispatch. Mirrors native/ffx/cxfsr.cpp.
-// NGX reaches Vulkan only through the gipa/gdpa it is handed, so like cxfsr this links no Vulkan loader.
+// NVIDIA DLSS Super Resolution behind a flat C API for the dlss plugin (cxdlss.dll beside cx_dlss.dll, Windows only):
+// the NGX extensions to ask for, one context per render/display size, and its dispatch. NGX (nvsdk_ngx_s.lib) links in
+// and loads nvngx_dlss.dll from beside this module. It reaches Vulkan only through the gipa/gdpa it is handed, so this
+// links no Vulkan loader.
 #include <vulkan/vulkan.h>
 #include <nvsdk_ngx_vk.h>
 #include <nvsdk_ngx_helpers_vk.h>
@@ -71,10 +72,16 @@ static NVSDK_NGX_PerfQuality_Value Mode(uint32_t renderW, uint32_t displayW)
     return NVSDK_NGX_PerfQuality_Value_UltraPerformance;
 }
 
+#ifdef _WIN32
+#define CXDLSS_API __declspec(dllexport)
+#else
+#define CXDLSS_API
+#endif
+
 extern "C" {
 
 // The instance and device extensions NGX asks for. Static lists; safe before any instance exists.
-int cxdlss_required(unsigned* instN, const char*** inst, unsigned* devN, const char*** dev)
+CXDLSS_API int cxdlss_required(unsigned* instN, const char*** inst, unsigned* devN, const char*** dev)
 {
     NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_RequiredExtensions(instN, inst, devN, dev);
     return NVSDK_NGX_SUCCEED(r) ? 0 : (int)r;
@@ -82,7 +89,7 @@ int cxdlss_required(unsigned* instN, const char*** inst, unsigned* devN, const c
 
 // NGX up on the host's device and DLSS asked for: 0 when available, else the NGX result or a CX code
 // (1 = DLSS not available on this GPU/driver, 2 = the driver needs an update).
-int cxdlss_init(const CxDlssDevice* d, const wchar_t* dataPath)
+CXDLSS_API int cxdlss_init(const CxDlssDevice* d, const wchar_t* dataPath)
 {
     if (s_device == d->device && s_caps) return 0;
     wcsncpy(s_dataPath, dataPath, sizeof s_dataPath / sizeof s_dataPath[0] - 1);
@@ -102,7 +109,7 @@ int cxdlss_init(const CxDlssDevice* d, const wchar_t* dataPath)
 
 // A DLSS context for render frames up to maxW x maxH into displayW x displayH, recorded into cmd (the caller submits
 // it and waits before the first dispatch).
-int cxdlss_create(VkCommandBuffer cmd, uint32_t maxW, uint32_t maxH, uint32_t displayW, uint32_t displayH, void** out)
+CXDLSS_API int cxdlss_create(VkCommandBuffer cmd, uint32_t maxW, uint32_t maxH, uint32_t displayW, uint32_t displayH, void** out)
 {
     *out = nullptr;
     if (!s_caps) return 3;
@@ -128,7 +135,7 @@ int cxdlss_create(VkCommandBuffer cmd, uint32_t maxW, uint32_t maxH, uint32_t di
     return 0;
 }
 
-int cxdlss_dispatch(void* ctx, const CxDlssDispatch* d)
+CXDLSS_API int cxdlss_dispatch(void* ctx, const CxDlssDispatch* d)
 {
     CxDlss* c = (CxDlss*)ctx;
     if (!c || !s_caps) return 3;
@@ -152,7 +159,7 @@ int cxdlss_dispatch(void* ctx, const CxDlssDispatch* d)
 }
 
 // The context goes; the last one out shuts NGX down on its device.
-void cxdlss_destroy(void* ctx)
+CXDLSS_API void cxdlss_destroy(void* ctx)
 {
     CxDlss* c = (CxDlss*)ctx;
     if (!c) return;
@@ -162,7 +169,7 @@ void cxdlss_destroy(void* ctx)
 }
 
 // NGX off the device: the caller has waited for the device to idle and released every context.
-void cxdlss_shutdown(void)
+CXDLSS_API void cxdlss_shutdown(void)
 {
     if (s_caps) { NVSDK_NGX_VULKAN_DestroyParameters(s_caps); s_caps = nullptr; }
     if (s_device) { NVSDK_NGX_VULKAN_Shutdown1(s_device); s_device = VK_NULL_HANDLE; }
