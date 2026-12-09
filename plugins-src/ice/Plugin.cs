@@ -91,7 +91,8 @@ internal static unsafe class Plugin
     {
         Vector4 p = Shown(_s.Amount, Cx.GetFloat(_s.Strength), _s.Snow, Cx.GetFloat(_s.Cracks), Cx.GetFloat(_s.SnowOn));
         _s.Shader->SetParam(_s.Param, p.X, p.Y, p.Z, p.W);
-        _s.Water->SetIce(Cx.Self, _s.Amount);
+        // the freeze as drawn: with the strength row down the water is open, and Wake and the weather must see that
+        _s.Water->SetIce(Cx.Self, p.X);
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
