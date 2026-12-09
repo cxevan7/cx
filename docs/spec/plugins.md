@@ -95,6 +95,7 @@ server the player is on and swaps when they reach another, starting at the knob'
 | `frame.postpresent` | `CxFrameCtx` | after the present |
 | `area.loaded` | `CxAreaCtx` | after an area finishes loading, per-server rows already swapped |
 | `model.parsed` | `CxModelCtx` (`sdk/services/cx_model.h`) | after a model parses, before the cache files it; loader thread |
+| `frame.compute` | `CxPassRec` (`sdk/services/cx_pass.h` v2) | a plugin's compute step, after the light clusters and before the depth prepass; never in a capture. Declared with `cx.pass` `compute()`, not `on` ([wake.md](plugins/wake.md)) |
 
 A BEFORE callback returning `CX_SKIP` skips the work and any REPLACE. A point takes one REPLACE. Each point holds up
 to 16 callbacks per phase.
@@ -117,6 +118,10 @@ Each is `managed/Alloy/Shaders/cx_plug_<slot>.glsl`; its head comment is the con
 | `wlook` | `void CxPlugWaterLook(CxDraw d, vec3 V, inout vec3 N, inout vec3 albedo, inout float film, inout float filmRough, inout float filmF0)` | lit |
 | `water` | `CxPlugWaterNormal`, `CxPlugWaterAlpha`, `CxPlugWaterSpec`, `CxPlugWaterShore` | owned water |
 | `tblend` | `vec3 CxPlugTileBlend(ivec2 px, vec2 size)` | reflection history (parameters loose) |
+| `wake` | `vec3 CxPlugWakeNormal(vec3 N, vec2 surf, vec3 surfN, out float foam)`, `vec3 CxPlugWakeFoam(vec3 lit, float foam, float ice, vec3 light)` | owned water; `plugins-src/wake` fills it ([wake.md](plugins/wake.md)) |
 
 The per-draw data these slots read is the record's look lanes (`CxDraw.leaf.xy`), filled by the one classifier a
 plugin registers through `cx.look` (`sdk/services/cx_look.h`).
+
+A slot may also sample the one image a `cx.pass` v2 compute step publishes, through `#include "cx_plug_images.glsl"`
+(`CX_PLUG_IMAGE_<NAME>`, unit 28), and the creatures near a point come from `cx.creature` (`sdk/services/cx_creature.h`).
