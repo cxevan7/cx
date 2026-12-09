@@ -7,7 +7,7 @@ using CX.Services.Camera;
 namespace CX.Alloy;
 
 /// <summary>Fork-owned: which trigger prisms are area transitions. The engine files every trigger's prism in its
-/// highlight bucket, generic ones too, so the always-on tint asks the client's own <c>CNWCTrigger</c> instead: its
+/// highlight bucket, generic ones too, so <c>cx.highlight</c> asks the client's own <c>CNWCTrigger</c> instead: its
 /// <c>areaTransition</c> flag (unset on a trap), the flag the interact service reads. A prism is tied to its trigger
 /// by payload (the trigger's id or pointer) or, failing that, by the outline's box.</summary>
 internal static unsafe partial class TriggerHighlight
@@ -34,11 +34,12 @@ internal static unsafe partial class TriggerHighlight
     private const long RescanMs = 1000;
     private const byte TypeTrigger = 7;  // not-an-offset: TabTargetCore.TypeTrigger, the object type enum
 
-    /// <summary>Is <paramref name="t"/> an area transition? Unknown prisms stay dark until their trigger resolves.</summary>
-    private static bool IsTransition(Db.DbTriggers.Entry t)
+    /// <summary>Is <paramref name="t"/> an area transition (1), another trigger (-1) or not yet known (0)? An unknown
+    /// prism is asked about again, at most once a second: its trigger may not have arrived yet.</summary>
+    internal static sbyte Transition(Db.DbTriggers.Entry t)
     {
         if (t.Transition == 0) Resolve();
-        return t.Transition > 0;
+        return t.Transition;
     }
 
     /// <summary>Resolves every unresolved prism against the current area's triggers, at most once a second.</summary>
