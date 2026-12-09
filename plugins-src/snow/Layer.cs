@@ -302,12 +302,13 @@ internal static class Layer
         return (uint)tx < (uint)w && (uint)ty < (uint)h ? map[ty * w + tx].Share : 0f;
     }
 
-    /// <summary>The ground texel under (<paramref name="x"/>, <paramref name="y"/>), nearest; false off the map.</summary>
-    internal static bool TexelAt(GroundTexel[] map, int w, int h, float ox, float oy, float x, float y, out GroundTexel t)
+    /// <summary>The ground texel under (<paramref name="x"/>, <paramref name="y"/>), nearest, and its index; false off the map.</summary>
+    internal static bool TexelAt(GroundTexel[] map, int w, int h, float ox, float oy, float x, float y, out GroundTexel t, out int at)
     {
         int tx = (int)MathF.Floor((x - ox) * GroundTexelsPerM), ty = (int)MathF.Floor((y - oy) * GroundTexelsPerM);
         bool on = (uint)tx < (uint)w && (uint)ty < (uint)h;
-        t = on ? map[ty * w + tx] : default;
+        at = on ? ty * w + tx : -1;
+        t = on ? map[at] : default;
         return on;
     }
 }

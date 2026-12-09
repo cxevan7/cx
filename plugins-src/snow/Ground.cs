@@ -14,6 +14,8 @@ internal static unsafe class Ground
     internal sealed class GroundState
     {
         public GroundTexel[] Map = [];
+        /// <summary>Each texel's walkmesh height before the drawn ground lifted it, for /snow's report.</summary>
+        public float[] Walk = [];
         public int W, H;
         public float OriginX, OriginY;
         public long BuiltFrom = -1, Pending = -1, PendingAt, Gen;
@@ -74,10 +76,11 @@ internal static unsafe class Ground
         b.Drawn = new float[w * h]; b.None = new byte[w * h];
         Array.Fill(b.Drawn, float.NegativeInfinity);
         sn->TileTris(null, &OnTileTri);
+        var walk = (float[])b.Height.Clone();
         int lifted = Layer.Lift(b.Height, b.Drawn, w, h);
         var pairs = new GroundTexel[w * h];
         s.Snowable = Layer.Settle(b.Height, b.Snow, w, h, Layer.EdgeM * Layer.GroundTexelsPerM, pairs);
-        s.Map = pairs; s.W = w; s.H = h; s.OriginX = b.Ox; s.OriginY = b.Oy; s.Faces = b.Faces;
+        s.Map = pairs; s.Walk = walk; s.W = w; s.H = h; s.OriginX = b.Ox; s.OriginY = b.Oy; s.Faces = b.Faces;
         s.Gen++;
         b.Height = b.Drawn = []; b.Snow = b.None = [];
         Cx.Log($"ground map {w}x{h} at {1f / Layer.GroundTexelsPerM:F2} m from {n} walkmesh cell(s), {s.Faces} face(s), "
