@@ -80,7 +80,8 @@ internal sealed record PluginManifest(string Id, string Version, string Name, st
         foreach (JsonElement h in arr.EnumerateArray())
         {
             string? n = h.ValueKind == JsonValueKind.String ? h.GetString() : null;
-            if (n == null || !HelperName(n) || n == library || n == "plugin.json" || names.Contains(n))
+            if (n == null || !HelperName(n) || string.Equals(n, library, StringComparison.OrdinalIgnoreCase)
+                || names.Contains(n, StringComparer.OrdinalIgnoreCase))   // one file on Windows whatever its case
             { why = "a helper must be a .dll, .so, .onnx or .bin file name in the plugin's own folder, named once and not the library"; return null; }
             names.Add(n);
         }
@@ -156,12 +157,12 @@ internal sealed record PluginManifest(string Id, string Version, string Name, st
         return ext.Length > 0 && s.Length > ext.Length && Word(s[..^ext.Length].Replace('_', 'a'), 1, 32, digits: true);
     }
 
-    /// <summary>A bare helper file name: a lowercase letter, then lowercase letters, digits, '_', '-' or '.', and a
-    /// .dll, .so, .onnx or .bin ending; no folder and no dot-dot.</summary>
+    /// <summary>A bare helper file name: a letter, then letters, digits, '_', '-' or '.', and a lowercase .dll, .so,
+    /// .onnx or .bin ending; no folder and no dot-dot. Case is allowed because vendors ship names like DirectML.dll.</summary>
     internal static bool HelperName(string s)
     {
-        if (s.Length is < 2 or > 64 || s[0] is < 'a' or > 'z' || s.Contains("..", StringComparison.Ordinal)) return false;
-        foreach (char c in s) if (c is not ((>= 'a' and <= 'z') or (>= '0' and <= '9') or '_' or '-' or '.')) return false;
+        if (s.Length is < 2 or > 64 || !char.IsAsciiLetter(s[0]) || s.Contains("..", StringComparison.Ordinal)) return false;
+        foreach (char c in s) if (!char.IsAsciiLetterOrDigit(c) && c is not ('_' or '-' or '.')) return false;
         return s.EndsWith(".dll", StringComparison.Ordinal) || s.EndsWith(".so", StringComparison.Ordinal)
             || s.EndsWith(".onnx", StringComparison.Ordinal) || s.EndsWith(".bin", StringComparison.Ordinal);
     }

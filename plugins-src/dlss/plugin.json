@@ -4,5 +4,9 @@
   "kind": "native",
   "name": "NVIDIA DLSS",
   "license": "MIT; NVIDIA DLSS SDK licence",
-  "library": "cx_dlss.dll"
+  "library": "cx_dlss.dll",
+  "helpers": [
+    "cxdlss.dll",
+    "nvngx_dlss.dll"
+  ]
 }

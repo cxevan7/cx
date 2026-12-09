@@ -37,8 +37,8 @@ internal static unsafe class NativeHostSelfCheck
         const string head = "\"id\": \"snow\", \"version\": \"1.0.0\", \"kind\": \"native\", \"name\": \"Snow\", \"license\": \"MIT\"";
         PluginManifest? m = PluginManifest.Parse(Encoding.UTF8.GetBytes("{" + head + ", \"library\": \"cx_snow.dll\"}"), out string why);
         check.Expect(m is { Kind: PluginManifest.KindNative, Library: "cx_snow.dll" }, $"a native manifest reads ({why})");
-        m = PluginManifest.Parse(Encoding.UTF8.GetBytes("{" + head + ", \"library\": \"cx_dlss.dll\", \"helpers\": [\"cxdlss.dll\", \"nvngx_dlss.dll\", \"esr-x4.onnx\"]}"), out why);
-        check.Expect(m?.Helpers is ["cxdlss.dll", "nvngx_dlss.dll", "esr-x4.onnx"], $"a native manifest's helpers read ({why})");
+        m = PluginManifest.Parse(Encoding.UTF8.GetBytes("{" + head + ", \"library\": \"cx_dlss.dll\", \"helpers\": [\"cxdlss.dll\", \"nvngx_dlss.dll\", \"DirectML.dll\", \"esr-x4.onnx\"]}"), out why);
+        check.Expect(m?.Helpers is ["cxdlss.dll", "nvngx_dlss.dll", "DirectML.dll", "esr-x4.onnx"], $"a native manifest's helpers read ({why})");
         (string Json, string Why)[] refused =
         [
             ("{" + head + "}", "library must"),
