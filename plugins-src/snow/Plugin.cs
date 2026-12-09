@@ -22,12 +22,19 @@ internal static unsafe class Plugin
         public CxWeatherService* Wx;
         public CxSnowService* Sn;
         public CxPassService* Ps;
+        /// <summary>cx.creature, for /snow's report of the body under the focus; null on a CX without it.</summary>
+        public CxCreatureService* Cr;
         public int StandIn = -1, StandDepth = -1, BuildSec = -1, Slot = -1;
         public int Pass = -1;
         public bool Said;
         public readonly Layer.FillState Fill = new();
         public readonly Ground.GroundState Ground = new();
         public readonly Wade.StrideState Strides = new();
+        /// <summary>/snow's stride books: footfalls heard, those that joined a stride, furrows ploughed, the last furrow's
+        /// depth (share of the layer) and the depth the last stride read.</summary>
+        public int Heard, Joined, Ploughed;
+        public float LastFurrow, LastLayer;
+        public readonly CxCreature[] Near = new CxCreature[8];
         /// <summary>The stride being ploughed: its clock and focus, for the press callback.</summary>
         public float PressNow;
         public Vector2 PressFocus;
@@ -42,6 +49,7 @@ internal static unsafe class Plugin
         _s.Wx = Cx.Service<CxWeatherService>("cx.weather", 1);
         _s.Sn = Cx.Service<CxSnowService>("cx.snow", 1);
         _s.Ps = Cx.Service<CxPassService>("cx.pass", 1);
+        _s.Cr = Cx.Service<CxCreatureService>("cx.creature", 1);
         if (_s.Wx == null || _s.Sn == null || _s.Ps == null) { Cx.Log("this CX lacks cx.weather, cx.snow or cx.pass -- not loaded"); return 1; }
         DeclareKnobs();
         if (Cx.On("cx.weather.surface", CxAbi.After, &OnSurface) < 0 || Cx.On("cx.weather.edge", CxAbi.After, &OnEdge) < 0
@@ -166,9 +174,14 @@ internal static unsafe class Plugin
     {
         var c = (CxSnowStrideCtx*)ctx;
         var body = new Vector2(c->X, c->Y);
+        _s.Heard++;
         if (!Wade.Step(_s.Strides, c->Id, body, c->Now, c->Open != 0, out Vector2 from) || c->Printable == 0) return CxAbi.Continue;
-        float depth = Wade.DepthIn(_s.Sn->Depth());
+        _s.Joined++;
+        _s.LastLayer = _s.Sn->Depth();
+        float depth = Wade.DepthIn(_s.LastLayer);
         if (depth <= 0f) return CxAbi.Continue;
+        _s.Ploughed++;
+        _s.LastFurrow = depth;
         float half = Wade.HalfWidth(c->Wide, c->Span);
         _s.PressNow = c->Now;
         _s.PressFocus = new Vector2(c->FocusX, c->FocusY);
@@ -244,7 +257,29 @@ internal static unsafe class Plugin
         string server = slot <= 0 ? "server depth: off (local snow)"
             : $"server slot {slot} = {(_s.Wx->ScriptableInt(slot, &cm) != 0 ? $"{cm} cm" : "unresolved")}, drawn {_s.Fill.ServerM * 100f:F1} cm, "
               + $"{(Stopwatch.GetTimestamp() - _s.Fill.SnapTicks) / (float)Stopwatch.Frequency:F0} s since arrival";
-        return $"{layer}; {server}";
+        return $"{layer}; {server}; {Strides()}; {Under(depth)}";
+    }
+
+    /// <summary>The wading books: whether footfalls reach the plugin, join into strides and plough.</summary>
+    private static string Strides()
+        => $"strides: {_s.Heard} footfalls, {_s.Joined} joined, {_s.Ploughed} ploughed (last furrow {_s.LastFurrow * 100f:F0}% of "
+         + $"{_s.LastLayer * 100f:F1} cm), published depth {_s.Sn->Depth() * 100f:F1} cm";
+
+    /// <summary>The body nearest the focus: its feet against the ground map under it and the layer's top there.</summary>
+    private static string Under(float depth)
+    {
+        Ground.GroundState g = _s.Ground;
+        if (_s.Cr == null || g.W == 0) return "under the focus: no cx.creature or no ground map";
+        Vector2 focus;
+        _s.Sn->Focus((float*)&focus);
+        int n;
+        fixed (CxCreature* b = _s.Near) n = _s.Cr->Nearby(focus.X, focus.Y, 3f, b, _s.Near.Length);
+        if (n <= 0) return "under the focus: no body within 3 m";
+        Vector3 feet = _s.Near[0].Pos;
+        if (!Layer.TexelAt(g.Map, g.W, g.H, g.OriginX, g.OriginY, feet.X, feet.Y, out GroundTexel t)) return "under the focus: off the ground map";
+        float top = t.Z + depth * t.Share;
+        return $"under the focus: feet z {feet.Z:F2}, ground map z {t.Z:F2} (snow share {t.Share:F2}), layer top {top:F2} "
+             + $"= {(top - feet.Z) * 100f:F0} cm over the feet";
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
