@@ -103,7 +103,7 @@ internal static unsafe class SnowServicesSelfCheck
     private static void Pass(Checker check, int self)
     {
         var t = (CxPassTable*)new PassHost().Table("selfcheck");
-        check.Expect(t->Version == 1 && t->Size == (uint)sizeof(CxPassTable), "cx.pass says its version and size");
+        check.Expect(t->Version == 2 && t->Size == (uint)sizeof(CxPassTable), "cx.pass says its version and size");
         check.Expect(Declare(t, self, "Bad Name", "after.deferred_lights") == -1 && Declare(t, self, "fix", "after.deferred_lights", 17) == -1
                      && Declare(t, self, "fix", "after.deferred_lights", 1, "1bad") == -1, "a bad name, too many uniforms or a bad sampler is refused");
         check.Expect(Declare(t, self, "fix", "before.everything") == -2, "an unknown insertion point is refused");

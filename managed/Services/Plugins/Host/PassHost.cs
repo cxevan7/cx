@@ -38,19 +38,29 @@ internal unsafe struct CxPassTable
     public delegate* unmanaged[Cdecl]<int, int, int, int, void*, long, void> Image;
     public delegate* unmanaged[Cdecl]<CxPassRec*, int, float, float, float, float, void> Set;
     public delegate* unmanaged[Cdecl]<CxPassRec*, int, int> Draw;
+    // version 2: the compute step
+    public delegate* unmanaged[Cdecl]<int, CxComputeDesc*, int> Compute;
+    public delegate* unmanaged[Cdecl]<int, int, void*, long, int> Upload;
+    public delegate* unmanaged[Cdecl]<CxPassRec*, System.Numerics.Vector4*, int, int> SetArray;
+    public delegate* unmanaged[Cdecl]<CxPassRec*, int, int, int> Bind;
+    public delegate* unmanaged[Cdecl]<CxPassRec*, int, int, int, int> Dispatch;
+    public delegate* unmanaged[Cdecl]<int, int, byte*, int> Publish;
+    public delegate* unmanaged[Cdecl]<CxPassRec*, int, int> Show;
 }
 
 /// <summary>The <c>cx.pass</c> service: a plugin's own Vulkan pass at a named point of the frame. This class keeps what
 /// each plugin declared and what it staged; the renderer builds and records the passes
-/// (<c>AlloyRenderer.VkPluginPasses</c>), calling each one's record callback at its point.</summary>
-internal sealed unsafe class PassHost : IPluginHostService
+/// (<c>AlloyRenderer.VkPluginPasses</c>, <c>AlloyRenderer.VkPluginComputes</c>), calling each one's record callback at
+/// its point. Version 2 appends the compute step (PassHost.Compute.cs).</summary>
+internal sealed unsafe partial class PassHost : IPluginHostService
 {
     public string Name => "cx.pass";
-    public uint Version => 1;
+    public uint Version => 2;
 
-    /// <summary>The insertion points, by index; <see cref="AfterDeferredLights"/> is the first.</summary>
-    internal static readonly string[] Points = ["after.deferred_lights"];
-    internal const int AfterDeferredLights = 0;
+    /// <summary>The insertion points, by index; <see cref="AfterDeferredLights"/> takes draw passes,
+    /// <see cref="FrameCompute"/> compute steps.</summary>
+    internal static readonly string[] Points = ["after.deferred_lights", "frame.compute"];
+    internal const int AfterDeferredLights = 0, FrameCompute = 1;
     /// <summary>cx_pass.h: inputs, image formats, and the most uniforms and passes.</summary>
     internal const int InputLit = 0x1;
     internal const int FormatR32F = 1, FormatRg32F = 2, FormatRgba32F = 3;
@@ -71,6 +81,8 @@ internal sealed unsafe class PassHost : IPluginHostService
         public float[] Texels = [];
         public int ImageW, ImageH, ImageFormat;
         public long ImageGen = -1;
+        /// <summary>A compute step's own state; null for a draw pass.</summary>
+        public ComputeEntry? Compute;
     }
 
     private sealed class PassHostState
@@ -79,6 +91,9 @@ internal sealed unsafe class PassHost : IPluginHostService
         /// <summary>The pass whose record callback is running, or -1: set and draw answer only it.</summary>
         public int Recording = -1;
         public CxPassTable* Table;
+        /// <summary>The one published image (v2): its pass, or -1, and the name its sampler is declared under.</summary>
+        public int PublishedPass = -1;
+        public string PublishedName = "", PublishedSampler = "";
     }
 
     private static readonly PassHostState _s = new();
@@ -110,6 +125,7 @@ internal sealed unsafe class PassHost : IPluginHostService
         t->Image = &HImage;
         t->Set = &HSet;
         t->Draw = &AlloyRenderer.PluginPassDraw;
+        FillCompute(t);
         _s.Table = t;
         return t;
     }
@@ -142,7 +158,7 @@ internal sealed unsafe class PassHost : IPluginHostService
         for (int i = 0; i < uniforms.Length; i++)
             if (!Ident(uniforms[i] = Str(d->Uniforms[i]))) return -1;
         int at = Array.IndexOf(Points, point);
-        if (at < 0) return -2;
+        if (at is < 0 or FrameCompute) return -2;
         foreach (PassEntry p in _s.Passes)
             if (p.Plugin == id && p.Point == at) return -3;
         if (_s.Passes.Count == MaxPasses) return -3;
@@ -187,6 +203,11 @@ internal sealed unsafe class PassHost : IPluginHostService
     /// <summary>For the self-check: drops the passes it declared.</summary>
     internal static void ForgetSelfCheck()
     {
+        if ((uint)_s.PublishedPass < (uint)_s.Passes.Count && _s.Passes[_s.PublishedPass].Plugin == "selfcheck")
+        {
+            _s.PublishedPass = -1;
+            _s.PublishedName = _s.PublishedSampler = "";
+        }
         _s.Passes.RemoveAll(p => p.Plugin == "selfcheck");
         _s.Recording = -1;
     }

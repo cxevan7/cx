@@ -67,10 +67,11 @@ internal sealed unsafe class ShaderHost : IPluginHostService
         return t;
     }
 
-    /// <summary>ShaderSource's seam: a plugin's text for a slot library, or the generated parameter library.</summary>
+    /// <summary>ShaderSource's seam: a plugin's text for a slot library, or the generated parameter or image library.</summary>
     internal static bool TryRead(string name, out string text)
     {
         if (name == ParamsLibrary) { text = ParamsText(); return true; }
+        if (name == PassHost.ImagesLibrary) { text = PassHost.ImagesText(); return true; }   // cx.pass v2's published image
         if (_s.Slots.TryGetValue(name, out var slot)) { text = slot.Text; return true; }
         text = "";
         return false;
