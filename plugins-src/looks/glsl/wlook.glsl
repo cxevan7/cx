@@ -1,8 +1,8 @@
 // looks: water on painted water (cx.shader slot "wlook", lit stage, after decode.glsl). Painted water (code
 // CX_WATER_LOOK) takes a water layer over its paint -- moving ripples on the normal, the standing-water film the
 // reflection passes already draw, and the rain's rings on it. CX_PLUG_LOOKPAINT.x is its strength, CX_PLUG_LOOKWATER.z
-// the ripples and .w the shine. Its ice is the icepaint slot's (CxPlugIcePaintCover/Albedo, filled by the ice
-// plugin), open by default.
+// the ripples and .w the shine. Its ice is the icepaint slot's (CxPlugIcePaintCover/Surface/Albedo, filled by the
+// ice plugin), open by default.
 #include "cx_plug_params.glsl"
 
 void CxPlugWaterLook(CxDraw d, vec3 V, inout vec3 N, inout vec3 albedo, inout float film, inout float filmRough,
@@ -43,6 +43,8 @@ void CxPlugWaterLook(CxDraw d, vec3 V, inout vec3 N, inout vec3 albedo, inout fl
     // the head-on reflection raised toward a mirror, as on real water; ice and frost give it up
     filmF0 = shine * 0.5 * surf * (1.0 - wlIce);
     film *= 1.0 - 0.8 * wlFrost;
+    // cx_plug_icepaint: solid ice's own normal and sheen over that
+    CxPlugIcePaintSurface(vWorld, wlCover, N, film, filmRough);
     // the bed seen through water: darker and richer than the dry paint, since the water absorbs what it does not reflect
     vec3 wlBed = albedo;
     albedo = CxWetSoak(albedo, 0.5 * surf) * mix(1.0, 0.45, surf);

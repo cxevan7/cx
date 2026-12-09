@@ -81,6 +81,6 @@ Saved as `plugin_looks.<key>`; none was a per-server row.
 ## What CX keeps
 
 - `uContactOk` gates the contact term. It requires shadows on, a depth prepass, no capture, and a full viewport.
-- `uWxIce` is the shown ice (`cx.water`'s ice, set by a plugin), 0 in a capture. The looks `wlook` text freezes through the `icepaint` slot (`CxPlugIcePaintCover`/`CxPlugIcePaintAlbedo`), so painted water stays open unless the ice plugin is loaded.
+- `uWxIce` is the shown ice (`cx.water`'s ice, set by a plugin), 0 in a capture. The looks `wlook` text freezes through the `icepaint` slot (`CxPlugIcePaintCover`/`CxPlugIcePaintSurface`/`CxPlugIcePaintAlbedo`), so painted water stays open unless the ice plugin is loaded.
 - The reflection history pass's `uCapture` and `uCurVp`.
 - The look lanes on lit scenery records only; a creature's, an effect's or an unlit part's lanes are 0.
