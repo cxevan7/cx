@@ -45,6 +45,8 @@ internal sealed unsafe class CreatureHost : IPluginHostService
     internal const float SameSampleSec = 0.001f;
     /// <summary>The hit box's half-size a body's radius is clamped to, metres.</summary>
     internal const float MinRadius = 0.1f, MaxRadius = 6f;
+    /// <summary>The most creatures one query lists: a larger cap is clamped.</summary>
+    internal const int MaxList = 64;
 
     /// <summary>One body's last sample.</summary>
     private struct Sample
@@ -58,6 +60,8 @@ internal sealed unsafe class CreatureHost : IPluginHostService
     {
         public readonly Sample[] Samples = new Sample[Buckets];
         public int[] Candidates = new int[1024];
+        /// <summary>Each listed creature's hit box so far, its parts' union, by list slot.</summary>
+        public readonly Vector3[] Lo = new Vector3[MaxList], Hi = new Vector3[MaxList];
         public CxCreatureTable* Table;
     }
 
@@ -85,6 +89,7 @@ internal sealed unsafe class CreatureHost : IPluginHostService
     /// <paramref name="at"/>, the nearest kept when there are more. Hot: no allocation past the candidate list's rare growth.</summary>
     internal static int Nearby(Vector2 at, float radius, CxCreature* out_, int cap, long now)
     {
+        cap = Math.Min(cap, MaxList);
         DbId scene = AlloyRenderer._dbPassScene;
         if (!SceneDb.Scenes.Valid(scene)) return 0;
         int n = 0;
@@ -110,12 +115,24 @@ internal sealed unsafe class CreatureHost : IPluginHostService
         return n;
     }
 
-    /// <summary>Object <paramref name="o"/> into the list when it is a creature body in range: appended while there is
-    /// room, else in place of the farthest one held when it is nearer.</summary>
+    /// <summary>Object <paramref name="o"/>'s creature into the list when it is a visible part of one in range: appended
+    /// while there is room, else in place of the farthest one held when it is nearer. A creature built of parts (body,
+    /// head, armour, a held weapon) is listed once, at its root's position, its hit box the union of the parts seen.</summary>
     private static void Visit(int o, DbId scene, Vector2 at, float radius, CxCreature* out_, int cap, ref int n, long now)
     {
-        if (!Body(o, scene)) return;
-        Vector3 p = SceneDb.ObjPos[o];
+        int root = Part(o, scene);
+        if (root < 0) return;
+        Vector3 lo = SceneDb.HitObjBMin[o], hi = SceneDb.HitObjBMax[o];
+        uint id = SceneDb.Objects.IdAt(root).Value;
+        for (int k = 0; k < n; k++)
+        {
+            if (out_[k].Id != id) continue;
+            _s.Lo[k] = Vector3.Min(_s.Lo[k], lo);
+            _s.Hi[k] = Vector3.Max(_s.Hi[k], hi);
+            Size(ref out_[k], _s.Lo[k], _s.Hi[k]);
+            return;
+        }
+        Vector3 p = SceneDb.ObjPos[root];
         float d2 = Vector2.DistanceSquared(new Vector2(p.X, p.Y), at);
         if (!(d2 <= radius * radius)) return;
         int slot = n;
@@ -131,25 +148,39 @@ internal sealed unsafe class CreatureHost : IPluginHostService
             if (slot < 0) return;
         }
         else n++;
-        Vector3 lo = SceneDb.HitObjBMin[o], hi = SceneDb.HitObjBMax[o];
-        uint id = SceneDb.Objects.IdAt(o).Value;
-        out_[slot] = new CxCreature
-        {
-            Id = id, Pos = p, Vel = Velocity(id, p, now, out bool fresh), Flags = fresh ? FlagFresh : 0,
-            Radius = Math.Clamp(MathF.Max(hi.X - lo.X, hi.Y - lo.Y) * 0.5f, MinRadius, MaxRadius), Height = MathF.Max(hi.Z - lo.Z, 0f),
-        };
+        _s.Lo[slot] = lo;
+        _s.Hi[slot] = hi;
+        out_[slot] = new CxCreature { Id = id, Pos = p, Vel = Velocity(id, p, now, out bool fresh), Flags = fresh ? FlagFresh : 0 };
+        Size(ref out_[slot], lo, hi);
     }
 
-    /// <summary>Is object <paramref name="o"/> a creature's body in <paramref name="scene"/>: a live, visible model that hangs
-    /// from nothing (a head or a held weapon is a part of one), with a hit box.</summary>
-    private static bool Body(int o, DbId scene)
+    /// <summary>A listed creature's radius and height from its hit box so far.</summary>
+    private static void Size(ref CxCreature c, Vector3 lo, Vector3 hi)
     {
-        if (!SceneDb.Objects.LiveAt(o) || SceneDb.ObjScene[o].Value != scene.Value) return false;
-        ObjFlag f = SceneDb.ObjFlags[o];
-        if ((f & ObjFlag.Creature) == 0 || (f & (ObjFlag.Tile | ObjFlag.Sky | ObjFlag.Gui)) != 0) return false;
-        if (SceneDb.ObjKindOf[o] != ObjKind.Model || !SceneDb.ObjVisible[o] || SceneDb.Objects.Valid(SceneDb.ObjAttachTo[o])) return false;
-        return SceneDb.HitObjBMin[o].X <= SceneDb.HitObjBMax[o].X;
+        c.Radius = Math.Clamp(MathF.Max(hi.X - lo.X, hi.Y - lo.Y) * 0.5f, MinRadius, MaxRadius);
+        c.Height = MathF.Max(hi.Z - lo.Z, 0f);
     }
+
+    /// <summary>The creature object <paramref name="o"/> is a drawn part of in <paramref name="scene"/> -- itself or up
+    /// its attachment chain to the one the game called SetExternalDataType on, as AlloyRenderer's CreatureObj walks it --
+    /// or -1: a live, visible model with a hit box, of a creature that hangs from nothing (a rider's mount lists it).</summary>
+    private static int Part(int o, DbId scene)
+    {
+        if (!SceneDb.Objects.LiveAt(o) || SceneDb.ObjScene[o].Value != scene.Value) return -1;
+        if ((SceneDb.ObjFlags[o] & (ObjFlag.Tile | ObjFlag.Sky | ObjFlag.Gui)) != 0) return -1;
+        if (SceneDb.ObjKindOf[o] != ObjKind.Model || !SceneDb.ObjVisible[o] || !(SceneDb.HitObjBMin[o].X <= SceneDb.HitObjBMax[o].X)) return -1;
+        DbId c = SceneDb.Objects.IdAt(o);
+        for (int hop = 0; hop < MaxHops && SceneDb.Objects.Valid(c); hop++)
+        {
+            if ((SceneDb.ObjFlags[c.Index] & ObjFlag.Creature) != 0)
+                return SceneDb.ObjScene[c.Index].Value == scene.Value && !SceneDb.Objects.Valid(SceneDb.ObjAttachTo[c.Index]) ? c.Index : -1;
+            c = SceneDb.ObjAttachTo[c.Index];
+        }
+        return -1;
+    }
+
+    /// <summary>Attachment hops walked from a part to its creature, as the renderer's own walk takes.</summary>
+    private const int MaxHops = 8;
 
     /// <summary>Body <paramref name="id"/>'s velocity from its last sample, which <paramref name="p"/> at <paramref name="now"/>
     /// replaces; zero and <paramref name="fresh"/> when there is none, or it is stale or another body's.</summary>
