@@ -27,8 +27,6 @@ uniform float uDither;   // one LSB of the output target, or 0
 uniform float uGamma;    // folded stock gamma (2.2 = identity)
 uniform float uVibrance; // folded stock vibrance (0.0 = identity)
 uniform int uViz;        // 0 = the frame; 1 = bloom only; 2 = HDR only; 3 = bloom x20; 4 = motion vectors
-uniform float uContrast;   // post.contrast: the player's grade after the tonemap; 1 = identity
-uniform float uSaturation; // post.saturation: likewise; 1 = identity, 0 = grey
 // A native stage's overlay (cx_overlay): display-linear light added over sky and scene alike -- after the grade,
 // so a lens ghost crossing a ridgeline is one ghost and not two exposures of it.
 uniform sampler2D uOverlay;
@@ -43,6 +41,13 @@ uniform vec2 uGlowUv;
 #include "cx_glow.glsl"
 #include "cx_postdither.glsl"
 #include "cx_tonemap.glsl"
+// cx.grade's vector for the grade slot: push members, since the post chain binds no pass block (no uCxPlug here)
+uniform float uCxGradeX;
+uniform float uCxGradeY;
+uniform float uCxGradeZ;
+uniform float uCxGradeW;
+#define CX_GRADE vec4(uCxGradeX, uCxGradeY, uCxGradeZ, uCxGradeW)
+#include "cx_plug_grade.glsl"
 
 // How much of this pixel is sky: the depth's answer, or the coverage FSR's frame came with.
 float CxSky()
@@ -124,10 +129,7 @@ void main()
     c += b;
     c *= uExposure;
     c = CxTonemap(c, uMode, uKnee, uAcesMix);
-    // the player's grade, skipped at its neutral values so the default frame is bit-identical
-    if (uSaturation != 1.0) c = max(mix(vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), c, uSaturation), vec3(0.0));
-    // contrast pivots on 18% grey in log2, so mid-tones hold and the ends spread or gather
-    if (uContrast != 1.0) c = min(exp2((log2(max(c, vec3(1e-5))) - log2(0.18)) * uContrast + log2(0.18)), vec3(1.0));
+    c = CxPlugGrade(c);   // splice slot: a plugin's grade on the tonemapped colour; the default returns it as is
     c += overlay;
     vec3 outc = CxEncode(c);
     outc = CxGlowOver(outc, glow);

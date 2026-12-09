@@ -32,7 +32,7 @@ internal static unsafe partial class PostChainVk
         public float Dither;
         public int Viz, OverlayOn, GlowOn;
         public float Gamma, Vibrance;
-        public float Contrast, Saturation;
+        public System.Numerics.Vector4 PlugGrade;   // cx.grade: the grade slot's vector
     }
 
     /// <summary><c>cx_resolve_f</c>'s own push members, each beside the field that fills it.</summary>
@@ -55,8 +55,10 @@ internal static unsafe partial class PostChainVk
             VkPush.Of("int", "uGlowOn", ref p, ref p.GlowOn),
             VkPush.Of("float", "uGamma", ref p, ref p.Gamma),
             VkPush.Of("float", "uVibrance", ref p, ref p.Vibrance),
-            VkPush.Of("float", "uContrast", ref p, ref p.Contrast),
-            VkPush.Of("float", "uSaturation", ref p, ref p.Saturation));
+            VkPush.Of("float", "uCxGradeX", ref p, ref p.PlugGrade.X),
+            VkPush.Of("float", "uCxGradeY", ref p, ref p.PlugGrade.Y),
+            VkPush.Of("float", "uCxGradeZ", ref p, ref p.PlugGrade.Z),
+            VkPush.Of("float", "uCxGradeW", ref p, ref p.PlugGrade.W));
     }
 
     /// <summary>The bloom stages' loose terms.</summary>
@@ -233,8 +235,7 @@ internal static unsafe partial class PostChainVk
             Dither = last ? PostChain.DitherLsb : 0f,
             Gamma = gamma,
             Vibrance = vibrance,
-            Contrast = Post.Contrast.V,
-            Saturation = Post.Saturation.V,
+            PlugGrade = CX.Services.Plugins.Host.GradeHost.Value,
         };
         bool motion = Post.Viz.V == PostChain.VizMotion;
         if (motion && vel.IsNull && !s.VizSaid)

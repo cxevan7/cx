@@ -9,8 +9,7 @@ internal static class Post
 {
     internal static readonly KnobGroup G;
     internal static readonly Knob<float> Scale, Exposure, Bloom, Threshold, Knee,
-                                         AcesMix, TmKnee, Dither, TaaBlend, TaaSharp, ToonBands, ToonInk, ToonEdge,
-                                         Contrast, Saturation;
+                                         AcesMix, TmKnee, Dither, TaaBlend, TaaSharp, ToonBands, ToonInk, ToonEdge;
     internal static readonly Knob<string> Aa;
     internal static readonly Knob<bool> Taau, HalfRes, Stack, FbPost, ClearViz, SkyRaw, DlssFlipX, DlssFlipY;
     internal static readonly Knob<int> Smaa, Tonemap, Viz;
@@ -59,10 +58,6 @@ internal static class Post
                              help: "Minimum brightness a surface or light must reach before it blooms. Higher limits glow to only the brightest lights.").AllowServer();
         Knee = G.Slider("knee", "Bloom transition", 0f, 1f, 0.05f, 0.5f, tier: Tier.Advanced,
                         help: "How smoothly bloom fades in around the threshold. Higher gives a gentler transition; 0 makes a sharp cutoff.").AllowServer();
-        Contrast = G.Slider("contrast", "Contrast", 0.5f, 1.5f, 0.05f, 1f,
-                            help: "Spreads the picture's tones apart around mid-grey after tone mapping. 1 is neutral.");
-        Saturation = G.Slider("saturation", "Saturation", 0f, 2f, 0.05f, 1f,
-                              help: "How strong colours are after tone mapping. 1 is neutral, 0 is greyscale.");
         G.Section("");
         AcesMix = G.Slider("acesmix", "ACES mix", 0f, 1f, 0.05f, 0.5f, tier: Tier.ChatOnly, help: "Only affects ACES tone mapping.").AllowServer();
         TmKnee = G.Slider("tmknee", "Shoulder knee", 0f, 1f, 0.05f, 0.8f, tier: Tier.ChatOnly, help: "Only affects shoulder and ACES tone mapping.")
