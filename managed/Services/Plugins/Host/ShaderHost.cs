@@ -18,7 +18,10 @@ internal unsafe struct CxShaderTable
 /// <summary>The <c>cx.shader</c> service: splice slots and plugin parameters. A slot is an embedded library named
 /// <c>cx_plug_&lt;slot&gt;.glsl</c> that a CX shader includes where a plugin may add code; it ships a default that does
 /// nothing, and a plugin's text replaces it. Parameters are <see cref="MaxParams"/> vec4s a plugin sets each frame and
-/// its GLSL reads as <c>CX_PLUG_&lt;NAME&gt;</c> (from <c>cx_plug_params.glsl</c>, whose upload the renderer owns).</summary>
+/// its GLSL reads as <c>CX_PLUG_&lt;NAME&gt;</c> (from <c>cx_plug_params.glsl</c>). The values ride the <c>CxPass</c> block's
+/// <c>uCxPlug</c> member (cx_pass.glsl), staged with it each pass, so every program that binds the pass block reads them:
+/// the lit, water, grass, particle, weather, sky, fog, deferred and lightmap-bake stages. The post chain (resolve,
+/// bloom, sharpen, SMAA, gamma) and the GUI bind no pass block and cannot.</summary>
 internal sealed unsafe class ShaderHost : IPluginHostService
 {
     public string Name => "cx.shader";
@@ -35,12 +38,16 @@ internal sealed unsafe class ShaderHost : IPluginHostService
         public readonly List<(string Plugin, string Name)> Params = [];
         public readonly System.Numerics.Vector4[] Values = new System.Numerics.Vector4[MaxParams];
         public CxShaderTable* Table;
+        /// <summary>Bumped by every set_param, so the renderer's pass block rebuilds on a change inside a frame.</summary>
+        public int Stamp;
     }
 
     private static readonly ShaderHostState _s = new();
 
     /// <summary>The parameter values, index-aligned with <c>CX_PLUG_*</c>; all zero until a plugin sets one.</summary>
     internal static System.Numerics.Vector4[] Values => _s.Values;
+    /// <summary>Changes whenever a parameter is set; part of the pass block's reuse key.</summary>
+    internal static int Stamp => _s.Stamp;
     /// <summary>How many parameters plugins declared.</summary>
     internal static int ParamCount => _s.Params.Count;
 
@@ -68,10 +75,10 @@ internal sealed unsafe class ShaderHost : IPluginHostService
         return false;
     }
 
-    /// <summary><c>#define CX_PLUG_&lt;NAME&gt; uCxPlug[i]</c> per parameter; the array's declaration is the renderer's.</summary>
+    /// <summary><c>#define CX_PLUG_&lt;NAME&gt; uCxPlug[i]</c> per parameter, after the <c>CxPass</c> block that declares the array.</summary>
     private static string ParamsText()
     {
-        var sb = new StringBuilder();
+        var sb = new StringBuilder("#include \"cx_pass.glsl\"\n");
         for (int i = 0; i < _s.Params.Count; i++)
             sb.Append("#define CX_PLUG_").Append(_s.Params[i].Name.ToUpperInvariant()).Append(" uCxPlug[").Append(i).Append("]\n");
         return sb.ToString();
@@ -112,7 +119,9 @@ internal sealed unsafe class ShaderHost : IPluginHostService
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static void HSetParam(int index, float x, float y, float z, float w)
     {
-        if ((uint)index < (uint)MaxParams) _s.Values[index] = new System.Numerics.Vector4(x, y, z, w);
+        if ((uint)index >= (uint)MaxParams) return;
+        _s.Values[index] = new System.Numerics.Vector4(x, y, z, w);
+        _s.Stamp++;
     }
 
     /// <summary>For the self-check: drops every slot and parameter.</summary>
