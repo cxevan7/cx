@@ -1,5 +1,7 @@
-// Frozen water: ponds, streams and pools freeze while it snows and thaw once the snow has gone, faster in rain.
-// The weather comes from cx.water's tick; the look is GLSL in cx.shader's ice and icepaint slots, driven by one param.
+// Frozen water: ponds, streams and pools freeze while it snows and thaw once the snow has gone, faster in rain; frozen
+// solid, the ice is opaque, cracked and dusted with the lying snow. The weather comes from cx.water's tick; the look is
+// GLSL in cx.shader's ice and icepaint slots, driven by one param.
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -18,8 +20,8 @@ internal static unsafe class Plugin
     {
         public CxWaterService* Water;
         public CxShaderService* Shader;
-        public int Strength = -1, FreezeSec = -1, Param = -1;
-        public float Amount;
+        public int Strength = -1, FreezeSec = -1, Cracks = -1, SnowOn = -1, Param = -1;
+        public float Amount, Snow;
     }
 
     private static readonly IceState _s = new();
@@ -36,6 +38,12 @@ internal static unsafe class Plugin
                               + "the water, stilling its ripples. They thaw once the snow has gone, faster in rain. 0 = off.", CxAbi.TierAdvanced);
         _s.FreezeSec = Cx.Slider("freeze", "Freeze time", 30f, 3600f, 30f, 300f,
                                  "Seconds of full snowfall to freeze water over completely; thawing takes the melt time.", CxAbi.TierAdvanced);
+        _s.Cracks = Cx.Slider("cracks", "Cracks in ice", 0f, 1f, 0.05f, 1f,
+                              "How cracked water frozen solid is: a network of fractures through the ice, white where they run "
+                            + "deep and catching the light at their edges. 0 = clear, unbroken ice.", CxAbi.TierAdvanced);
+        _s.SnowOn = Cx.Slider("snowonice", "Snow on ice", 0f, 1f, 0.05f, 1f,
+                              "How much of the lying snow settles on water frozen solid: patchy, drifted along the wind and "
+                            + "deeper by the banks, with footprints where people cross. 0 = bare ice.", CxAbi.TierAdvanced);
         _s.Param = _s.Shader->Param(self, Pin("ice"));
         int water = _s.Shader->Splice(self, Pin("ice"), Pin(IceGlsl.Water));
         int paint = _s.Shader->Splice(self, Pin("icepaint"), Pin(IceGlsl.Paint));
@@ -71,17 +79,27 @@ internal static unsafe class Plugin
         return Math.Clamp(amount + rate * t.Dt, 0f, 1f);
     }
 
-    /// <summary>The amount the shader sees: the freeze under the player's row.</summary>
+    /// <summary>The param the shader reads: x the freeze under the strength row, y the lying snow, z the crack amount,
+    /// w the snow-on-ice row; each 0..1.</summary>
+    internal static Vector4 Shown(float amount, float strength, float snow, float cracks, float snowOn)
+        => new(Math.Clamp(amount * strength, 0f, 1f), Math.Clamp(snow, 0f, 1f), Math.Clamp(cracks, 0f, 1f), Math.Clamp(snowOn, 0f, 1f));
+
+    /// <summary>The lying snow the ice carries: none where surface weather is off.</summary>
+    internal static float SnowOf(in CxWaterTick t) => (t.Flags & CxWaterFlags.Active) != 0 ? t.Snow : 0f;
+
     private static void Show()
     {
-        _s.Shader->SetParam(_s.Param, _s.Amount * Cx.GetFloat(_s.Strength), 0f, 0f, 0f);
+        Vector4 p = Shown(_s.Amount, Cx.GetFloat(_s.Strength), _s.Snow, Cx.GetFloat(_s.Cracks), Cx.GetFloat(_s.SnowOn));
+        _s.Shader->SetParam(_s.Param, p.X, p.Y, p.Z, p.W);
         _s.Water->SetIce(Cx.Self, _s.Amount);
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static int OnTick(void* user, void* ctx)
     {
-        _s.Amount = Step(_s.Amount, *(CxWaterTick*)ctx, Cx.GetFloat(_s.FreezeSec));
+        var t = (CxWaterTick*)ctx;
+        _s.Amount = Step(_s.Amount, *t, Cx.GetFloat(_s.FreezeSec));
+        _s.Snow = SnowOf(*t);
         Show();
         return CxAbi.Continue;
     }
@@ -89,7 +107,7 @@ internal static unsafe class Plugin
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static int OnReset(void* user, void* ctx)
     {
-        _s.Amount = 0f;
+        _s.Amount = _s.Snow = 0f;
         Show();
         return CxAbi.Continue;
     }
