@@ -59,6 +59,19 @@ typedef void (*CxCommandFn)(void* user, const char* args, char* reply, int32_t c
 /* Called when a knob changes value, on the main thread. */
 typedef void (*CxKnobChangedFn)(void* user, CxKnob knob);
 
+/* A knob tier: 0 user, 1 advanced, 2 chat only; OR in CX_KNOB_PER_SERVER to keep a value per server address,
+   swapped in when the player reaches another server (before area.loaded fires). */
+#define CX_KNOB_PER_SERVER 0x100
+
+/* The built-in points: frame.start, frame.prepresent, frame.postpresent (ctx CxFrameCtx), area.loaded (ctx
+   CxAreaCtx). Plugins add their own with point_declare. */
+
+/* Context of area.loaded: the server's address ("a.b.c.d:port"), valid for the callback only. */
+typedef struct CxAreaCtx
+{
+    const char* server;
+} CxAreaCtx;
+
 /* Context of the frame.* points: the frame's number since start and the seconds since the last one. */
 typedef struct CxFrameCtx
 {
@@ -93,7 +106,8 @@ typedef struct CxHost
     void** (*engine_hook)(CxPlugin self, const char* linux_mangled, void* detour, int32_t priority);
 
     /* ---- settings rows in the plugin's group of the Plugins menu, saved in cx.cfg as plugin_<id>.<key> ---- */
-    /* key: 1-16 lowercase letters/digits. help: one sentence for the panel. tier: 0 user, 1 advanced. Init only. */
+    /* key: 1-16 lowercase letters/digits, not ending in "srv". help: one sentence for the panel. tier: see
+       CX_KNOB_PER_SERVER. Init only. */
     CxKnob (*knob_toggle)(CxPlugin self, const char* key, const char* label, int32_t def, int32_t tier, const char* help);
     CxKnob (*knob_slider)(CxPlugin self, const char* key, const char* label, float min, float max, float step,
                           float def, int32_t tier, const char* help);

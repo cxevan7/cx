@@ -4,7 +4,7 @@ Category: Security.
 
 ## Status
 
-Accepted 2026-11-27.
+Accepted 2026-11-27. Superseded 2026-12-09 by ADR-0900 (native plugins are signed code the player switches on).
 
 ## Context
 

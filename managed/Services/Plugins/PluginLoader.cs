@@ -2,8 +2,8 @@ using CX.Services.Update;
 
 namespace CX.Services.Plugins;
 
-/// <summary>A plugin that passed every check: its manifest, its stage body and who vouched for it.</summary>
-internal sealed record LoadedPlugin(PluginManifest Manifest, string Body, string Vouch);
+/// <summary>A plugin that passed every check: its manifest, its stage body or library bytes, and who vouched for it.</summary>
+internal sealed record LoadedPlugin(PluginManifest Manifest, string Body, string Vouch, byte[]? Library = null);
 
 /// <summary>Reads the plugins folder: one subfolder per plugin, each a <c>plugin.json</c> and the stage it names. A
 /// plugin loads only when the signed index vouches for both files byte for byte, or in developer mode when it is
@@ -46,6 +46,7 @@ internal static class PluginLoader
         if (Read(Path.Combine(folder, ManifestFile), PluginManifest.MaxBytes) is not { } json) { why = $"no readable {ManifestFile}"; return null; }
         if (PluginManifest.Parse(json, out why) is not { } m) return null;
         if (m.Id != name) { why = $"the folder is not named after the id '{m.Id}'"; return null; }
+        if (m.Kind == PluginManifest.KindNative) return Native(folder, m, json, index, developer, out why);
         if (Read(Path.Combine(folder, m.Stage), PluginGlsl.MaxBytes) is not { } stage) { why = $"no readable {m.Stage}"; return null; }
         string vouch;
         if (index != null && index.Vouches(m.Id, m.Version, ManifestFile, json) && index.Vouches(m.Id, m.Version, m.Stage, stage))
@@ -56,6 +57,21 @@ internal static class PluginLoader
         if (PluginGlsl.Check(body) is { } bad) { why = bad; return null; }
         why = "";
         return new LoadedPlugin(m, body, vouch);
+    }
+
+    /// <summary>A native plugin: its library read whole and vouched for byte for byte, its own extension for this OS.</summary>
+    private static LoadedPlugin? Native(string folder, PluginManifest m, byte[] json, PluginIndex? index, bool developer, out string why)
+    {
+        bool dll = m.Library.EndsWith(".dll", StringComparison.Ordinal);
+        if (dll != OperatingSystem.IsWindows()) { why = $"{m.Library} is not a library for this system"; return null; }
+        if (Read(Path.Combine(folder, m.Library), NativeHost.MaxLibraryBytes) is not { } lib) { why = $"no readable {m.Library}"; return null; }
+        string vouch;
+        if (index != null && index.Vouches(m.Id, m.Version, ManifestFile, json) && index.Vouches(m.Id, m.Version, m.Library, lib))
+            vouch = "signed by " + index.Signer;
+        else if (developer) vouch = "UNSIGNED (developer mode)";
+        else { why = "the signed index does not vouch for these files"; return null; }
+        why = "";
+        return new LoadedPlugin(m, "", vouch, lib);
     }
 
     /// <summary>The whole of <paramref name="path"/> when it is a plain file of at most <paramref name="max"/> bytes, else null.</summary>

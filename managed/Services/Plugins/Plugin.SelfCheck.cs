@@ -36,7 +36,8 @@ internal static class PluginSelfCheck
         [
             ("{" + ok + ", \"extra\": 1}", "unknown field"),
             ("{" + ok.Replace("\"x1\"", "\"X1\"") + "}", "id must"),
-            ("{" + ok.Replace("\"shader\"", "\"native\"") + "}", "kind must"),
+            ("{" + ok.Replace("\"shader\"", "\"native\"") + "}", "library must"),
+            ("{" + ok.Replace("\"shader\"", "\"other\"") + "}", "kind must"),
             ("{" + ok.Replace("\"s.glsl\"", "\"../s.glsl\"") + "}", "stage must"),
             ("{" + ok.Replace("\"1.0.0\"", "\"1.0\"") + "}", "version must"),
             ("{" + ok + ", \"knobs\": [" + knob.Replace("\"default\": 0.5", "\"default\": 2") + "]}", "range"),

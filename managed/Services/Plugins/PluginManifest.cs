@@ -7,17 +7,20 @@ internal sealed record PluginKnob(string Key, string Label, float Min, float Max
 
 /// <summary>A parsed <c>plugin.json</c>. Strict: an unknown field, a value out of its bounds or a missing one refuses
 /// the whole manifest, so a plugin is either exactly what its manifest says or not loaded.</summary>
-internal sealed record PluginManifest(string Id, string Version, string Name, string License, string Stage, PluginKnob[] Knobs)
+internal sealed record PluginManifest(string Id, string Version, string Name, string License, string Stage, PluginKnob[] Knobs,
+                                      string Kind = PluginManifest.KindShader, string Library = "")
 {
-    /// <summary>The only kind this loader takes: a display-space stage of the post stack.</summary>
+    /// <summary>A display-space stage of the post stack: data, no code.</summary>
     public const string KindShader = "shader";
+    /// <summary>A native library CX calls through sdk/cx_plugin.h (ADR 0900).</summary>
+    public const string KindNative = "native";
     /// <summary>The most a manifest may weigh, in bytes.</summary>
     public const int MaxBytes = 16 * 1024;
     /// <summary>The most knobs one plugin may declare.</summary>
     public const int MaxKnobs = 8;
     private const int MaxText = 48;
 
-    private static readonly string[] Fields = ["id", "version", "kind", "name", "license", "stage", "knobs"];
+    private static readonly string[] Fields = ["id", "version", "kind", "name", "license", "stage", "knobs", "library"];
     private static readonly string[] KnobFields = ["key", "label", "min", "max", "step", "default", "uniform"];
     /// <summary>Uniforms the stack's own head and main declare: a knob may not take one.</summary>
     private static readonly string[] Reserved = ["uSrc", "uDepth", "uDither"];
@@ -39,13 +42,16 @@ internal sealed record PluginManifest(string Id, string Version, string Name, st
         if (root.ValueKind != JsonValueKind.Object) { why = "plugin.json is not an object"; return null; }
         if (Unknown(root, Fields) is { } extra) { why = $"unknown field '{extra}'"; return null; }
         string? id = Str(root, "id"), version = Str(root, "version"), kind = Str(root, "kind");
-        string? name = Str(root, "name"), license = Str(root, "license"), stage = Str(root, "stage");
+        string? name = Str(root, "name"), license = Str(root, "license"), stage = Str(root, "stage"), library = Str(root, "library");
         if (id == null || !Word(id, 2, 24, digits: true)) { why = "id must be 2 to 24 lowercase letters and digits, starting with a letter"; return null; }
         if (version == null || !VersionText(version)) { why = "version must be major.minor.patch"; return null; }
-        if (kind != KindShader) { why = $"kind must be '{KindShader}'"; return null; }
+        if (kind is not (KindShader or KindNative)) { why = $"kind must be '{KindShader}' or '{KindNative}'"; return null; }
         if (name == null || !Plain(name)) { why = $"name must be 1 to {MaxText} printable characters"; return null; }
         if (license == null || !Plain(license)) { why = $"license must be 1 to {MaxText} printable characters"; return null; }
-        if (stage == null || !FileName(stage)) { why = "stage must name a .glsl file in the plugin's own folder"; return null; }
+        if (kind == KindShader && (stage == null || !FileName(stage))) { why = "stage must name a .glsl file in the plugin's own folder"; return null; }
+        if (kind == KindShader && library != null) { why = "a shader plugin names no library"; return null; }
+        if (kind == KindNative && (library == null || !LibraryName(library))) { why = "library must name a .dll or .so file in the plugin's own folder"; return null; }
+        if (kind == KindNative && (stage != null || root.TryGetProperty("knobs", out _))) { why = "a native plugin declares its stage and knobs from code"; return null; }
         var knobs = new List<PluginKnob>();
         if (root.TryGetProperty("knobs", out JsonElement arr))
         {
@@ -57,7 +63,7 @@ internal sealed record PluginManifest(string Id, string Version, string Name, st
             }
         }
         why = "";
-        return new PluginManifest(id, version, name, license, stage, [.. knobs]);
+        return new PluginManifest(id, version, name, license, stage ?? "", [.. knobs], kind, library ?? "");
     }
 
     private static PluginKnob? Knob(JsonElement k, List<PluginKnob> had, out string why)
@@ -121,6 +127,13 @@ internal sealed record PluginManifest(string Id, string Version, string Name, st
     /// <summary>A bare <c>.glsl</c> file name: no folder, no dot-dot, lowercase letters, digits and underscores.</summary>
     internal static bool FileName(string s)
         => s.EndsWith(".glsl", StringComparison.Ordinal) && s.Length > 5 && Word(s[..^5].Replace('_', 'a'), 1, 32, digits: true);
+
+    /// <summary>A bare <c>.dll</c> or <c>.so</c> file name: no folder, no dot-dot, lowercase letters, digits and underscores.</summary>
+    internal static bool LibraryName(string s)
+    {
+        string ext = s.EndsWith(".dll", StringComparison.Ordinal) ? ".dll" : s.EndsWith(".so", StringComparison.Ordinal) ? ".so" : "";
+        return ext.Length > 0 && s.Length > ext.Length && Word(s[..^ext.Length].Replace('_', 'a'), 1, 32, digits: true);
+    }
 
     private static bool UniformName(string s)
     {

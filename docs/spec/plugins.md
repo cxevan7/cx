@@ -1,7 +1,8 @@
 # Plugins
 
-A plugin is a folder of data CX reads at start: a manifest and one display-space shader stage. It runs no
-code on the CPU and links no library (ADR 0065). This page is the format a plugin author writes to.
+A plugin is a folder CX reads at start. A **shader** plugin is data: a manifest and one display-space stage. A
+**native** plugin is a library CX calls through `sdk/cx_plugin.h` (ADR-0900). This page is the format a plugin author
+writes to.
 
 ## Install
 
@@ -21,7 +22,8 @@ loaded and why anything was refused.
 ## Trust
 
 A plugin loads only when `index.txt` is signed by a key built into CX (`packaging/plugin_signers`, under the
-`cx-plugins` namespace) and lists the SHA-512 of its `plugin.json` and of its stage, at its exact version. A
+`cx-plugins` namespace) and lists the SHA-512 of its `plugin.json` and of its stage or library, at its exact version.
+One signature from any listed key is enough. A
 maintainer reviews a plugin, adds its lines and signs the index with `tools/plugins/sign-index.sh`.
 
 `plugins.developer` (off) loads unsigned plugins too, for authors testing their own; the panel and `cx.log` mark
@@ -35,10 +37,11 @@ Strict JSON: an unknown field, a missing one or a value out of bounds refuses th
 |---|---|
 | `id` | 2 to 24 lowercase letters and digits, a letter first; equals the folder name |
 | `version` | `major.minor.patch` |
-| `kind` | `shader` |
+| `kind` | `shader` or `native` |
 | `name`, `license` | 1 to 48 printable characters; shown on the plugin's row |
-| `stage` | a `.glsl` file name in the plugin's own folder |
-| `knobs` | up to 8 sliders, each `key`, `label`, `min`, `max`, `step`, `default`, `uniform` |
+| `stage` | shader only: a `.glsl` file name in the plugin's own folder |
+| `library` | native only: a `.dll` (Windows) or `.so` (Linux) file name in the plugin's own folder |
+| `knobs` | shader only: up to 8 sliders, each `key`, `label`, `min`, `max`, `step`, `default`, `uniform` |
 
 A knob's `key` is 1 to 16 lowercase letters and digits; it becomes `plugin_<id>.<key>` in `cx.cfg` and a slider
 on the plugin's row. Its `uniform` (`u`, a capital, then letters and digits) is the float the stage reads.
@@ -55,3 +58,42 @@ Refused before compiling: the preprocessor, `layout`, `uniform`, `buffer`, any s
 not compile sits the session out.
 
 `examples/plugins/vignette` is a complete plugin.
+
+## Native plugins
+
+A native plugin's folder holds `plugin.json` and its library. Its row under Graphics > Plugins is off until the
+player switches it on, and like the master it takes effect at the next start: until then its library is not even
+read into memory. CX loads a copy of the bytes the index vouched for, from the OS temp folder, never the file in the
+plugin folder.
+
+The library exports one function, `int cx_plugin_init(const CxHost* host, CxPlugin self)`, which CX calls once,
+before any engine hook is live. Everything else goes through `host`:
+
+| member | what it does |
+|---|---|
+| `log` | a line in `cx.log` under the plugin's id |
+| `on` | a callback on a hook point, before, after or instead of its work |
+| `point_declare`, `point_fire`, `point_after` | a point of the plugin's own, `<id>.<name>`, for other plugins |
+| `engine_symbol`, `engine_hook` | any engine function CX maps, by its Linux mangled name, on both OSes; hooks chain by priority |
+| `knob_toggle`, `knob_slider`, `knob_int`, `knob_choice`, `knob_text` | rows on the plugin's settings page, saved as `plugin_<id>.<key>` |
+| `knob_get_*`, `knob_on_change` | read a row, or hear it change |
+| `command` | a chat command, `/<name>` |
+
+Registration (points, hooks, knobs, commands) is open only during `cx_plugin_init`.
+
+A knob tier ORed with `CX_KNOB_PER_SERVER` keeps one value per server address: the row shows the value for the
+server the player is on and swaps when they reach another, starting at the knob's default.
+
+### Hook points
+
+| point | context | fires |
+|---|---|---|
+| `frame.start` | `CxFrameCtx` | at the start of each frame |
+| `frame.prepresent` | `CxFrameCtx` | after CX's windows, before the present |
+| `frame.postpresent` | `CxFrameCtx` | after the present |
+| `area.loaded` | `CxAreaCtx` | after an area finishes loading, per-server rows already swapped |
+
+A BEFORE callback returning `CX_SKIP` skips the work and any REPLACE. A point takes one REPLACE. Each point holds up
+to 16 callbacks per phase.
+
+`examples/native-plugins/hello` is a complete native plugin.

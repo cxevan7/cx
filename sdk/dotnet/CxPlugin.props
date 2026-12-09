@@ -1,0 +1,19 @@
+<!-- Import from a plugin's .csproj: builds it as a NativeAOT shared library that exports cx_plugin_init.
+     dotnet publish -r win-x64 -c Release (Windows) or -r linux-x64 (Linux); the library lands in bin/.../native/. -->
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <PublishAot>true</PublishAot>
+    <NativeLib>Shared</NativeLib>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <IlcGenerateStackTraceData>false</IlcGenerateStackTraceData>
+    <!-- a plugin is small: trim the runtime it carries -->
+    <OptimizationPreference>Size</OptimizationPreference>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)CxHost.cs" Link="Sdk/CxHost.cs" />
+  </ItemGroup>
+</Project>
