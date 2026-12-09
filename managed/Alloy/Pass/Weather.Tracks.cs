@@ -4,6 +4,7 @@ using System.Numerics;
 using CX.Engine;
 using CX.Framework;
 using CX.Graphics;
+using CX.Graphics.Rhi;
 
 namespace CX.Alloy;
 
@@ -257,6 +258,16 @@ internal static unsafe partial class Weather
         float fill = MathF.Max(TrackFill.V, 1e-3f);
         return on && Tracks.V && _track != null && float.IsFinite(_side.LastPrint) && now >= _side.LastPrint && now - _side.LastPrint < fill
             ? new(now, 1f / fill) : default;
+    }
+
+    /// <summary>The water stage's footprint reads: <c>uWxRun.zw</c> as <see cref="UploadLit"/> sets them (xy, the lit
+    /// stage's run-off and shore terms, are 0 there) and <c>uTrackBounds</c>.</summary>
+    internal static void UploadTracks(int locRun, int locBounds, bool capturing)
+    {
+        bool on = !capturing && !_off && Enabled.V;
+        Vector2 tk = TrackUniform(on);
+        if (locRun >= 0) LooseBlock.Set(locRun, 0f, 0f, tk.X, tk.Y);
+        if (locBounds >= 0) LooseBlock.Set(locBounds, TrackBoundsUniform(on));
     }
 
     /// <summary><c>uTrackBounds</c>: world-XY AABB enclosing all active footprints, or an inverted empty box
