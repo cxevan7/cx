@@ -31,10 +31,12 @@ internal static unsafe class HookPoints
     private sealed class Point
     {
         public readonly string Name;
+        /// <summary>A point CX itself fires: a plugin may hook it but never fire it.</summary>
+        public readonly bool Host;
         public readonly Callback[] Before = new Callback[MaxPerPhase], After = new Callback[MaxPerPhase];
         public int Befores, Afters;
         public Callback Replace;
-        public Point(string name) => Name = name;
+        public Point(string name, bool host) { Name = name; Host = host; }
     }
 
     private sealed class HookPointsState
@@ -44,7 +46,7 @@ internal static unsafe class HookPoints
         public bool Closed;
         public HookPointsState()
         {
-            foreach (string n in Builtins) Points[Count++] = new Point(n);
+            foreach (string n in Builtins) Points[Count++] = new Point(n, host: true);
         }
     }
 
@@ -59,12 +61,26 @@ internal static unsafe class HookPoints
     }
 
     /// <summary>Declares <paramref name="name"/> as a new point; its id, or -1 when taken, full or closed.</summary>
-    internal static int Declare(string name)
+    internal static int Declare(string name) => Declare(name, host: false);
+
+    /// <summary>Declares a point CX fires from a seam of its own (a <see cref="IPluginHostService"/> does this before
+    /// any plugin loads); its id, or -1. Declaring the same host point twice returns the first id.</summary>
+    internal static int DeclareHost(string name)
+    {
+        int had = Find(name);
+        if (had >= 0) return _s.Points[had].Host ? had : -1;
+        return Declare(name, host: true);
+    }
+
+    private static int Declare(string name, bool host)
     {
         if (_s.Closed || _s.Count == MaxPoints || Find(name) >= 0) return -1;
-        _s.Points[_s.Count] = new Point(name);
+        _s.Points[_s.Count] = new Point(name, host);
         return _s.Count++;
     }
+
+    /// <summary>A point a plugin may fire: declared, and not one CX fires itself.</summary>
+    internal static bool PluginFires(int point) => (uint)point < (uint)_s.Count && !_s.Points[point].Host;
 
     /// <summary>Adds a callback; 0, or a negative reason: -1 unknown point, -2 bad phase, -3 full, -4 replace
     /// taken, -5 closed.</summary>
@@ -100,6 +116,7 @@ internal static unsafe class HookPoints
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool Hooked(int point)
     {
+        if ((uint)point >= (uint)_s.Count) return false;
         Point p = _s.Points[point];
         return p.Befores != 0 || p.Afters != 0 || p.Replace.Fn != null;
     }
@@ -108,6 +125,7 @@ internal static unsafe class HookPoints
     /// or a REPLACE stood in). A skip also skips the REPLACE.</summary>
     internal static bool Before(int point, void* ctx)
     {
+        if ((uint)point >= (uint)_s.Count) return false;
         Point p = _s.Points[point];
         for (int i = 0; i < p.Befores; i++)
             if (p.Before[i].Fn(p.Before[i].User, ctx) == VerdictSkip) return true;
@@ -119,6 +137,7 @@ internal static unsafe class HookPoints
     /// <summary>Runs the AFTERs, in registration order.</summary>
     internal static void After(int point, void* ctx)
     {
+        if ((uint)point >= (uint)_s.Count) return;
         Point p = _s.Points[point];
         for (int i = 0; i < p.Afters; i++) p.After[i].Fn(p.After[i].User, ctx);
     }
@@ -144,7 +163,9 @@ internal static unsafe class HookPoints
             p.Befores = p.Afters = 0;
             p.Replace = default;
         }
-        _s.Count = Builtins.Length;
+        int keep = Builtins.Length;
+        for (int i = 0; i < _s.Count; i++) if (_s.Points[i].Host) keep = i + 1;   // CX's own points keep their ids
+        _s.Count = keep;
         _s.Closed = false;
     }
 

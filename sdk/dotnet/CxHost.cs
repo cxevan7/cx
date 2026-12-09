@@ -34,6 +34,7 @@ public unsafe struct CxHostTable
     public delegate* unmanaged[Cdecl]<int, byte*, int, int> KnobGetText;
     public delegate* unmanaged[Cdecl]<int, delegate* unmanaged[Cdecl]<void*, int, void>, void*, int> KnobOnChange;
     public delegate* unmanaged[Cdecl]<int, byte*, byte*, delegate* unmanaged[Cdecl]<void*, byte*, byte*, int, void>, void*, int> Command;
+    public delegate* unmanaged[Cdecl]<int, byte*, uint, void*> Service;
 }
 
 /// <summary>sdk/cx_plugin.h constants.</summary>
@@ -144,6 +145,10 @@ public static unsafe class Cx
 
     public static int Command(string name, string help, delegate* unmanaged[Cdecl]<void*, byte*, byte*, int, void> fn, void* user = null)
         => _s.Host->Command(_s.Self, U(name), U(help), fn, user);
+
+    /// <summary>A named CX service's table (sdk/services), or null when this host lacks it.</summary>
+    public static T* Service<T>(string name, uint version) where T : unmanaged
+        => _s.Host->Size > (uint)sizeof(CxHostTable) - (uint)sizeof(nint) ? (T*)_s.Host->Service(_s.Self, U(name), version) : null;
 
     /// <summary>Writes <paramref name="text"/> into a command's reply buffer.</summary>
     public static void Reply(byte* reply, int cap, string text)

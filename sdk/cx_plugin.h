@@ -128,6 +128,10 @@ typedef struct CxHost
 
     /* ---- chat commands: "/name args" typed by the player ---- */
     int32_t (*command)(CxPlugin self, const char* name, const char* help, CxCommandFn fn, void* user);
+
+    /* ---- feature services: the table a named CX service hands out (sdk/services/<name>.h), or NULL when this
+       host lacks it or is older than `version`. Each service documents its own hook points and members. ---- */
+    const void* (*service)(CxPlugin self, const char* name, uint32_t version);
 } CxHost;
 
 /* The one export a plugin defines. */

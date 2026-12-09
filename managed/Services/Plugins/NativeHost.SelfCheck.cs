@@ -108,7 +108,7 @@ internal static unsafe class NativeHostSelfCheck
         {
             CxHostTable* t = NativeHost.TableForSelfCheck();
             check.Expect(t->Abi == NativeHost.Abi && t->Size == (uint)sizeof(CxHostTable), "the table says its ABI and its size");
-            check.Expect(sizeof(CxHostTable) == 8 + 18 * sizeof(nint), $"the table is two uints and 18 pointers, as cx_plugin.h lays it ({sizeof(CxHostTable)})");
+            check.Expect(sizeof(CxHostTable) == 8 + 19 * sizeof(nint), $"the table is two uints and 19 pointers, as cx_plugin.h lays it ({sizeof(CxHostTable)})");
             Span<byte> a = stackalloc byte[64], b = stackalloc byte[64], c = stackalloc byte[64];
             int depth = t->KnobInt(self, U("depth", a), U("Depth", b), 0, 100, 30, 0, U("How deep.", c));
             check.Expect(depth >= 0 && t->KnobGetInt(depth) == 30 && t->KnobGetFloat(depth) == 30f, "an int knob reads its default both ways");
@@ -135,6 +135,9 @@ internal static unsafe class NativeHostSelfCheck
             check.Expect(txt >= 0 && t->KnobGetText(txt, got, 4) == 7 && got[3] == 0 && got[0] == (byte)'h', "text reads back cut to the buffer, its full length returned");
             int pt = t->PointDeclare(self, U("land", a));
             check.Expect(pt >= HookPoints.Builtins.Length && t->PointFire(pt, null) == 0, "a plugin's own point fires with nothing on it");
+            int hostPt = HookPoints.DeclareHost("selfcheck.hostpoint");
+            check.Expect(hostPt >= 0 && HookPoints.DeclareHost("selfcheck.hostpoint") == hostPt && t->PointFire(hostPt, null) == 0
+                         && t->PointAfter(hostPt, null) == -1, "a point CX declared is one id, and no plugin fires it");
             check.Expect(t->PointFire(HookPoints.FrameStart, null) == 0 && t->PointAfter(HookPoints.FrameStart, null) == -1,
                          "a plugin cannot fire a built-in point");
             NativeHost.EndInitForSelfCheck();

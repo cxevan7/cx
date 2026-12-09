@@ -30,6 +30,7 @@ internal unsafe struct CxHostTable
     public delegate* unmanaged[Cdecl]<int, byte*, int, int> KnobGetText;
     public delegate* unmanaged[Cdecl]<int, delegate* unmanaged[Cdecl]<void*, int, void>, void*, int> KnobOnChange;
     public delegate* unmanaged[Cdecl]<int, byte*, byte*, delegate* unmanaged[Cdecl]<void*, byte*, byte*, int, void>, void*, int> Command;
+    public delegate* unmanaged[Cdecl]<int, byte*, uint, void*> Service;
 }
 
 /// <summary>Native plugins (ADR 0900): loads each vouched library the player switched on, hands it the
@@ -170,6 +171,7 @@ internal static unsafe class NativeHost
         t->KnobGetText = &HGetText;
         t->KnobOnChange = &HOnChange;
         t->Command = &HCommand;
+        t->Service = &HService;
         _s.Table = t;
         return t;
     }
@@ -203,12 +205,12 @@ internal static unsafe class NativeHost
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static int HPointFire(int point, void* ctx)
-        => point >= HookPoints.Builtins.Length && point < HookPoints.MaxPoints && HookPoints.Before(point, ctx) ? 1 : 0;
+        => HookPoints.PluginFires(point) && HookPoints.Before(point, ctx) ? 1 : 0;
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static int HPointAfter(int point, void* ctx)
     {
-        if (point < HookPoints.Builtins.Length || point >= HookPoints.MaxPoints) return -1;
+        if (!HookPoints.PluginFires(point)) return -1;
         HookPoints.After(point, ctx);
         return 0;
     }
@@ -338,6 +340,15 @@ internal static unsafe class NativeHost
         fixed (byte* pa = a) fn(user, pa, reply, Cap);
         string r = Str(reply);
         return r.Length == 0 ? null : r;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void* HService(int self, byte* name, uint version)
+    {
+        string n = Str(name);
+        foreach (IPluginHostService s in PluginHostServices.All)
+            if (s.Name == n) return version <= s.Version && Of(self) is { } p ? s.Table(p.Id) : null;
+        return null;
     }
 
     // ---- self-check seams: a stand-in plugin with a throwaway group, never a library ----

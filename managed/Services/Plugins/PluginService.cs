@@ -24,6 +24,7 @@ public sealed class PluginService : IExtenderService
         Knob<bool> developer = plugins.Toggle("developer", "Load unsigned plugins", false, Tier.Advanced, Effect.Restart,
                                         help: "For plugin authors: loads plugins the signed index does not vouch for. Anything in "
                                             + "the plugins folder then runs on your graphics card unchecked.");
+        PluginHostServices.Prepare(hooks, log);   // before any master check: feature seams read their point ids either way
         plugins.Status = static () => string.Join("; ", _report.Lines.Concat(HookPoints.Describe()));
         plugins.PanelStatus = static () => string.Join(Knob.NoteBreak, _report.Lines);
         if (!plugins.Master!.Boot) { _report.Lines.Add("plugins are off"); return; }
