@@ -17,6 +17,12 @@ internal static unsafe class Plugin
         public int Detail = -1, Rim = -1, Leaves = -1, LeafWind = -1, Contact = -1, TileBlend = -1,
                    Surfaces = -1, Clarity = -1, Shore = -1, Ripples = -1, Shine = -1;
         public int Lit = -1, Water = -1, Paint = -1;
+        /// <summary>Models holding a mesh Alloy's water stage draws: anything painted-water-like in them is its bed.</summary>
+        public readonly HashSet<string> WetModels = new(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Models a recipe was called painted water in, so a water mesh found in one later re-asks them.</summary>
+        public readonly HashSet<string> PaintedModels = new(StringComparer.OrdinalIgnoreCase);
+        /// <summary>A bed was called painted water before its model's water mesh was seen: re-ask on the next tick.</summary>
+        public bool Reask;
         /// <summary>Painted-water recipes said on the log so far, to <see cref="WaterLogCap"/>.</summary>
         public readonly HashSet<int> WaterSaid = [];
     }
@@ -85,6 +91,9 @@ internal static unsafe class Plugin
         foreach (int k in (int[])[_s.Detail, _s.Rim, _s.Contact, _s.TileBlend, _s.Surfaces, _s.Clarity, _s.Shore, _s.Ripples, _s.Shine])
             Cx.Host->KnobOnChange(k, &OnParams, null);
         Cx.Host->KnobOnChange(_s.Leaves, &OnLanes, null);
+        // a re-ask cannot run inside the classifier; the water tick is the next game-thread frame
+        if (Cx.Service<CxWaterService>("cx.water", 1) == null || Cx.On("cx.water.tick", CxAbi.After, &OnTick) < 0)
+            Cx.Log("no cx.water tick: a river bed classified before its water mesh keeps the painted-water look");
         Cx.Host->KnobOnChange(_s.LeafWind, &OnLanes, null);
         Push();
         Cx.Command("lookscheck", "Runs the looks plugin's own logic checks.", &OnCheck);
@@ -110,10 +119,25 @@ internal static unsafe class Plugin
     private static void OnClassify(void* user, CxLookRecipe* r, uint* lanes)
     {
         string tex = Str(r->Texture), node = Str(r->Node), model = Str(r->Model);
+        if ((r->Flags & CxLookFlags.Water) != 0 && model.Length > 0 && _s.WetModels.Add(model) && _s.PaintedModels.Contains(model))
+            _s.Reask = true;
         var q = new MeshQuery { UpShare = _s.Look->UpShare, SurfaceShare = _s.Look->SurfaceShare };
-        Classifier.Lanes(*r, tex, node, model, q, Cx.GetBool(_s.Leaves), Cx.GetBool(_s.LeafWind), out lanes[0], out lanes[1], out string? water);
+        Classifier.Lanes(*r, tex, node, model, q, Cx.GetBool(_s.Leaves), Cx.GetBool(_s.LeafWind), out lanes[0], out lanes[1], out string? water,
+                         model.Length > 0 && _s.WetModels.Contains(model));
+        if (water != null && model.Length > 0) _s.PaintedModels.Add(model);
         if (water != null && _s.WaterSaid.Count < WaterLogCap && _s.WaterSaid.Add(r->Recipe))
             Cx.Log($"painted water found -- texture '{tex}' on {model} ({water})");
+    }
+
+    /// <summary>cx.water.tick: the re-ask a late water mesh asked for, once.</summary>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int OnTick(void* user, void* ctx)
+    {
+        if (!_s.Reask) return CxAbi.Continue;
+        _s.Reask = false;
+        Cx.Log("a water mesh turned up in a model with painted water: re-asking, so its bed is no longer painted water");
+        _s.Look->Reclassify();
+        return CxAbi.Continue;
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

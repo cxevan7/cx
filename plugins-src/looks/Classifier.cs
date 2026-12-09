@@ -90,11 +90,12 @@ internal static unsafe class Classifier
 
     /// <summary>Why the recipe is painted water, or null: a lit, upward-facing, static part whose faces carry a water
     /// material on a level sheet, whose diffuse is an arturo ripple, or whose name says water, and that the water class
-    /// does not already draw. A tileset's animated water mesh counts; a few banked faces do not disqualify it.</summary>
-    internal static string? WaterWhy(in CxLookRecipe r, string tex, string node, MeshQuery q)
+    /// does not already draw. A tileset's animated water mesh counts; a few banked faces do not disqualify it. Nothing in
+    /// a model that has a real water mesh (<paramref name="wet"/>) is: there it is the bed under that water.</summary>
+    internal static string? WaterWhy(in CxLookRecipe r, string tex, string node, MeshQuery q, bool wet = false)
     {
         uint f = r.Flags;
-        if ((f & CxLookFlags.Water) != 0 || (f & CxLookFlags.Lit) == 0 || (f & (CxLookFlags.Skinned | CxLookFlags.Dangly)) != 0
+        if (wet || (f & CxLookFlags.Water) != 0 || (f & CxLookFlags.Lit) == 0 || (f & (CxLookFlags.Skinned | CxLookFlags.Dangly)) != 0
             || (f & CxLookFlags.Content) != 0 || !(q.UpShare(r.Recipe, UpCos) >= UpShare))
             return null;
         if (r.Rise <= SheetRise && q.UpShare(r.Recipe, SheetUp) >= 1f && q.SurfaceShare(r.Recipe, WaterSurfaces) >= 0.5f)
@@ -108,11 +109,11 @@ internal static unsafe class Classifier
     /// foliage that does not, -1 a thin card, -2/-3 why refused (only with <paramref name="leaves"/>), -5 painted water,
     /// 0 none.</summary>
     internal static void Lanes(in CxLookRecipe r, string tex, string node, string model, MeshQuery q, bool leaves, bool wind,
-                               out uint x, out uint y, out string? water)
+                               out uint x, out uint y, out string? water, bool wet = false)
     {
         byte why = WhyNone;
         byte leaf = leaves ? LeafOf(r, tex, node, model, out why) : LeafNone;
-        water = leaf == LeafNone ? WaterWhy(r, tex, node, q) : null;
+        water = leaf == LeafNone ? WaterWhy(r, tex, node, q, wet) : null;
         float code = leaf == LeafFoliage ? (wind ? MathF.Max(r.Radius, MinRadius) : LeafStill - r.Radius)
                    : leaf == LeafThin ? ThinCode
                    : water != null ? WaterCode

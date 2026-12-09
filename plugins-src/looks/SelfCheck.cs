@@ -81,6 +81,10 @@ internal static unsafe class SelfCheck
         r.Flags = CxLookFlags.Lit;
         Classifier.Lanes(r, "plain", "n", "m", q, true, true, out _, out y, out why);
         Is(Code(y) == Classifier.WaterCode && why == "water material", "a level water-material sheet is painted water");
+        Classifier.Lanes(r, "plain", "n", "m", q, true, true, out _, out y, out _, wet: true);
+        Is(y == 0, "the same sheet in a model with a real water mesh is that water's bed");
+        Classifier.Lanes(r, "tt_river", "n", "m", q, true, true, out _, out y, out _, wet: true);
+        Is(y == 0, "a bed named for its river is still the bed");
         r.Rise = 0.2f;
         Classifier.Lanes(r, "plain", "n", "m", q, true, true, out _, out y, out _);
         Is(y == 0, "a sloped bed under the water material is not");
