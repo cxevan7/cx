@@ -255,7 +255,8 @@ internal static unsafe class Plugin
         string mask = s.Mask.Water.Length == 0 ? "no water mask yet" : $"water mask {s.Mask.WaterTexels} water texel(s) of {s.Mask.Faces} face(s)";
         string field = s.Flat ? "the field is flat" : $"{s.Cells}x{s.Cells} cells at {Sim.Span / s.Cells * 100f:F0} cm, window at ({s.WinX}, {s.WinY})";
         return $"wake: {field}; {mask}; {s.BodyCount} body(ies) near, {s.SourceCount} source(s) last frame; "
-             + $"{s.Src.Footfalls} footfall(s) ({s.Src.MadeUp} made up); {s.Steps} substep(s) over {s.Frames} frame(s); ice {s.Wa->Ice():F2}";
+             + $"{s.Src.Footfalls} footfall(s) ({s.Src.MadeUp} made up); {s.Steps} substep(s) over {s.Frames} frame(s); ice {s.Wa->Ice():F2}"
+             + (s.BodyCount > 0 && s.Mask.Water.Length > 0 ? "; " + Mask.Under(s.Mask, s.Bodies[0].Pos) : "");
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

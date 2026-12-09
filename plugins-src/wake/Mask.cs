@@ -25,6 +25,8 @@ internal static unsafe class Mask
     {
         /// <summary>1 = water, 0 = not, uploaded as R32F; the highest face's height over each texel.</summary>
         public float[] Water = [], Top = [];
+        /// <summary>The highest face's surfacemat row over each texel, for /wake's report.</summary>
+        public byte[] Surf = [];
         public float OriginX, OriginY;
         public long BuiltFrom = -1, Pending = -1, PendingAt, Gen;
         public uint Scene;
@@ -58,7 +60,7 @@ internal static unsafe class Mask
     /// <summary>Rasters every live walkmesh cell's faces, from the cells' lower-left corner. Cold: once per area.</summary>
     private static void Build(MaskState m, CxSnowService* sn)
     {
-        if (m.Water.Length == 0) { m.Water = new float[Side * Side]; m.Top = new float[Side * Side]; }
+        if (m.Water.Length == 0) { m.Water = new float[Side * Side]; m.Top = new float[Side * Side]; m.Surf = new byte[Side * Side]; }
         Clear(m);
         m.Scene = sn->GroundScene();
         int n = sn->GroundCells(null, 0);
@@ -86,6 +88,7 @@ internal static unsafe class Mask
     {
         Array.Clear(m.Water);
         Array.Fill(m.Top, float.NegativeInfinity);
+        Array.Clear(m.Surf);
         m.Faces = m.WaterTexels = 0;
     }
 
@@ -97,13 +100,13 @@ internal static unsafe class Mask
         float c = _b.Cell;
         var cell = new Vector4(t->CellX * c, t->CellY * c, (t->CellX + 1) * c, (t->CellY + 1) * c);
         Raster(m, new Vector3(t->Ax, t->Ay, t->Az), new Vector3(t->Bx, t->By, t->Bz), new Vector3(t->Cx, t->Cy, t->Cz),
-               IsWater(t->Surface), cell);
+               IsWater(t->Surface), cell, t->Surface);
         m.Faces++;
     }
 
     /// <summary>One face into the mask, clipped to <paramref name="cell"/> (min xy, max xy): each texel whose centre it
     /// covers takes its plane's height where that is the highest yet, and with it whether it is water.</summary>
-    internal static void Raster(MaskState m, Vector3 a, Vector3 b, Vector3 c, bool water, Vector4 cell)
+    internal static void Raster(MaskState m, Vector3 a, Vector3 b, Vector3 c, bool water, Vector4 cell, int surface = -1)
     {
         float area = (b.X - a.X) * (c.Y - a.Y) - (c.X - a.X) * (b.Y - a.Y);
         if (MathF.Abs(area) < 1e-8f) return;
@@ -125,6 +128,7 @@ internal static unsafe class Mask
             if (z <= m.Top[at]) continue;
             m.Top[at] = z;
             m.Water[at] = water ? 1f : 0f;
+            if (m.Surf.Length > at) m.Surf[at] = (byte)Math.Clamp(surface, 0, 255);
         }
     }
 
@@ -134,6 +138,24 @@ internal static unsafe class Mask
         if (m.Water.Length == 0) return -1;
         int tx = (int)MathF.Floor((x - m.OriginX) * TexelsPerM), ty = (int)MathF.Floor((y - m.OriginY) * TexelsPerM);
         return (uint)tx < Side && (uint)ty < Side ? ty * Side + tx : -1;
+    }
+
+    /// <summary>/wake's report on the ground under a body's feet: the highest face's surfacemat row and height there, and
+    /// the nearest water texel, metres (searched out to 20 m). Cold.</summary>
+    internal static string Under(MaskState m, Vector3 feet)
+    {
+        int t = TexelAt(m, feet.X, feet.Y);
+        if (t < 0) return $"you ({feet.X:F1}, {feet.Y:F1}, {feet.Z:F2}) are off the mask (origin {m.OriginX:F0}, {m.OriginY:F0})";
+        int tx = t % Side, ty = t / Side, reach = (int)(20f * TexelsPerM);
+        float best = float.PositiveInfinity;
+        for (int y = Math.Max(ty - reach, 0); y <= Math.Min(ty + reach, Side - 1); y++)
+        for (int x = Math.Max(tx - reach, 0); x <= Math.Min(tx + reach, Side - 1); x++)
+            if (m.Water[y * Side + x] > 0.5f) best = MathF.Min(best, MathF.Sqrt((x - tx) * (x - tx) + (y - ty) * (y - ty)) / TexelsPerM);
+        string near = float.IsFinite(best) ? $"{best:F1} m" : "none within 20 m";
+        string top = float.IsFinite(m.Top[t]) ? $"{m.Top[t]:F2}" : "no face";
+        int surf = m.Surf.Length > t ? m.Surf[t] : -1;
+        return $"under you ({feet.X:F1}, {feet.Y:F1}, {feet.Z:F2}): surfacemat {surf}, face z {top}, "
+             + $"{(m.Water[t] > 0.5f ? "water" : "not water")}; nearest water texel {near}";
     }
 
     /// <summary>Is the ground over (x, y) open water?</summary>
