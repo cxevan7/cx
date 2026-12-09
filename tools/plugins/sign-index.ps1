@@ -32,9 +32,12 @@ foreach ($dir in Get-ChildItem -LiteralPath $Plugins -Directory | Sort-Object Na
 if ($lines.Count -eq 0) { throw "no plugin folders with a plugin.json under $Plugins" }
 
 $index = Join-Path $Plugins 'index.txt'
+# an index left by an earlier run may be read-only or hidden, which WriteAllText refuses to overwrite
+Remove-Item -LiteralPath $index, "$index.sig" -Force -ErrorAction SilentlyContinue
+try { [System.IO.File]::WriteAllText($index, '', (New-Object System.Text.UTF8Encoding($false))) }
+catch { throw "cannot write $index -- if Windows Security's Controlled folder access is on, allow powershell.exe through it (Protection history shows the block): $($_.Exception.Message)" }
 # LF endings and no BOM: CX hashes and verifies these exact bytes
 [System.IO.File]::WriteAllText($index, ($lines -join "`n") + "`n", (New-Object System.Text.UTF8Encoding($false)))
-Remove-Item -LiteralPath "$index.sig" -ErrorAction SilentlyContinue
 & ssh-keygen -Y sign -f $Key -n cx-plugins $index
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath "$index.sig")) { throw 'ssh-keygen did not sign the index (wrong passphrase or key?)' }
 Write-Host ">> $($lines.Count) file(s) vouched for; $index and index.txt.sig written" -ForegroundColor Green
