@@ -104,7 +104,9 @@ internal sealed unsafe class HighlightHost : IPluginHostService
     {
         if ((uint)index >= (uint)DbTriggers.Count) return -1;
         Vector3[] pts = DbTriggers.At(index).Outline;
-        if (xyz != null) pts.AsSpan(0, Math.Min(Math.Max(cap, 0), pts.Length)).CopyTo(new Span<Vector3>(xyz, Math.Max(cap, 0)));
+        int n = xyz == null ? 0 : Math.Min(cap, pts.Length);
+        var o = (Vector3*)xyz;   // the C side's x, y, z triples are Vector3's own layout
+        for (int i = 0; i < n; i++) o[i] = pts[i];
         return pts.Length;
     }
 
@@ -119,7 +121,7 @@ internal sealed unsafe class HighlightHost : IPluginHostService
     private static int HSubmitOutline(float* xyz, int count, float r, float g, float b, float a, float height)
     {
         if (!TriggerHighlight.Open || xyz == null || count < 0) return -1;
-        return TriggerHighlight.Stage(new ReadOnlySpan<Vector3>(xyz, count), new Vector4(r, g, b, a), height);
+        return TriggerHighlight.Stage((Vector3*)xyz, count, new Vector4(r, g, b, a), height);
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

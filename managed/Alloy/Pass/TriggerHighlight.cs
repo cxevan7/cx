@@ -93,11 +93,16 @@ internal static unsafe partial class TriggerHighlight
 
     /// <summary>Stage one outline, its z band (<paramref name="h"/> above and below), xy box and colour. 0 when staged;
     /// -2 when a cap is full, -3 when the outline has under three points.</summary>
-    internal static int Stage(ReadOnlySpan<Vector3> pts, Vector4 colour, float h)
+    internal static int Stage(Vector3[] pts, Vector4 colour, float h)
+    {
+        fixed (Vector3* p = pts) return Stage(p, pts.Length, colour, h);
+    }
+
+    /// <inheritdoc cref="Stage(Vector3[], Vector4, float)"/> <paramref name="pts"/> holds <paramref name="np"/> points.
+    internal static int Stage(Vector3* pts, int np, Vector4 colour, float h)
     {
         StageState s = _st;
-        int np = pts.Length;
-        if (np < 3) return -3;
+        if (pts == null || np < 3) return -3;
         if (s.Count >= MaxTriggers || s.Points + np > MaxPoints) return -2;
         Vector3 lo = new(float.MaxValue), hi = new(float.MinValue);
         for (int p = 0; p < np; p++)

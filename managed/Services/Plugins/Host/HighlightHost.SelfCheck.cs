@@ -64,7 +64,7 @@ internal static unsafe class HighlightHostSelfCheck
             CxHighlightTable* t = _p.Table = (CxHighlightTable*)svc.Table("selfcheck");
             check.Expect(point >= 0 && t->Version == 1 && t->Size == (uint)sizeof(CxHighlightTable)
                          && sizeof(CxHighlightTable) == 8 + 6 * sizeof(nint), "cx.highlight says its version and size, six members");
-            check.Expect(sizeof(CxHighlightInfo) == 4 * 14, $"CxHighlightTrigger is fourteen 4-byte fields ({sizeof(CxHighlightInfo)})");
+            check.Expect(sizeof(CxHighlightInfo) == 4 * 13, $"CxHighlightTrigger is thirteen 4-byte fields ({sizeof(CxHighlightInfo)})");
             DbTriggers.AddForCheck([new Vector3(0, 0, 0), new Vector3(2, 0, 0), new Vector3(2, 2, 0)], default, 0x5555);
             DbTriggers.Entry e = DbTriggers.At(0);
             e.Outline = [new Vector3(0, 0, 1), new Vector3(2, 0, 1), new Vector3(2, 2, 1)];
