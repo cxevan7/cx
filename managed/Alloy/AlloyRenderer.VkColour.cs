@@ -920,7 +920,7 @@ public sealed unsafe partial class AlloyRenderer
                 LooseBlock.Set(L.Relief, Lighting.Relief.V);
                 LooseBlock.Set(L.AiBump, Lighting.AiBump.V);
                 LooseBlock.Set(L.TileSeam, Renderer.TileBlend.V);
-                LooseBlock.Set(L.WaterSurf, Water.Surfaces.V, Water.Ripples.V, Water.Shine.V, _capturing ? 0f : Weather.IceShown);
+                LooseBlock.Set(L.WaterSurf, Water.Surfaces.V, Water.Ripples.V, Water.Shine.V, 0f);
                 LooseBlock.Set(L.MirrorZ, _mirrorZ);
                 LooseBlock.Set(L.LightRecOn, s.LightRec ? 1 : 0);
                 LooseBlock.Set(L.DisplayBlend, s.DisplayBlend ? 1 : 0);
