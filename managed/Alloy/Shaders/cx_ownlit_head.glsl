@@ -49,7 +49,7 @@ uniform float uAoDirect;       // /ao direct: how much of the screen-space occlu
 uniform float uSynthDetail;    // light.detail: the derived bump's strength on a map-less surface, 0 = off
 #define CX_DETAIL_SLOPE 4.0     // height slope per unit of luminance step at full strength
 #define CX_DETAIL_FADE 1.5      // texels per pixel at which the bump has faded out
-uniform vec4 uWaterSurf;       // water.surfaces, water.ripples, water.shine: painted water's own layer, 0 = off
+uniform vec4 uWaterSurf;       // water.surfaces, water.ripples, water.shine (w unused): painted water's own layer, 0 = off
 uniform float uTileSeam;       // alloy.tileblend: how far ground leans to its face normal at a tile edge, 0 = off
 // NWN's tile, the band a seam's normals blend over (metres), the most they lean, and the ground's normal z at least
 const float CX_TILE_M = 10.0, CX_SEAM_INNER = 0.15, CX_SEAM_OUTER = 0.9, CX_SEAM_LEAN = 0.8, CX_SEAM_GROUND = 0.7;

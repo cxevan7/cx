@@ -10,15 +10,9 @@
             // the noise bends the trains' crests, so no straight wave line repeats across the pond
             wlP += (CxWxNoise(vWorld.xy * 0.5, 0.0).xy - 0.5) * 1.5;
             float wlT = CxClock() * 0.001;
-            // weather.ice: painted water has no depth to freeze in from its shore, so sheets grow in patches, frost on
-            // each sheet's growing edge, until the whole surface is iced over
-            float wlIce = 0.0, wlFrost = 0.0;
-            if (uWaterSurf.w > 0.0)
-            {
-                float n = CxWxNoise(vWorld.xy * 2.0, 0.0).z;
-                wlIce = uWaterSurf.w >= 0.98 ? 1.0 : smoothstep(n - 0.12, n + 0.12, uWaterSurf.w * 1.25 - 0.1);
-                wlFrost = wlIce * (1.0 - wlIce) * 4.0;
-            }
+            // cx_plug_icepaint: x ice, y frost on the painted water, from a plugin; 0 = open
+            vec2 wlCover = CxPlugIcePaintCover(vWorld);
+            float wlIce = wlCover.x, wlFrost = wlCover.y;
             vec2 wlTilt = vec2(0.0);
             for (int i = 0; i < 4; i++)
             {
@@ -46,7 +40,6 @@
             // the bed seen through water: darker and richer than the dry paint, since the water absorbs what it does not reflect
             vec3 wlBed = albedo;
             albedo = CxWetSoak(albedo, 0.5 * uWaterSurf.x) * mix(1.0, 0.45, uWaterSurf.x);
-            albedo = mix(albedo, mix(wlBed * 0.5 + 0.12, vec3(0.72, 0.8, 0.86), 0.55), wlIce);
-            albedo = mix(albedo, vec3(0.9, 0.93, 0.96), wlFrost * 0.8);
+            albedo = CxPlugIcePaintAlbedo(albedo, wlBed, wlCover);
         }
     }

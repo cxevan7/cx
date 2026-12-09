@@ -24,9 +24,6 @@ const float CX_SHORE_SOFT = 0.3;       // metres of water over which the edge fa
 const vec3 CX_FOAM = vec3(0.85);
 const float CX_FINE_AMP = 0.05;        // fine ripple height, metres per unit of noise
 const float CX_SHINE_MAX = 0.5;        // the head-on reflection at full shine
-// weather.ice: the ice front's reach into the water at full freeze (metres of thickness), the shore's frost crust, the colours
-const float CX_ICE_REACH = 4.0, CX_FROST_RIM = 0.3;
-const vec3 CX_ICE = vec3(0.72, 0.8, 0.86), CX_FROST = vec3(0.9, 0.93, 0.96);
 
 /// Two fine ripple trains off the noise texture, crossing and drifting: the surface's tilt (minus the height gradient).
 vec2 CxFineRipple(vec2 p, float t)
@@ -45,6 +42,8 @@ vec2 CxFineRipple(vec2 p, float t)
 }
 
 #include "cx_raymarch.glsl"
+// frozen water is a plugin's (cx.shader slot "ice"); the default leaves it open
+#include "cx_plug_ice.glsl"
 
 /// The copy's depth as a positive view distance (cx_raymarch), at this pass's own near/far.
 float CxSceneZ(vec2 uv) { return CxMarchZ(uFbDepth, uNearFar, uv); }
@@ -321,16 +320,9 @@ void main()
     float fSplashFade = 0.0;
     if (uSplash > 0.0 && vSurfaceNormalWorld.z > 0.9)
         N = normalize(N + vec3(CxWeatherRipple(vWaterSurfaceCoords.xy, uSplash, CxWeatherImpactPx(vWorld, V), fSplashFade), 0.0));
-    // weather.ice: frost at the shore first, then an ice front creeping out over the water's thickness, stilling the waves
-    float fIce = 0.0, fFrost = 0.0;
-    if (uWaterIce > 0.0)
-    {
-        float reach = uWaterIce * CX_ICE_REACH + (texture(uNoise, vWorld.xy * 0.35).r - 0.5) * 0.6;
-        fIce = uWaterIce >= 0.98 ? 1.0 : 1.0 - smoothstep(reach - 0.25, reach, fDepthOffset);
-        fFrost = (1.0 - smoothstep(0.0, CX_FROST_RIM, fDepthOffset)) * min(uWaterIce * 3.0, 1.0) + fIce * (1.0 - fIce) * 3.0;
-        fFrost = clamp(fFrost * smoothstep(0.3, 0.7, texture(uNoise, vWorld.xy * 2.1).r + 0.3), 0.0, 1.0);
-        N = normalize(mix(N, vSurfaceNormalWorld, fIce));
-    }
+    // cx_plug_ice: x ice, y frost over the water's thickness; ice stills the waves
+    vec2 fIce = CxPlugIceCover(vWorld, fDepthOffset);
+    if (fIce.x > 0.0) N = normalize(mix(N, vSurfaceNormalWorld, fIce.x));
     vec3 vFragmentNormal = normalize(mat3(uView) * N);
 
     // ---- refraction: the floor, seen through the surface -------------------------------------
@@ -445,22 +437,16 @@ void main()
     // ---- composite ---------------------------------------------------------------------------
     ColorLiquid = mix(ColorLiquid, ColorRefraction, fRefractionTransparency);
     vec3 lit = CxLitFloor(ColorLiquid + ColorReflection * fFresnelSpecularity);
-    if (fIce > 0.0 || fFrost > 0.0)
-    {
-        // pale, faintly clouded ice with the bed half seen through it and a dull sheen; frost is matte white over that
-        vec3 iceLight = uAreaAmbient + DiffuseLight;
-        vec3 iceCol = mix(ColorRefraction * 0.6, CX_ICE * iceLight, 0.65) + ColorReflection * (fFresnelSpecularity * 0.3) + ShadedColor * 0.2;
-        lit = mix(lit, CxLitFloor(iceCol), fIce);
-        lit = mix(lit, CX_FROST * iceLight, fFrost * 0.85);
-    }
+    if (fIce.x > 0.0 || fIce.y > 0.0)
+        lit = CxPlugIceShade(lit, fIce, ColorRefraction, ColorReflection, fFresnelSpecularity, ShadedColor, uAreaAmbient + DiffuseLight);
     // water.shore: a broken foam line just inside the edge, then the edge fading into the bank over the water's thickness;
     // ice has no foam and a frozen edge is crusted, not faded
-    float shoreOpen = 1.0 - min(uWaterIce * 3.0, 1.0);
+    float shoreOpen = CxPlugIceShore();
     if (uWaterLook.y > 0.0 && uCapture == 0 && shoreOpen > 0.0)
     {
         float foamN = texture(uNoise, vWorld.xy * 0.7 + vAreaWindDirection.xy * fTick * 0.01).r;
         float band = smoothstep(0.0, 0.04, fDepthOffset) * (1.0 - smoothstep(0.08, 0.35, fDepthOffset));
-        float foam = band * smoothstep(0.45, 0.8, foamN) * uWaterLook.y * (1.0 - fIce);
+        float foam = band * smoothstep(0.45, 0.8, foamN) * uWaterLook.y * (1.0 - fIce.x);
         lit = mix(lit, CX_FOAM * (uAreaAmbient + DiffuseLight), foam);
         lit = mix(CxFbColor(vScreenCoords), lit, mix(1.0, smoothstep(0.0, CX_SHORE_SOFT, fDepthOffset), uWaterLook.y * shoreOpen));
     }

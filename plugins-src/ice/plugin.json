@@ -1,0 +1,8 @@
+{
+  "id": "ice",
+  "version": "1.0.0",
+  "kind": "native",
+  "name": "Frozen water",
+  "license": "MIT",
+  "library": "cx_ice.dll"
+}

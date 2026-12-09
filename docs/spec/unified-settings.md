@@ -934,8 +934,6 @@ empty unless the device refused the effect, then "Depth of field is off for this
 | weather.accum | Soak / settle time | S | 5–600 s step 5 · 60 | A | L | Surfaces | Seconds of full-density weather to fully wet or snow the ground. |
 | weather.dry | Dry-out time | S | 10–1800 s step 10 · 180 | A | L | Surfaces | Seconds for wet ground to dry after the rain stops. |
 | weather.melt | Melt time | S | 30–7200 s step 30 · 900 | A | L | Surfaces | Seconds for snow cover to melt after the snowfall ends. |
-| weather.ice | Freezing water | S | 0–1 step 0.05 · 1 | A | L | Surfaces | Ponds, streams and pools freeze while it snows: frost gathers along the banks, then ice creeps across the water, stilling its ripples. They thaw once the snow has gone, faster in rain. 0 = off. |
-| weather.freeze | Freeze time | S | 30–3600 s step 30 · 300 | A | L | Surfaces | Seconds of full snowfall to freeze water over completely; thawing takes the melt time. |
 | weather.puddles | Puddles | S | 0–1 step 0.05 · 0.5 | A | L | Surfaces | How much of level ground pools in the rain: low is a few small pools in the dips, high is broad sheets. A server may set it for its own areas. |
 | weather.impacts | Splash impacts | S | 0–1 step 0.05 · 0.6 | A | L | Impacts | Water leaps where each drop lands -- on the ground, on roofs, on ledges, wherever the rain reaches. 0 = off. Ladders on `quality.weather`. |
 | weather.wetsteps | Wet footstep sounds | T | on | A | L | — | Steps on rain-wet ground make the game's own puddle sound for that creature, until the ground dries. Not under a roof. |
