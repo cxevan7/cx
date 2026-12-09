@@ -17,6 +17,7 @@ uniform sampler2D uColor;
 uniform mat4 uCurVp, uInvView;
 uniform int uCapture;
 #define CX_PLUG_LOOSE 1
+uniform vec4 uCxPlug[16];   // the loose parameters: a CX_PLUG_LOOSE stage declares them, cx_plug_params.glsl only names them
 #include "cx_plug_tblend.glsl"
 /// The share of this frame's resolve in the blend: an eighth-ish converges the trace's noise in a few frames.
 const float CX_SSR_BLEND = 0.15;

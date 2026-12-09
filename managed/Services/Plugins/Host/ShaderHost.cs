@@ -79,10 +79,12 @@ internal sealed unsafe class ShaderHost : IPluginHostService
 
     /// <summary><c>#define CX_PLUG_&lt;NAME&gt; uCxPlug[i]</c> per parameter, after the array's declaration: the <c>CxPass</c>
     /// block's member, or a loose array where the including stage defines <c>CX_PLUG_LOOSE</c> (a pass that binds no pass
-    /// block, whose host uploads it through <c>AlloyRenderer.UploadPlugLoose</c>).</summary>
+    /// block, whose host uploads it through <c>AlloyRenderer.UploadPlugLoose</c>). A loose stage declares the array itself:
+    /// the Vulkan translator gathers loose uniforms without the preprocessor, so one written here would clash with the
+    /// block's member in every block stage.</summary>
     private static string ParamsText()
     {
-        var sb = new StringBuilder("#ifdef CX_PLUG_LOOSE\nuniform vec4 uCxPlug[" + MaxParams + "];\n#else\n#include \"cx_pass.glsl\"\n#endif\n");
+        var sb = new StringBuilder("#ifndef CX_PLUG_LOOSE\n#include \"cx_pass.glsl\"\n#endif\n");
         for (int i = 0; i < _s.Params.Count; i++)
             sb.Append("#define CX_PLUG_").Append(_s.Params[i].Name.ToUpperInvariant()).Append(" uCxPlug[").Append(i).Append("]\n");
         return sb.ToString();

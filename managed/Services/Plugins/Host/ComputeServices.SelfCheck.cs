@@ -29,6 +29,8 @@ internal static unsafe class ComputeServicesSelfCheck
             int id = Compute(check, t, self);
             Recorded(check, t, id);
             Published(check, t, self, id);
+            var sh = (CxShaderTable*)new ShaderHost().Table("selfcheck");
+            check.Expect(sh->Param(self, U("fixp")) >= 0, "a parameter for the block stage fixture");
             NativeHost.EndInitForSelfCheck();
             check.Expect(Declare(t, self, "late") == -5 && t->Publish(self, id, U("late")) == -5, "a compute step or a publish after init is refused");
             Programs(check, log);
@@ -37,6 +39,7 @@ internal static unsafe class ComputeServicesSelfCheck
         finally
         {
             PassHost.ForgetSelfCheck();
+            ShaderHost.ForgetSelfCheck();
             CreatureHost.ForgetSelfCheck();
             NativeHost.ForgetSelfCheck();
         }
@@ -161,11 +164,13 @@ internal static unsafe class ComputeServicesSelfCheck
                      && t.Loose.Exists(l => l.Name == "uFix") && t.Loose.Exists(l => l.Name == "uFixArr"),
                      $"a compute step translates: images on their slots, uniforms in the loose block ({t.Error})");
         const string Vs = "#version 460 core\nvoid main() { gl_Position = vec4(0.0); }\n";
-        const string Fs = "#version 460 core\n#include \"cx_plug_images.glsl\"\n#include \"cx_plug_images.glsl\"\nlayout(location = 0) out vec4 frag;\n"
-                        + "void main() { frag = texture(CX_PLUG_IMAGE_FIX, vec2(0.5)); }\n";
+        // a block stage, as the water stage is: the pass block first, then a slot's parameter and image libraries, twice
+        const string Fs = "#version 460 core\n#include \"cx_pass.glsl\"\n#include \"cx_plug_params.glsl\"\n#include \"cx_plug_images.glsl\"\n"
+                        + "#include \"cx_plug_params.glsl\"\n#include \"cx_plug_images.glsl\"\nlayout(location = 0) out vec4 frag;\n"
+                        + "void main() { frag = texture(CX_PLUG_IMAGE_FIX, vec2(0.5)) * CX_PLUG_FIXP; }\n";
         VkProgramText f = VkPrograms.PluginPassText(Vs, Fs, null, "selfcheck images", log);
         check.Expect(f.Error == null && f.Opaques.Exists(o => o.Name == "uCxPlugImg_fix" && o.Binding == VkPrograms.PluginPassUnit),
-                     $"a stage including the image library twice reads the published sampler on unit {VkPrograms.PluginPassUnit} ({f.Error})");
+                     $"a block stage including the parameter and image libraries twice reads the published sampler on unit {VkPrograms.PluginPassUnit} ({f.Error})");
         string main = ShaderSource.Get("cx_water_fmain.glsl");
         check.Expect(main.Contains(ShaderSource.LibMark + "cx_plug_wake\n") && main.Contains("N = CxPlugWakeNormal(N, vWaterSurfaceCoords.xy, vSurfaceNormalWorld, fWakeFoam);")
                      && main.Contains("lit = CxPlugWakeFoam(lit, fWakeFoam, fIce.x, uAreaAmbient + DiffuseLight);"),
