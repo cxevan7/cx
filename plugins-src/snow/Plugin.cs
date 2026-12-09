@@ -265,6 +265,9 @@ internal static unsafe class Plugin
         => $"strides: {_s.Heard} footfalls, {_s.Joined} joined, {_s.Ploughed} ploughed (last furrow {_s.LastFurrow * 100f:F0}% of "
          + $"{_s.LastLayer * 100f:F1} cm), published depth {_s.Sn->Depth() * 100f:F1} cm";
 
+    /// <summary>How far /snow looks for a body around the focus, metres.</summary>
+    private const float ReportRangeM = 30f;
+
     /// <summary>The body nearest the focus: its feet against the ground map under it and the layer's top there.</summary>
     private static string Under(float depth)
     {
@@ -273,12 +276,17 @@ internal static unsafe class Plugin
         Vector2 focus;
         _s.Sn->Focus((float*)&focus);
         int n;
-        fixed (CxCreature* b = _s.Near) n = _s.Cr->Nearby(focus.X, focus.Y, 3f, b, _s.Near.Length);
-        if (n <= 0) return "under the focus: no body within 3 m";
-        Vector3 feet = _s.Near[0].Pos;
+        fixed (CxCreature* b = _s.Near) n = _s.Cr->Nearby(focus.X, focus.Y, ReportRangeM, b, _s.Near.Length);
+        if (n <= 0) return $"under the focus ({focus.X:F1}, {focus.Y:F1}): no body within {ReportRangeM:F0} m";
+        int near = 0;
+        for (int i = 1; i < n; i++)
+            if (Vector2.DistanceSquared(new Vector2(_s.Near[i].Pos.X, _s.Near[i].Pos.Y), focus)
+                < Vector2.DistanceSquared(new Vector2(_s.Near[near].Pos.X, _s.Near[near].Pos.Y), focus)) near = i;
+        Vector3 feet = _s.Near[near].Pos;
+        float away = Vector2.Distance(new Vector2(feet.X, feet.Y), focus);
         if (!Layer.TexelAt(g.Map, g.W, g.H, g.OriginX, g.OriginY, feet.X, feet.Y, out GroundTexel t)) return "under the focus: off the ground map";
         float top = t.Z + depth * t.Share;
-        return $"under the focus: feet z {feet.Z:F2}, ground map z {t.Z:F2} (snow share {t.Share:F2}), layer top {top:F2} "
+        return $"under the focus: {n} bodies within {ReportRangeM:F0} m, nearest {away:F1} m off: feet z {feet.Z:F2}, ground map z {t.Z:F2} (snow share {t.Share:F2}), layer top {top:F2} "
              + $"= {(top - feet.Z) * 100f:F0} cm over the feet";
     }
 
