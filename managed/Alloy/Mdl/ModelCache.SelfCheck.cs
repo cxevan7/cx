@@ -109,7 +109,7 @@ public static partial class ModelCache
             _source = had;
         }
         if (check.Ok) log.Info("ModelCache.SelfCheck: passed");
-        return check.Ok & MeshSmooth.SelfCheck(log);
+        return check.Ok;
     }
 
     private static void Run(Checker check, ExtenderLog log, Action<ModelDef>? hadEvict, Action<ModelDef>? hadEvictAfter)

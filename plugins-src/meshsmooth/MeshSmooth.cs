@@ -2,15 +2,28 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using CX.PluginSdk;
 
-namespace CX.Alloy.Mdl;
+namespace CX.Plugins.MeshSmooth;
+
+/// <summary>One mesh's arrays and bounds, copied out of cx.model and written back once the split is done.</summary>
+internal sealed class Mesh
+{
+    public Vector3[] Positions = [], Normals = [];
+    public Vector4[] Tangents = [];
+    public Vector2[][] Uv = [[], [], [], []];
+    public uint[] Colors = [], Indices = [];
+    public CxModelFace[] Faces = [];
+    public Vector3 BMin, BMax, Average;
+    public float Radius;
+}
 
 /// <summary>
-/// alloy.smooth: PN triangles at load. A triangle with a curved edge is split into a grid on the cubic patch its corner
+/// PN triangles at load. A triangle with a curved edge is split into a grid on the cubic patch its corner
 /// normals describe. An edge curves only where every face on it agrees on its normals and they lie near each face, so
 /// creases, open borders and card foliage stay straight and nothing cracks. Original vertices keep their indices.
 /// </summary>
-internal static partial class MeshSmooth
+internal static partial class PnSplit
 {
     /// <summary>Three indices of a triangle list, as one record.</summary>
     [StructLayout(LayoutKind.Sequential)]
@@ -43,29 +56,17 @@ internal static partial class MeshSmooth
         public bool Curved = true;
     }
 
-    /// <summary>Smooth every eligible mesh of <paramref name="m"/>; how many were. Skinned models, heads and creatures
-    /// (<c>c_</c>) are left alone; armour and clothing parts round off.</summary>
-    internal static int Run(ModelDef m)
+    /// <summary>Creatures (<c>c_</c>) and the heads of the player models are left alone; armour and clothing parts may
+    /// round off.</summary>
+    internal static bool IsCharacter(string name)
     {
-        if (IsCharacter(m.Name)) return 0;
-        foreach (NodeDef n in m.Nodes)
-            if (n.Kind is NodeKind.Skin or NodeKind.AnimMesh) return 0;
-        int done = 0;
-        foreach (NodeDef n in m.Nodes)
-            if (n.Kind == NodeKind.TriMesh && n.Mesh is { Render: true, WalkMesh: false } mesh && Smooth(mesh)) done++;
-        return done;
-    }
-
-    private static bool IsCharacter(string name)
-    {
-        // creatures, and the heads of the player models; their armour and clothing parts may round off
         string s = name.ToLowerInvariant();
         return s.StartsWith("c_", StringComparison.Ordinal) || s.Contains("_head", StringComparison.Ordinal);
     }
 
     /// <summary>Recursion-free PN split of <paramref name="m"/> in place; false (untouched) where nothing curves, the
     /// arrays disagree, or the budget is passed.</summary>
-    internal static bool Smooth(MeshDef m)
+    internal static bool Smooth(Mesh m)
     {
         int nv = m.Positions.Length;
         if (nv == 0 || m.Normals.Length != nv || m.Indices.Length < 3 || m.Indices.Length % 3 != 0) return false;
@@ -98,7 +99,7 @@ internal static partial class MeshSmooth
 
         var b = new Builder(m);
         var outTris = new List<Tri>(flat + curved * level * level);
-        var faces = new List<FaceDef>(outTris.Capacity);
+        var faces = new List<CxModelFace>(outTris.Capacity);
         Span<uint> prev = stackalloc uint[FineLevel + 1], row = stackalloc uint[FineLevel + 1];
         for (int f = 0; f < tris.Length; f++)
         {
@@ -145,7 +146,7 @@ internal static partial class MeshSmooth
     private static long EdgeKey(int a, int b) => a < b ? ((long)a << 32) | (uint)b : ((long)b << 32) | (uint)a;
 
     /// <summary>One face's side (<paramref name="va"/>, <paramref name="vb"/>) filed on its welded edge.</summary>
-    private static void Note(Dictionary<long, Edge> edges, MeshDef m, int[] pid, uint va, uint vb, Vector3 fn)
+    private static void Note(Dictionary<long, Edge> edges, Mesh m, int[] pid, uint va, uint vb, Vector3 fn)
     {
         int a = pid[va], b = pid[vb];
         if (a == b) return;
@@ -179,7 +180,7 @@ internal static partial class MeshSmooth
         return MathF.Max(MathF.Abs(wLo), MathF.Abs(wHi)) <= sinHalf * ArcSlack + ArcFloor;
     }
 
-    private static Vector3 FaceNormal(MeshDef m, Tri t)
+    private static Vector3 FaceNormal(Mesh m, Tri t)
     {
         Vector3 n = Vector3.Cross(m.Positions[t.B] - m.Positions[t.A], m.Positions[t.C] - m.Positions[t.A]);
         float len = n.Length();
@@ -208,7 +209,7 @@ internal static partial class MeshSmooth
         public Vector3 B300, B030, B003, B210, B120, B021, B012, B102, B201, B111;
     }
 
-    private static Patch PatchOf(MeshDef m, Dictionary<long, Edge> edges, int[] pid, Tri t)
+    private static Patch PatchOf(Mesh m, Dictionary<long, Edge> edges, int[] pid, Tri t)
     {
         var p = new Patch { B300 = m.Positions[t.A], B030 = m.Positions[t.B], B003 = m.Positions[t.C] };
         (p.B210, p.B120) = Controls(m, edges, pid, t.A, t.B);
@@ -221,7 +222,7 @@ internal static partial class MeshSmooth
 
     /// <summary>The two inner control points of side (<paramref name="a"/>, <paramref name="b"/>), nearest a first: from the
     /// edge's own filed points and normals, so both faces on it build the same curve.</summary>
-    private static (Vector3, Vector3) Controls(MeshDef m, Dictionary<long, Edge> edges, int[] pid, uint a, uint b)
+    private static (Vector3, Vector3) Controls(Mesh m, Dictionary<long, Edge> edges, int[] pid, uint a, uint b)
     {
         Vector3 pa = m.Positions[a], pb = m.Positions[b];
         if (!Curves(edges, pid, a, b)) return ((2f * pa + pb) / 3f, (pa + 2f * pb) / 3f);
@@ -242,7 +243,7 @@ internal static partial class MeshSmooth
         private readonly List<uint> _col;
         private readonly Dictionary<(uint, uint, int), uint> _onEdge = new();
 
-        public Builder(MeshDef m)
+        public Builder(Mesh m)
         {
             _pos = new List<Vector3>(m.Positions); _nrm = new List<Vector3>(m.Normals); _tan = new List<Vector4>(m.Tangents);
             _col = new List<uint>(m.Colors);
@@ -252,7 +253,7 @@ internal static partial class MeshSmooth
 
         /// <summary>The vertex at barycentric (<paramref name="i"/>, <paramref name="j"/>, <paramref name="k"/>) over
         /// <paramref name="n"/> of face <paramref name="t"/>: a corner, an edge point, or an interior point.</summary>
-        public uint At(MeshDef m, Patch p, Tri t, int i, int j, int k, int n, Dictionary<long, Edge> edges, int[] pid)
+        public uint At(Mesh m, Patch p, Tri t, int i, int j, int k, int n, Dictionary<long, Edge> edges, int[] pid)
         {
             if (i == n) return t.A;
             if (j == n) return t.B;
@@ -270,7 +271,7 @@ internal static partial class MeshSmooth
 
         /// <summary>Point <paramref name="step"/> of <paramref name="n"/> from <paramref name="a"/> toward <paramref name="b"/>,
         /// made once per vertex pair: the curve is evaluated from the lower vertex, so both faces get the same bits.</summary>
-        private uint OnEdge(MeshDef m, uint a, uint b, int step, int n, Dictionary<long, Edge> edges, int[] pid)
+        private uint OnEdge(Mesh m, uint a, uint b, int step, int n, Dictionary<long, Edge> edges, int[] pid)
         {
             uint lo = Math.Min(a, b), hi = Math.Max(a, b);
             int s = a == lo ? step : n - step;
@@ -292,7 +293,7 @@ internal static partial class MeshSmooth
             return v;
         }
 
-        private uint AddLerp(MeshDef m, Vector3 pos, uint a, uint b, float t)
+        private uint AddLerp(Mesh m, Vector3 pos, uint a, uint b, float t)
         {
             _pos.Add(pos);
             _nrm.Add(Unit(Vector3.Lerp(m.Normals[a], m.Normals[b], t), m.Normals[a]));
@@ -303,7 +304,7 @@ internal static partial class MeshSmooth
             return (uint)(_pos.Count - 1);
         }
 
-        private uint Add(MeshDef m, Vector3 pos, Tri t, float u, float v, float w)
+        private uint Add(Mesh m, Vector3 pos, Tri t, float u, float v, float w)
         {
             _pos.Add(pos);
             _nrm.Add(Unit(m.Normals[t.A] * u + m.Normals[t.B] * v + m.Normals[t.C] * w, m.Normals[t.A]));
@@ -342,19 +343,19 @@ internal static partial class MeshSmooth
             return o;
         }
 
-        public void Finish(MeshDef m)
+        public void Finish(Mesh m)
         {
             m.Positions = _pos.ToArray(); m.Normals = _nrm.ToArray();
             if (m.Tangents.Length != 0) m.Tangents = _tan.ToArray();
             if (m.Colors.Length != 0) m.Colors = _col.ToArray();
             var uv = new Vector2[m.Uv.Length][];
-            for (int s = 0; s < uv.Length; s++) uv[s] = m.Uv[s].Length != 0 ? _uv[s].ToArray() : Array.Empty<Vector2>();
+            for (int s = 0; s < uv.Length; s++) uv[s] = m.Uv[s].Length != 0 ? _uv[s].ToArray() : [];
             m.Uv = uv;
         }
     }
 
     /// <summary>A split face keeps its parent's material and smoothing group, with its own corners and plane.</summary>
-    private static void Replane(ref FaceDef f, MeshDef m, Tri t)
+    private static void Replane(ref CxModelFace f, Mesh m, Tri t)
     {
         Vector3 n = FaceNormal(m, t);
         if (n == Vector3.Zero) n = Vector3.UnitZ;
@@ -365,7 +366,7 @@ internal static partial class MeshSmooth
     }
 
     /// <summary>The bounds grown over the bulge.</summary>
-    private static void Rebound(MeshDef m)
+    private static void Rebound(Mesh m)
     {
         Vector3 lo = m.BMin, hi = m.BMax;
         float r2 = m.Radius * m.Radius;

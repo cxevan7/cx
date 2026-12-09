@@ -94,6 +94,7 @@ server the player is on and swaps when they reach another, starting at the knob'
 | `frame.prepresent` | `CxFrameCtx` | after CX's windows, before the present |
 | `frame.postpresent` | `CxFrameCtx` | after the present |
 | `area.loaded` | `CxAreaCtx` | after an area finishes loading, per-server rows already swapped |
+| `model.parsed` | `CxModelCtx` (`sdk/services/cx_model.h`) | after a model parses, before the cache files it; loader thread |
 
 A BEFORE callback returning `CX_SKIP` skips the work and any REPLACE. A point takes one REPLACE. Each point holds up
 to 16 callbacks per phase.
