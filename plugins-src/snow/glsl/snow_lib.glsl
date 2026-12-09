@@ -1,9 +1,9 @@
 #ifndef CX_SNOWL_LIB
 #define CX_SNOWL_LIB
-// The snow layer (SnowLayer): a surface standing on the walkable ground, raised by the lying snow and carved by the
+// The snow layer: a surface standing on the walkable ground, raised by the lying snow and carved by the
 // footprint field. Both stages read the same height, so the vertex grid and the fragment's shading agree.
 // Needs cx_wx_lib above it (the footprint field and the cover map's shelter test).
-layout(binding = 28) uniform sampler2D uSnowGround;   // r = the walkmesh's height (world z), g = the share of the depth snow holds there
+uniform sampler2D uSnowGround;   // the cx.pass data image: r = the walkmesh's height (world z), g = the share of the depth snow holds there
 uniform vec4 uSnowGroundXf;   // xy = the map's world origin, z = texels per metre, w = 1 when the map belongs to this area
 uniform vec4 uSnowDepthP;     // x = the depth in metres, y = how far a print carves toward the ground, z = the rim's rise as a share of the depth, w = the thinnest layer drawn (m)
 uniform vec4 uSnowRim;     // x, y = metres out to the near and far rim taps: a bank rises where they read deeper than the point

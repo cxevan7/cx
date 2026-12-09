@@ -78,22 +78,22 @@ internal static unsafe partial class Weather
         Span<Foot> feet = stackalloc Foot[FeetMax];
         int n = ReadFeet(s.Body, h, feet);
         if (n == 0 || !Plant(feet[..n], Vector2.Dot(new Vector2(s.At.X, s.At.Y), h), s.At.Z)) return false;
-        Stride st = LastStride(s.Id);
         if (!Footfall(s.Id, now, out _)) return true;
         float across = Vector2.Dot(new Vector2(s.At.X, s.At.Y), new Vector2(h.Y, -h.X));
         bool pressed = false, splashed = false;
-        float plough = 0f;
+        float wide = 0f, span = 0f;
         foreach (ref readonly Foot f in feet[..n])
         {
-            plough = MathF.Max(plough, MathF.Max(f.Wide * WadeWidth, MathF.Abs(f.Across - across) + f.Wide));
+            wide = MathF.Max(wide, f.Wide);
+            span = MathF.Max(span, MathF.Abs(f.Across - across) + f.Wide);
             if (!f.Down || !s.Open) continue;
             Vector2 at = h * f.Along + new Vector2(h.Y, -h.X) * f.Across;
             pressed |= PressInto(at, h, now, PrintShape.Pad(f.Len, f.Wide));
             if (!splashed) { ThrowSplash(new Vector3(at, f.Low), now); splashed = true; }
         }
         if (pressed) _prints++;
-        // The body ploughs as wide as its widest-set foot, so a four-legged stance digs its full span.
-        EndStride(in st, s.Id, new Vector2(s.At.X, s.At.Y), now, s.Open, plough);
+        // a four-legged stance hands over its full span, so a wading body ploughs as wide as its widest-set foot
+        StridePoint(s.Id, new Vector2(s.At.X, s.At.Y), now, s.Open, wide, span);
         return true;
     }
 

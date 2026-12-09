@@ -228,10 +228,9 @@ public sealed unsafe partial class AlloyRenderer
         cl.BeginLabel("coverage"u8);
         if (cover && !VkCoverPass(cl, s, vp, viewport, near, far, indirect, log)) return false;
         cl.EndLabel();
-        // the snow layer ahead of the grass: a blade stands in it, and the grass's ground copy holds it
-        cl.BeginLabel("snow layer"u8);
-        if (!VkSnowLayerPass(vk, cl, s, vp, viewport, near, far, lightingOn, log)) return false;
-        cl.EndLabel();
+        // the plugin passes ahead of the grass (cx.pass after.deferred_lights): a blade stands in a snow layer, and the
+        // grass's ground copy holds it
+        if (!VkPluginPasses(CX.Services.Plugins.Host.PassHost.AfterDeferredLights, vk, cl, s, vp, viewport, near, far, lightingOn, log)) return false;
         // the grass class where GL's graph has it: after the deferred lights it is lit beside, before the blended one
         cl.BeginLabel("grass"u8);
         if (!VkGrassPass(vk, cl, s, vp, viewport, near, far, lightingOn, log)) return false;

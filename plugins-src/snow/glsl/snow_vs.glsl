@@ -1,4 +1,5 @@
-// The snow layer's vertex head: no attributes -- the grid is generated from the vertex index around the focus.
+// The snow layer's vertex stage (cx.pass at after.deferred_lights): no attributes -- the grid is generated from the
+// vertex index around the focus. The cx_* includes are CX's; the snow_* ones the plugin splices before handing it over.
 #version 460 core
 #include "cx_featdecl.glsl"
 uniform mat4 uVP;
@@ -20,3 +21,9 @@ invariant gl_Position;
 vec2 cxClusterXY;
 #define CX_CLUSTER_XY cxClusterXY
 #define CX_LIGHT_LITE 1
+#include "cx_localshadow.glsl"
+#include "cx_lightfrag.glsl"
+#include "cx_sunshadow.glsl"
+#include "cx_wx_lib.glsl"
+#include "snow_lib.glsl"
+#include "snow_vmain.glsl"
