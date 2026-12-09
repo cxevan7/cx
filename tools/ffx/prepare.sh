@@ -14,7 +14,7 @@ patched=$(inputs_hash native/ffx/sdk-1.1.4.patch build/deps/.ffx-sdk.sha256 tool
 if stale build/ffx/sdk/.patched "$patched"; then
   rm -rf build/ffx/sdk && mkdir -p build/ffx
   cp -r build/deps/FidelityFX-SDK-1.1.4/sdk build/ffx/sdk
-  (cd build/ffx && patch -p1 -s < ../../native/ffx/sdk-1.1.4.patch)
+  (p="$PWD/native/ffx/sdk-1.1.4.patch"; cd build/ffx && patch -p1 -s < "$p")
   echo "$patched" > build/ffx/sdk/.patched
 fi
 shaders=$(inputs_hash tools/ffx/ffx_shaders.py build/ffx/sdk/.patched)
