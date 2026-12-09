@@ -15,5 +15,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="$(MSBuildThisFileDirectory)CxHost.cs" Link="Sdk/CxHost.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Services/*.cs" LinkBase="Sdk/Services" />
   </ItemGroup>
 </Project>

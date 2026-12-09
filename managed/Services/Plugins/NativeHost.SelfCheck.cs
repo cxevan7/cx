@@ -27,6 +27,7 @@ internal static unsafe class NativeHostSelfCheck
         Points(check);
         Table(check);
         Servers(check);
+        Shaders(check);
         log.Info(check.Ok ? "NativeHost.SelfCheck: passed" : "NativeHost.SelfCheck: FAILED");
         return check.Ok;
     }
@@ -177,6 +178,34 @@ internal static unsafe class NativeHostSelfCheck
             check.Expect(t->KnobGetInt(k) == 0, $"and the second its own ({t->KnobGetInt(k)})");
         }
         finally { NativeHost.ForgetSelfCheck(); }
+    }
+
+    private static void Shaders(Checker check)
+    {
+        var g = new KnobGroup("plugin_selfcheck", "Graphics", "Plugins", "Self-check", "a throwaway", false, Effect.Live, null, null, "",
+                              register: false);
+        int self = NativeHost.BeginSelfCheck(g);
+        try
+        {
+            var svc = new CX.Services.Plugins.Host.ShaderHost();
+            var t = (CX.Services.Plugins.Host.CxShaderTable*)svc.Table("selfcheck");
+            Span<byte> a = stackalloc byte[64], b = stackalloc byte[64];
+            check.Expect(t->Version == 1 && t->Size == (uint)sizeof(CX.Services.Plugins.Host.CxShaderTable), "cx.shader says its version and size");
+            check.Expect(t->Splice(self, U("no_such_slot", a), U("x", b)) < 0, "a slot with no embedded default is refused");
+            int p0 = t->Param(self, U("depth", a)), p1 = t->Param(self, U("tint", a));
+            check.Expect(p0 == 0 && p1 == 1 && t->Param(self, U("depth", a)) == 0, "parameters number in order, a repeat returns its own");
+            t->SetParam(p1, 1f, 2f, 3f, 4f);
+            check.Expect(CX.Services.Plugins.Host.ShaderHost.Values[1] == new System.Numerics.Vector4(1f, 2f, 3f, 4f), "a set parameter is what the renderer reads");
+            check.Expect(CX.Services.Plugins.Host.ShaderHost.TryRead(CX.Services.Plugins.Host.ShaderHost.ParamsLibrary, out string lib)
+                         && lib.Contains("#define CX_PLUG_TINT uCxPlug[1]", StringComparison.Ordinal), $"the parameter library names each one ({lib})");
+            NativeHost.EndInitForSelfCheck();
+            check.Expect(t->Param(self, U("late", a)) < 0, "a parameter after init is refused");
+        }
+        finally
+        {
+            CX.Services.Plugins.Host.ShaderHost.ForgetSelfCheck();
+            NativeHost.ForgetSelfCheck();
+        }
     }
 
     private static Knob KnobFor(KnobGroup g, string name) => g.Knobs.First(k => k.Name == name);

@@ -180,6 +180,9 @@ internal static unsafe class NativeHost
 
     private static string Str(byte* p) => p == null ? "" : Marshal.PtrToStringUTF8((IntPtr)p) ?? "";
 
+    /// <summary>The id of <paramref name="self"/> while its init runs, else "": a service's registration gate.</summary>
+    internal static string InitializingId(int self) => InInit(self) ? Of(self)!.Id : "";
+
     /// <summary>The caller is the plugin whose init is running.</summary>
     private static bool InInit(int self) => self >= 0 && self == _s.Initializing;
 

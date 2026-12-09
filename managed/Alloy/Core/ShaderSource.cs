@@ -257,6 +257,7 @@ internal static class ShaderSource
 
     private static string? Read(string name)
     {
+        if (CX.Services.Plugins.Host.ShaderHost.TryRead(name, out string plugged)) return plugged;   // a plugin's slot text
         using Stream? s = typeof(ShaderSource).Assembly.GetManifestResourceStream(name);
         if (s == null) return null;
         using StreamReader r = new(s);
