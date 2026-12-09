@@ -2,6 +2,7 @@
 # Writes a plugins folder's index.txt -- one "id version file sha512" line for each plugin's plugin.json and the files it
 # names: a shader plugin's stage, a native plugin's library and every helper (ADR 0900) -- and signs it with ssh-keygen under the cx-plugins namespace. Run it on the maintainer's machine, after
 # reviewing every stage the index will vouch for; the key's public half belongs in packaging/plugin_signers.
+# On Windows use sign-index.ps1, which needs only PowerShell and the built-in ssh-keygen.
 #
 # Usage: tools/plugins/sign-index.sh <plugins-folder> <private-key>
 set -euo pipefail
