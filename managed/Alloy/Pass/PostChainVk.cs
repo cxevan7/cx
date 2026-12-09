@@ -32,7 +32,6 @@ internal static unsafe partial class PostChainVk
         public float Dither;
         public int Viz, OverlayOn, GlowOn;
         public float Gamma, Vibrance;
-        public float Contrast, Saturation;
     }
 
     /// <summary><c>cx_resolve_f</c>'s own push members, each beside the field that fills it.</summary>
@@ -54,9 +53,7 @@ internal static unsafe partial class PostChainVk
             VkPush.Of("int", "uOverlayOn", ref p, ref p.OverlayOn),
             VkPush.Of("int", "uGlowOn", ref p, ref p.GlowOn),
             VkPush.Of("float", "uGamma", ref p, ref p.Gamma),
-            VkPush.Of("float", "uVibrance", ref p, ref p.Vibrance),
-            VkPush.Of("float", "uContrast", ref p, ref p.Contrast),
-            VkPush.Of("float", "uSaturation", ref p, ref p.Saturation));
+            VkPush.Of("float", "uVibrance", ref p, ref p.Vibrance));
     }
 
     /// <summary>The bloom stages' loose terms.</summary>
@@ -233,8 +230,6 @@ internal static unsafe partial class PostChainVk
             Dither = last ? PostChain.DitherLsb : 0f,
             Gamma = gamma,
             Vibrance = vibrance,
-            Contrast = Post.Contrast.V,
-            Saturation = Post.Saturation.V,
         };
         bool motion = Post.Viz.V == PostChain.VizMotion;
         if (motion && vel.IsNull && !s.VizSaid)

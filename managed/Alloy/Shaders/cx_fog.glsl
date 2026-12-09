@@ -1,22 +1,6 @@
 #include "cx_fogmix.glsl"
-/// Outdoor distance haze (fog.haze): how much of a surface survives the air between it and the eye. 1 = no haze.
-float CxHazeT(vec3 world)
-{
-    return uFogHaze.x > 0.0 ? exp(-distance(world, uEyePos) * uFogHaze.x) : 1.0;
-}
-/// The haze over a lit LINEAR colour: toward the sky's colour with distance, brighter looking toward the sun
-/// (a Henyey-Greenstein lobe, 1 at g 0). Applied under the author's fog, so the area's own fog still wins at its end.
-vec3 CxHaze(vec3 lin, vec3 world)
-{
-    if (uFogHaze.x <= 0.0) return lin;
-    vec3 v = world - uEyePos;
-    float d = length(v);
-    float t = exp(-d * uFogHaze.x);
-    float g = uFogHaze.z;
-    float mu = dot(v / max(d, 1e-4), uFogSun.xyz);
-    float lobe = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * mu, 1e-4), 1.5);
-    return lin * t + uFogHazeColor * (1.0 + uFogHaze.y * lobe) * (1.0 - t);
-}
+// splice slot: CxHaze and CxHazeT, clear air unless a plugin fills it
+#include "cx_plug_haze.glsl"
 /// The area author's own ramp, times the height layer: how fogged this fragment is with no volume to read.
 float CxFogRamp(vec3 world, float depth)
 {
