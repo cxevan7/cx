@@ -63,6 +63,10 @@ internal static class ShaderSource
     internal static string Get(string name)
         => _cache.Expanded.TryGetValue(name, out string? hit) ? hit : GetAndCache(name);
 
+    /// <summary>For a self-check that registers plugin slot texts: drops every expanded stage, so the next
+    /// <see cref="Get(string)"/> reads the slots as they stand now.</summary>
+    internal static void ForgetSelfCheck() => _cache.Expanded.Clear();
+
     private static string GetAndCache(string name)
     {
         string text = Get(name, 0);

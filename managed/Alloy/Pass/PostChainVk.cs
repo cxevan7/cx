@@ -36,7 +36,7 @@ internal static unsafe partial class PostChainVk
     }
 
     /// <summary><c>cx_resolve_f</c>'s own push members, each beside the field that fills it.</summary>
-    private static VkPushTail ResolveTail()
+    internal static VkPushTail ResolveTail()
     {
         var p = new ResolvePush();
         return VkPushTail.Of<ResolvePush>(
@@ -760,13 +760,21 @@ internal static unsafe partial class PostChainVk
         => vk.CreateImage(new ImageDesc(ImageKind.Tex2D, f, w, h, 1, 1, 1, 1,
                                        ImageUse.Sampled | ImageUse.ColorTarget | extra, label, alias));
 
-    /// <summary>Off-device: <see cref="Program"/>'s translation and SPIR-V compile of a pair, without a device; why it fails, or null.</summary>
-    internal static string? CompileCheck(string vs, string fs)
+    /// <summary><see cref="Program"/>'s translation of a pair with no native stage, without a device; its
+    /// <see cref="VkProgramText.Error"/> says why not.</summary>
+    internal static VkProgramText PostText(string vs, string fs, VkPushTail pushTail = default)
     {
         vs = ShaderResource.Tokens(vs);
         fs = ShaderResource.Tokens(fs);
-        if (StageResources.VkUnits(UnitsFor(fs), fs, -1, -1, StageResources.DrawImgUnits, out string why) is not { } units) return why;
-        VkProgramText t = VkGlsl.Translate(vs, fs, units);
+        if (StageResources.VkUnits(UnitsFor(fs), fs, -1, -1, StageResources.DrawImgUnits, out string why) is not { } units)
+            return new VkProgramText { Error = why };
+        return VkGlsl.Translate(vs, fs, units, pushTail: pushTail);
+    }
+
+    /// <summary>Off-device: <see cref="Program"/>'s translation and SPIR-V compile of a pair, without a device; why it fails, or null.</summary>
+    internal static string? CompileCheck(string vs, string fs)
+    {
+        VkProgramText t = PostText(vs, fs);
         if (t.Error != null) return t.Error;
         if (VulkanToolchain.Compile(VkBackend.Translate(t.Vs), "check vs", Vortice.ShaderCompiler.ShaderKind.VertexShader, out string ve) == null) return ve;
         return VulkanToolchain.Compile(VkBackend.Translate(t.Fs), "check fs", Vortice.ShaderCompiler.ShaderKind.FragmentShader, out string fe) == null ? fe : null;

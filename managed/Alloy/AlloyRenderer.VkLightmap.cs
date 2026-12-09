@@ -105,7 +105,7 @@ public sealed unsafe partial class AlloyRenderer
     /// <summary>The bake's three stages as GL compiles them, its per-rect terms moved onto the push block (a light step
     /// is hundreds of draws, past what a loose block a draw would leave of the arena): slot, rect origin and scale,
     /// disc floor, channel and depth step. Returns the program's pair translated; <paramref name="gs"/> the geometry stage.</summary>
-    private static VkProgramText VkLmText(ExtenderLog log, out string gs)
+    internal static VkProgramText VkLmText(ExtenderLog log, out string gs)
     {
         const string what = "LightmapBake vk bake";
         string v = VkLmFinal(LightmapBake.BakeVs, log, what), g = VkLmFinal(LightmapBake.BakeGs, log, what);

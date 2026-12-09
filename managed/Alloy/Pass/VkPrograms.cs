@@ -388,7 +388,7 @@ internal static class VkPrograms
 
     /// <summary>A content pair with both halves its own, spliced from the lit pair as the pair build splices it, compiles
     /// in all five variants, and every vertex stage but the casters' is pulled. Oracles: shaderc; the table written here.</summary>
-    private static void ContentVariants(Checker check, ExtenderLog log)
+    internal static void ContentVariants(Checker check, ExtenderLog log)
     {
         (string litVs, string litFs) = LitPair(log);
         string? vs = ContentPrograms.WithRegion(litVs, ContentPrograms.VsLib, VanillaShader.ContentVsMark, "cx_fixvs", "cx_fixture", ContentPrograms.VsStub);
@@ -419,7 +419,7 @@ internal static class VkPrograms
     /// <c>cx_image</c> -- translate through <see cref="ContentStage"/>, compile to valid SPIR-V, match custom
     /// varyings by location, bind <c>CxPass</c>/<c>CxEngine</c>/<c>CxLoose</c>, and keep all <c>cxSkyP*</c>/<c>cxSkyOn*</c>
     /// members in the compiled loose layout.</summary>
-    private static void SkyVariants(Checker check, ExtenderLog log)
+    internal static void SkyVariants(Checker check, ExtenderLog log)
     {
         string litVs = ShaderStages.Source(AlloyRenderer.ShdLitVs);
         string? skyVsHost = ContentPrograms.WithRegion(litVs, ContentPrograms.VsLib, VanillaShader.SkyVsMark,
