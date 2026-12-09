@@ -44,6 +44,8 @@ internal static unsafe class NativeHost
     internal const string InitExport = "cx_plugin_init";
     /// <summary>A knob tier's flag bit (sdk/cx_plugin.h <c>CX_KNOB_PER_SERVER</c>): the row keeps a value per server.</summary>
     internal const int PerServerFlag = 0x100;
+    /// <summary>A knob tier's flag bit (sdk/cx_plugin.h <c>CX_KNOB_SERVER</c>): a server may hold the row through cx_policy.</summary>
+    internal const int ServerHoldFlag = 0x200;
     /// <summary>The most bytes a plugin library may weigh.</summary>
     internal const int MaxLibraryBytes = 64 * 1024 * 1024;
     /// <summary>Where the checked copies of plugin libraries are loaded from, under the OS temp folder.</summary>
@@ -237,6 +239,7 @@ internal static unsafe class NativeHost
     private static int Add(int self, Knob? k, int tier)
     {
         if (k == null) return -1;
+        if ((tier & ServerHoldFlag) != 0) AllowServer(k);
         var pk = new PluginKnob { Knob = k, Default = k.FormatStored() };
         if ((tier & PerServerFlag) != 0)
         {
@@ -246,6 +249,18 @@ internal static unsafe class NativeHost
         }
         _s.Knobs.Add(pk);
         return _s.Knobs.Count - 1;
+    }
+
+    /// <summary>Opens <paramref name="k"/> to a server's hold, as a built-in knob's <c>.AllowServer()</c> does.</summary>
+    private static void AllowServer(Knob k)
+    {
+        switch (k)
+        {
+            case Knob<bool> b: b.AllowServer(); break;
+            case Knob<float> f: f.AllowServer(); break;
+            case Knob<int> i: i.AllowServer(); break;
+            case Knob<string> s: s.AllowServer(); break;
+        }
     }
 
     private static KnobGroup? GroupFor(int self, string key) => InInit(self) && KeyOk(key) ? Of(self)!.Group : null;

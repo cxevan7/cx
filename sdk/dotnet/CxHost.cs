@@ -43,7 +43,7 @@ public static class CxAbi
     public const uint Version = 1;
     public const int Before = 0, After = 1, Replace = 2;
     public const int Continue = 0, Skip = 1;
-    public const int TierUser = 0, TierAdvanced = 1, TierChatOnly = 2, PerServer = 0x100;
+    public const int TierUser = 0, TierAdvanced = 1, TierChatOnly = 2, PerServer = 0x100, ServerHold = 0x200;
 }
 
 /// <summary>sdk/cx_plugin.h <c>CxFrameCtx</c>.</summary>

@@ -62,6 +62,8 @@ typedef void (*CxKnobChangedFn)(void* user, CxKnob knob);
 /* A knob tier: 0 user, 1 advanced, 2 chat only; OR in CX_KNOB_PER_SERVER to keep a value per server address,
    swapped in when the player reaches another server (before area.loaded fires). */
 #define CX_KNOB_PER_SERVER 0x100
+/* OR into a knob tier to let a server hold the row through cx_policy (key plugin_<id>.<key>), as built-in rows can. */
+#define CX_KNOB_SERVER 0x200
 
 /* The built-in points: frame.start, frame.prepresent, frame.postpresent (ctx CxFrameCtx), area.loaded (ctx
    CxAreaCtx). Plugins add their own with point_declare. */
