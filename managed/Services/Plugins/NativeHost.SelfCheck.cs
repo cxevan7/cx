@@ -37,6 +37,8 @@ internal static unsafe class NativeHostSelfCheck
         const string head = "\"id\": \"snow\", \"version\": \"1.0.0\", \"kind\": \"native\", \"name\": \"Snow\", \"license\": \"MIT\"";
         PluginManifest? m = PluginManifest.Parse(Encoding.UTF8.GetBytes("{" + head + ", \"library\": \"cx_snow.dll\"}"), out string why);
         check.Expect(m is { Kind: PluginManifest.KindNative, Library: "cx_snow.dll" }, $"a native manifest reads ({why})");
+        m = PluginManifest.Parse(Encoding.UTF8.GetBytes("{" + head + ", \"library\": \"cx_dlss.dll\", \"helpers\": [\"cxdlss.dll\", \"nvngx_dlss.dll\", \"esr-x4.onnx\"]}"), out why);
+        check.Expect(m?.Helpers is ["cxdlss.dll", "nvngx_dlss.dll", "esr-x4.onnx"], $"a native manifest's helpers read ({why})");
         (string Json, string Why)[] refused =
         [
             ("{" + head + "}", "library must"),
@@ -44,6 +46,10 @@ internal static unsafe class NativeHostSelfCheck
             ("{" + head + ", \"library\": \"x.exe\"}", "library must"),
             ("{" + head + ", \"library\": \"x.dll\", \"stage\": \"s.glsl\"}", "declares its stage"),
             ("{" + head.Replace("native", "shader") + ", \"stage\": \"s.glsl\", \"library\": \"x.dll\"}", "names no library"),
+            ("{" + head + ", \"library\": \"x.dll\", \"helpers\": [\"../y.dll\"]}", "a helper must"),
+            ("{" + head + ", \"library\": \"x.dll\", \"helpers\": [\"x.dll\"]}", "a helper must"),
+            ("{" + head + ", \"library\": \"x.dll\", \"helpers\": [\"y.dll\", \"y.dll\"]}", "a helper must"),
+            ("{" + head + ", \"library\": \"x.dll\", \"helpers\": [\"y.exe\"]}", "a helper must"),
         ];
         foreach ((string j, string w) in refused)
             check.Expect(PluginManifest.Parse(Encoding.UTF8.GetBytes(j), out why) == null && why.Contains(w, StringComparison.Ordinal),

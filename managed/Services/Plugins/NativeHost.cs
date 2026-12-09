@@ -48,6 +48,8 @@ internal static unsafe class NativeHost
     internal const int ServerHoldFlag = 0x200;
     /// <summary>The most bytes a plugin library may weigh.</summary>
     internal const int MaxLibraryBytes = 64 * 1024 * 1024;
+    /// <summary>The most bytes one helper file may weigh (an inference model can be large).</summary>
+    internal const int MaxHelperBytes = 256 * 1024 * 1024;
     /// <summary>Where the checked copies of plugin libraries are loaded from, under the OS temp folder.</summary>
     internal const string CopyFolder = "cx-plugins";
     /// <summary>The per-server value list's key suffix and its separators: <c>addr=value;addr=value</c>.</summary>
@@ -103,7 +105,7 @@ internal static unsafe class NativeHost
         _s.Plugins.Add(loaded);
         if (!group.Master!.Boot) { loaded.Status = "off (switch it on, then restart)"; return; }
         if (p.Library == null) { loaded.Status = "refused -- no library"; return; }
-        string? path = CheckedCopy(p.Manifest.Id, p.Manifest.Library, p.Library, out string why);
+        string? path = CheckedCopy(p, out string why);
         if (path == null) { loaded.Status = "refused -- " + why; report.Add($"{p.Manifest.Id}: {loaded.Status}"); return; }
         if (!NativeLibrary.TryLoad(path, out IntPtr lib)) { loaded.Status = "failed -- the library does not load on this system"; report.Add($"{p.Manifest.Id}: {loaded.Status}"); return; }
         if (!NativeLibrary.TryGetExport(lib, InitExport, out IntPtr init))
@@ -126,20 +128,32 @@ internal static unsafe class NativeHost
         _s.AreaSlot = hooks.ChainSendAreaLoaded(&OnAreaLoaded, AreaPriority);
     }
 
-    /// <summary>The library's bytes written once to a file named by their hash, and that file's path: CX loads the
-    /// bytes it checked, never the plugin folder's file, which could change after the check.</summary>
-    private static string? CheckedCopy(string id, string name, byte[] bytes, out string why)
+    /// <summary>The library and its helpers written under their own names into a folder named by the hash of all
+    /// their bytes, and the library's path there: CX loads the bytes it checked, never the plugin folder's files,
+    /// which could change after the check, and a helper the library loads from beside itself is the checked one.</summary>
+    private static string? CheckedCopy(LoadedPlugin p, out string why)
     {
+        string[] names = [p.Manifest.Library, .. p.Manifest.Helpers ?? []];
+        byte[][] files = [p.Library!, .. p.Helpers ?? []];
         try
         {
-            string dir = Path.Combine(Path.GetTempPath(), CopyFolder);
+            var all = new System.IO.MemoryStream();
+            for (int i = 0; i < files.Length; i++)
+            {
+                all.Write(System.Text.Encoding.ASCII.GetBytes(names[i] + "\n"));
+                all.Write(Sha256.HashData(files[i]));
+            }
+            string hash = Convert.ToHexString(Sha256.HashData(all.ToArray()))[..16].ToLowerInvariant();
+            string dir = Path.Combine(Path.GetTempPath(), CopyFolder, $"{p.Manifest.Id}-{hash}");
             Directory.CreateDirectory(dir);
-            string hash = Convert.ToHexString(Sha256.HashData(bytes))[..16].ToLowerInvariant();
-            string path = Path.Combine(dir, $"{id}-{hash}{Path.GetExtension(name)}");
-            if (!File.Exists(path) || !Sha256.HashData(File.ReadAllBytes(path)).AsSpan().SequenceEqual(Sha256.HashData(bytes)))
-                File.WriteAllBytes(path, bytes);
+            for (int i = 0; i < files.Length; i++)
+            {
+                string path = Path.Combine(dir, names[i]);
+                if (!File.Exists(path) || !Sha256.HashData(File.ReadAllBytes(path)).AsSpan().SequenceEqual(Sha256.HashData(files[i])))
+                    File.WriteAllBytes(path, files[i]);
+            }
             why = "";
-            return path;
+            return Path.Combine(dir, names[0]);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

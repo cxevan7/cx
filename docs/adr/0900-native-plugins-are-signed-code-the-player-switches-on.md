@@ -21,9 +21,10 @@ A plugin may be a native library (`"kind": "native"` in its `plugin.json`), reac
 `sdk/cx_plugin.h`. CX loads one only when all of these hold:
 
 - the plugins master and the plugin's own row are on (both off by default, both take effect at the next start);
-- an index signed by a key in `packaging/plugin_signers` vouches for its manifest and library byte for byte (one
+- an index signed by a key in `packaging/plugin_signers` vouches for its manifest, library and helper files byte for byte (one
   signature from any listed key is enough), or the player turned on developer mode;
-- the library is for this OS, and CX loads a copy of the exact bytes it checked, never the folder's file.
+- the library is for this OS, and CX loads a copy of the exact bytes it checked, never the folder's file; its helpers
+  (other libraries, models) are copied beside that copy, so the library finds only checked helpers.
 
 CX never downloads a plugin, and no server message can install, enable or configure one beyond what a knob's
 server hold already allows. A plugin registers hooks, knobs and commands only inside `cx_plugin_init`; afterwards

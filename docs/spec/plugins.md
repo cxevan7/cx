@@ -22,7 +22,7 @@ loaded and why anything was refused.
 ## Trust
 
 A plugin loads only when `index.txt` is signed by a key built into CX (`packaging/plugin_signers`, under the
-`cx-plugins` namespace) and lists the SHA-512 of its `plugin.json` and of its stage or library, at its exact version.
+`cx-plugins` namespace) and lists the SHA-512 of its `plugin.json` and of its stage or library and each helper, at its exact version.
 One signature from any listed key is enough. A
 maintainer reviews a plugin, adds its lines and signs the index with `tools/plugins/sign-index.sh`.
 
@@ -41,6 +41,7 @@ Strict JSON: an unknown field, a missing one or a value out of bounds refuses th
 | `name`, `license` | 1 to 48 printable characters; shown on the plugin's row |
 | `stage` | shader only: a `.glsl` file name in the plugin's own folder |
 | `library` | native only: a `.dll` (Windows) or `.so` (Linux) file name in the plugin's own folder |
+| `helpers` | native only, optional: up to 8 `.dll`, `.so`, `.onnx` or `.bin` file names in the plugin's own folder that the library loads from beside itself |
 | `knobs` | shader only: up to 8 sliders, each `key`, `label`, `min`, `max`, `step`, `default`, `uniform` |
 
 A knob's `key` is 1 to 16 lowercase letters and digits; it becomes `plugin_<id>.<key>` in `cx.cfg` and a slider
@@ -64,7 +65,8 @@ not compile sits the session out.
 A native plugin's folder holds `plugin.json` and its library. Its row under Graphics > Plugins is off until the
 player switches it on, and like the master it takes effect at the next start: until then its library is not even
 read into memory. CX loads a copy of the bytes the index vouched for, from the OS temp folder, never the file in the
-plugin folder.
+plugin folder. The library and its helpers are copied together, under their own names, into one folder named by the
+hash of all their bytes, so a helper the library loads from beside its own module is the checked copy.
 
 The library exports one function, `int cx_plugin_init(const CxHost* host, CxPlugin self)`, which CX calls once,
 before any engine hook is live. Everything else goes through `host`:

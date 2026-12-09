@@ -2,8 +2,9 @@ using CX.Services.Update;
 
 namespace CX.Services.Plugins;
 
-/// <summary>A plugin that passed every check: its manifest, its stage body or library bytes, and who vouched for it.</summary>
-internal sealed record LoadedPlugin(PluginManifest Manifest, string Body, string Vouch, byte[]? Library = null);
+/// <summary>A plugin that passed every check: its manifest, its stage body or library bytes, its helpers' bytes in
+/// manifest order, and who vouched for it.</summary>
+internal sealed record LoadedPlugin(PluginManifest Manifest, string Body, string Vouch, byte[]? Library = null, byte[][]? Helpers = null);
 
 /// <summary>Reads the plugins folder: one subfolder per plugin, each a <c>plugin.json</c> and the stage it names. A
 /// plugin loads only when the signed index vouches for both files byte for byte, or in developer mode when it is
@@ -65,13 +66,26 @@ internal static class PluginLoader
         bool dll = m.Library.EndsWith(".dll", StringComparison.Ordinal);
         if (dll != OperatingSystem.IsWindows()) { why = $"{m.Library} is not a library for this system"; return null; }
         if (Read(Path.Combine(folder, m.Library), NativeHost.MaxLibraryBytes) is not { } lib) { why = $"no readable {m.Library}"; return null; }
+        string[] names = m.Helpers ?? [];
+        var helpers = new byte[names.Length][];
+        for (int i = 0; i < names.Length; i++)
+            if (Read(Path.Combine(folder, names[i]), NativeHost.MaxHelperBytes) is { } h) helpers[i] = h;
+            else { why = $"no readable helper {names[i]}"; return null; }
         string vouch;
-        if (index != null && index.Vouches(m.Id, m.Version, ManifestFile, json) && index.Vouches(m.Id, m.Version, m.Library, lib))
+        if (index != null && index.Vouches(m.Id, m.Version, ManifestFile, json) && index.Vouches(m.Id, m.Version, m.Library, lib)
+            && HelpersVouched(index, m, names, helpers))
             vouch = "signed by " + index.Signer;
         else if (developer) vouch = "UNSIGNED (developer mode)";
         else { why = "the signed index does not vouch for these files"; return null; }
         why = "";
-        return new LoadedPlugin(m, "", vouch, lib);
+        return new LoadedPlugin(m, "", vouch, lib, helpers);
+    }
+
+    private static bool HelpersVouched(PluginIndex index, PluginManifest m, string[] names, byte[][] helpers)
+    {
+        for (int i = 0; i < names.Length; i++)
+            if (!index.Vouches(m.Id, m.Version, names[i], helpers[i])) return false;
+        return true;
     }
 
     /// <summary>The whole of <paramref name="path"/> when it is a plain file of at most <paramref name="max"/> bytes, else null.</summary>

@@ -8,7 +8,7 @@ internal sealed record PluginKnob(string Key, string Label, float Min, float Max
 /// <summary>A parsed <c>plugin.json</c>. Strict: an unknown field, a value out of its bounds or a missing one refuses
 /// the whole manifest, so a plugin is either exactly what its manifest says or not loaded.</summary>
 internal sealed record PluginManifest(string Id, string Version, string Name, string License, string Stage, PluginKnob[] Knobs,
-                                      string Kind = PluginManifest.KindShader, string Library = "")
+                                      string Kind = PluginManifest.KindShader, string Library = "", string[]? Helpers = null)
 {
     /// <summary>A display-space stage of the post stack: data, no code.</summary>
     public const string KindShader = "shader";
@@ -18,9 +18,11 @@ internal sealed record PluginManifest(string Id, string Version, string Name, st
     public const int MaxBytes = 16 * 1024;
     /// <summary>The most knobs one plugin may declare.</summary>
     public const int MaxKnobs = 8;
+    /// <summary>The most helper files (libraries, models) one native plugin may ship beside its library.</summary>
+    public const int MaxHelpers = 8;
     private const int MaxText = 48;
 
-    private static readonly string[] Fields = ["id", "version", "kind", "name", "license", "stage", "knobs", "library"];
+    private static readonly string[] Fields = ["id", "version", "kind", "name", "license", "stage", "knobs", "library", "helpers"];
     private static readonly string[] KnobFields = ["key", "label", "min", "max", "step", "default", "uniform"];
     /// <summary>Uniforms the stack's own head and main declare: a knob may not take one.</summary>
     private static readonly string[] Reserved = ["uSrc", "uDepth", "uDither"];
@@ -52,6 +54,7 @@ internal sealed record PluginManifest(string Id, string Version, string Name, st
         if (kind == KindShader && library != null) { why = "a shader plugin names no library"; return null; }
         if (kind == KindNative && (library == null || !LibraryName(library))) { why = "library must name a .dll or .so file in the plugin's own folder"; return null; }
         if (kind == KindNative && (stage != null || root.TryGetProperty("knobs", out _))) { why = "a native plugin declares its stage and knobs from code"; return null; }
+        if (HelperList(root, kind, library, out why) is not { } helpers) return null;
         var knobs = new List<PluginKnob>();
         if (root.TryGetProperty("knobs", out JsonElement arr))
         {
@@ -63,7 +66,25 @@ internal sealed record PluginManifest(string Id, string Version, string Name, st
             }
         }
         why = "";
-        return new PluginManifest(id, version, name, license, stage ?? "", [.. knobs], kind, library ?? "");
+        return new PluginManifest(id, version, name, license, stage ?? "", [.. knobs], kind, library ?? "", helpers);
+    }
+
+    /// <summary>The native plugin's helper files: bare names, no repeats, none its library; empty when absent.</summary>
+    private static string[]? HelperList(JsonElement root, string kind, string? library, out string why)
+    {
+        why = "";
+        if (!root.TryGetProperty("helpers", out JsonElement arr)) return [];
+        if (kind != KindNative) { why = "only a native plugin ships helpers"; return null; }
+        if (arr.ValueKind != JsonValueKind.Array || arr.GetArrayLength() > MaxHelpers) { why = $"helpers must be a list of at most {MaxHelpers}"; return null; }
+        var names = new List<string>();
+        foreach (JsonElement h in arr.EnumerateArray())
+        {
+            string? n = h.ValueKind == JsonValueKind.String ? h.GetString() : null;
+            if (n == null || !HelperName(n) || n == library || n == "plugin.json" || names.Contains(n))
+            { why = "a helper must be a .dll, .so, .onnx or .bin file name in the plugin's own folder, named once and not the library"; return null; }
+            names.Add(n);
+        }
+        return [.. names];
     }
 
     private static PluginKnob? Knob(JsonElement k, List<PluginKnob> had, out string why)
@@ -133,6 +154,16 @@ internal sealed record PluginManifest(string Id, string Version, string Name, st
     {
         string ext = s.EndsWith(".dll", StringComparison.Ordinal) ? ".dll" : s.EndsWith(".so", StringComparison.Ordinal) ? ".so" : "";
         return ext.Length > 0 && s.Length > ext.Length && Word(s[..^ext.Length].Replace('_', 'a'), 1, 32, digits: true);
+    }
+
+    /// <summary>A bare helper file name: a lowercase letter, then lowercase letters, digits, '_', '-' or '.', and a
+    /// .dll, .so, .onnx or .bin ending; no folder and no dot-dot.</summary>
+    internal static bool HelperName(string s)
+    {
+        if (s.Length is < 2 or > 64 || s[0] is < 'a' or > 'z' || s.Contains("..", StringComparison.Ordinal)) return false;
+        foreach (char c in s) if (c is not ((>= 'a' and <= 'z') or (>= '0' and <= '9') or '_' or '-' or '.')) return false;
+        return s.EndsWith(".dll", StringComparison.Ordinal) || s.EndsWith(".so", StringComparison.Ordinal)
+            || s.EndsWith(".onnx", StringComparison.Ordinal) || s.EndsWith(".bin", StringComparison.Ordinal);
     }
 
     private static bool UniformName(string s)
