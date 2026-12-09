@@ -97,3 +97,23 @@ A BEFORE callback returning `CX_SKIP` skips the work and any REPLACE. A point ta
 to 16 callbacks per phase.
 
 `examples/native-plugins/hello` is a complete native plugin.
+
+### Look slots (cx.shader, cx.look)
+
+Each is `managed/Alloy/Shaders/cx_plug_<slot>.glsl`; its head comment is the contract and its default does nothing.
+`plugins-src/looks` fills them all ([looks.md](plugins/looks.md)).
+
+| slot | function | stage |
+|---|---|---|
+| `sway` | `vec3 CxPlugSway(CxDraw d, vec3 p)` | vertex stages (no parameters) |
+| `leaf` | `bool CxPlugLeaf(CxDraw d, vec3 N, vec3 V, float sunVis, float sunFade, inout vec3 sun, inout vec3 sunSpec, inout vec3 sunSss, inout float occl, out vec4 viz)` | lit |
+| `rim` | `vec3 CxPlugRim(CxDraw d, vec3 N, vec3 V, float sunVis)` | lit |
+| `seam` | `vec3 CxPlugSeam(vec3 N, vec3 dp1, vec3 dp2, vec3 world, int draw)` | lit |
+| `detail` | `vec3 CxPlugDetail(vec3 N, vec2 uv, vec2 tapDx, vec2 tapDy, vec3 dp1, vec3 dp2, vec2 du1, vec2 du2, int feat, int slots, int draw)` | lit |
+| `contact` | `float CxPlugContact(vec3 world, vec3 ng, float viewW)` | lit |
+| `wlook` | `void CxPlugWaterLook(CxDraw d, vec3 V, inout vec3 N, inout vec3 albedo, inout float film, inout float filmRough, inout float filmF0)` | lit |
+| `water` | `CxPlugWaterNormal`, `CxPlugWaterAlpha`, `CxPlugWaterSpec`, `CxPlugWaterShore` | owned water |
+| `tblend` | `vec3 CxPlugTileBlend(ivec2 px, vec2 size)` | reflection history (parameters loose) |
+
+The per-draw data these slots read is the record's look lanes (`CxDraw.leaf.xy`), filled by the one classifier a
+plugin registers through `cx.look` (`sdk/services/cx_look.h`).
