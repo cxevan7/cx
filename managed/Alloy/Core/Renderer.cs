@@ -9,7 +9,7 @@ namespace CX.Alloy;
 /// dial reads: the Restart rows are read through <c>Boot</c> by the gate or pass that latches them, the Live
 /// rows per frame by the pass that owns them. Touched from <see cref="RenderCommands.Register"/> so the group
 /// declares at Initialize, ahead of every stand-down: bare <c>/alloy</c> must answer in a dead session.</summary>
-internal static partial class Renderer
+internal static class Renderer
 {
     internal static readonly KnobGroup G;
     internal static readonly Knob<bool> Enabled;
@@ -164,7 +164,6 @@ internal static partial class Renderer
                           help: "Tiles drawn past the area edge (capped at the stock game's 5).");
         Oit = G.Dropdown("oit", "Transparency", new[] { 0, 1 }, 1, new[] { "sorted", "weighted" }, tier: Tier.ChatOnly,
                          help: "How overlapping transparent surfaces are combined.", changed: AlloyRenderer.InvalidateRecords).AllowServer();
-        DeclareFork();
         TexCache = G.Dropdown("texcache", "Texture memory budget", new[] { -1, 512, 1024, 2048, 4096, 8192 }, -1, tier: Tier.ChatOnly,
                               effect: Effect.Restart, format: AutoInt, parse: ParseAutoInt);
         Native = G.Toggle("native", "Native shader stages", true, Tier.ChatOnly, changed: () => Programs.State.SpliceStale = true,

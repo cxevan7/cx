@@ -39,7 +39,7 @@ public sealed unsafe partial class AlloyRenderer
         /// matrices past its view-projection.</summary>
         public Matrix4x4 View, Proj;
         /// <summary>The stage's own locations, past the ones a plain program's build resolves.</summary>
-        public int ViewLoc = -1, ProjLoc = -1, NearFar = -1, EnvOk = -1, CubeCount = -1, Splash = -1, Look = -1;
+        public int ViewLoc = -1, ProjLoc = -1, NearFar = -1, EnvOk = -1, CubeCount = -1, Splash = -1;
         public int PrewarmMask;
         /// <summary>Dedicated slot-index storage buffer and CPU scratch arrays for <c>VkWaterCover</c> so overhead
         /// static water roofs draw 360° unculled without mutating the colour frame's slot buffer or draw tallies.</summary>
@@ -219,7 +219,6 @@ public sealed unsafe partial class AlloyRenderer
             s.NearFar = LooseBlock.Loc("uNearFar");
             s.EnvOk = LooseBlock.Loc("uEnvOk");
             s.Splash = LooseBlock.Loc("uSplash");
-            s.Look = LooseBlock.Loc("uWaterLook");
             s.CubeCount = LooseBlock.Loc("uLocalCubes");
         });
     }
@@ -237,7 +236,6 @@ public sealed unsafe partial class AlloyRenderer
         LooseBlock.Set(p.Viz, _capturing ? 0 : _lightViz);
         LooseBlock.Set(s.EnvOk, s.EnvLive ? 1 : 0);
         LooseBlock.Set(s.Splash, Weather.SplashRate(_capturing));
-        LooseBlock.Set(s.Look, [Water.Clarity.V, Water.Shore.V, Water.Ripples.V, Water.Shine.V]);
         // the water stage's uCapture, which the lit stage already gets: plugin slots (cx_plug_ice) stand down in a capture
         LooseBlock.Set(p.Capture, _capturing ? _planar ? 2 : 1 : 0);
         UploadFeatureTerms(p.F, viewport);

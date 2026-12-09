@@ -43,7 +43,7 @@ Both defaults leave the water open. The plugin's text reads the freeze as `CX_PL
 | slot | included at | functions |
 |---|---|---|
 | `ice` | `cx_water_fmain.glsl`, file scope | `vec2 CxPlugIceCover(vec3 world, float depth)` (x ice, y frost; depth = metres of water), `float CxPlugIceShore()` (1 open shore, 0 crusted), `vec3 CxPlugIceShade(vec3 lit, vec2 cover, vec3 refr, vec3 refl, float fresnel, vec3 shaded, vec3 light)` |
-| `icepaint` | `cx_ownlit_main.glsl`, file scope (used by `cx_waterlook.glsl`) | `vec2 CxPlugIcePaintCover(vec3 world)`, `vec3 CxPlugIcePaintAlbedo(vec3 albedo, vec3 bed, vec2 cover)` |
+| `icepaint` | `cx_ownlit_main.glsl`, file scope (called by the `wlook` slot, e.g. the looks plugin's `glsl/wlook.glsl`) | `vec2 CxPlugIcePaintCover(vec3 world)`, `vec3 CxPlugIcePaintAlbedo(vec3 albedo, vec3 bed, vec2 cover)` |
 
 ## The freeze
 

@@ -168,6 +168,7 @@ public sealed unsafe partial class AlloyRenderer
         PassBlock blk = default;
         int* vp = stackalloc int[4] { 0, 0, LightmapBake.PageSize, LightmapBake.PageSize };
         AlloyLights.FillDraw((byte*)&blk, vp, 1f, 100f);
+        StagePlugParams(&blk);
         if (!cover)
         {
             // the scratch cube as this step's slot, filtered as GL's bake filters its one cube (LightmapBake.BakeLight)

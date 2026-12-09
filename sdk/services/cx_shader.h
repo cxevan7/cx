@@ -9,6 +9,8 @@
  *
  * Parameters: param("snowdepth") reserves one vec4 and returns its index; the plugin's GLSL reads it as
  * CX_PLUG_SNOWDEPTH after #include "cx_plug_params.glsl". set_param() updates it, any time, cheaply (no allocation).
+ * The values reach the GPU in the CxPass block (uCxPlug[16]), so every stage that binds it reads them: lit, water,
+ * grass, particles, weather, sky, fog, deferred and the lightmap bake. The post chain and the GUI cannot.
  * Register (splice, param) only inside cx_plugin_init.
  */
 #ifndef CX_SHADER_H

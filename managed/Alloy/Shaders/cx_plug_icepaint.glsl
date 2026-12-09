@@ -1,4 +1,4 @@
-// cx.shader slot "icepaint" (cx_ownlit_main, file scope): what freezes painted water (cx_waterlook). This default
+// cx.shader slot "icepaint" (cx_ownlit_main, file scope): what freezes painted water (the wlook slot). This default
 // leaves it open; a plugin's splice (cx.shader) replaces the whole file and defines the same two functions.
 
 /// How much of this painted-water fragment is ice (x) and frost (y), 0..1 each.

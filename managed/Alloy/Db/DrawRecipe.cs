@@ -863,7 +863,7 @@ internal static unsafe partial class DrawRecipe
         }
         bool additive = _idx.HintAdditive[r];
         byte wasCls = _cls[r], wasDst = _dst[r];
-        int wasLook = LookKey(r);
+        ulong wasLook = LookKey(r);
         RecipeFlag wasFlags = _flags[r];
         TxiWords(r, additive, mesh.TransparencyHint > 0);
         if (TexRegistry.BumpyShiny(new TexId(_texId[r * TexSlots]))) _flags[r] |= RecipeFlag.RotateTexture;

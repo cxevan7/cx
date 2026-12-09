@@ -46,18 +46,10 @@ uniform int uSsaoOn;           // >0 when this BATCH is in the depth SsaoPass re
 uniform int uSsaoHalf;         // post.halfres: 1 = uSsao is half the frame's extent, read bilaterally
 uniform sampler2D uSceneDepth; // the prepass depth SsaoPass read, to check the pixel is OURS (viz 37)
 uniform float uAoDirect;       // /ao direct: how much of the screen-space occlusion the DIRECT terms take (ADR 0061)
-uniform float uSynthDetail;    // light.detail: the derived bump's strength on a map-less surface, 0 = off
-#define CX_DETAIL_SLOPE 4.0     // height slope per unit of luminance step at full strength
-#define CX_DETAIL_FADE 1.5      // texels per pixel at which the bump has faded out
-uniform vec4 uWaterSurf;       // water.surfaces, water.ripples, water.shine (w unused): painted water's own layer, 0 = off
-uniform float uTileSeam;       // alloy.tileblend: how far ground leans to its face normal at a tile edge, 0 = off
-// NWN's tile, the band a seam's normals blend over (metres), the most they lean, and the ground's normal z at least
-const float CX_TILE_M = 10.0, CX_SEAM_INNER = 0.15, CX_SEAM_OUTER = 0.9, CX_SEAM_LEAN = 0.8, CX_SEAM_GROUND = 0.7;
-uniform float uRim;            // light.rim: a creature's grazing-angle rim light, 0 = off
-/// The standing-water film's head-on reflectance where water.shine raises it over the dielectric's (cx_waterlook); 0 = stock.
+/// The standing-water film's head-on reflectance floor over the dielectric's; 0 = stock. A cx.shader slot may raise it.
 float cxFilmF0 = 0.0;
-uniform vec2 uContact;         // shadow.contact: (ray length in metres, 0 = off; occluder thickness in metres)
-uniform mat4 uVP;              // the vertex stage's own view-projection (one loose block): the contact march projects with it
+uniform int uContactOk;        // 1 = a screen-space march toward the sun may read uSceneDepth this pass (prepass, main view, shadows on)
+uniform float uWxIce;          // weather.ice as shown: 0 open water to 1 frozen over; 0 in a capture
 uniform int uShaderQuality;    // the engine's SHADER_QUALITY_MODE
 uniform float uAoMapOff;       // /ao map 0: 1 takes the material AO map out of the occlusion factor
 uniform float uAoCutout;       // /ao cutout: how much of it a CUTOUT receiver takes (leaf cards over leaf cards)

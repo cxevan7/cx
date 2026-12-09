@@ -18,28 +18,6 @@
 
 float CxSqr(float x) { return x * x; }
 
-// water.clarity/shore/ripples/shine: CX's own terms over the stock port, each 0 = stock.
-const float CX_CLEAR_ALPHA = 0.75;     // the transparency a solid water texture takes at full clarity
-const float CX_SHORE_SOFT = 0.3;       // metres of water over which the edge fades into the bank
-const vec3 CX_FOAM = vec3(0.85);
-const float CX_FINE_AMP = 0.05;        // fine ripple height, metres per unit of noise
-const float CX_SHINE_MAX = 0.5;        // the head-on reflection at full shine
-
-/// Two fine ripple trains off the noise texture, crossing and drifting: the surface's tilt (minus the height gradient).
-vec2 CxFineRipple(vec2 p, float t)
-{
-    float du = 1.0 / float(textureSize(uNoise, 0).x);
-    vec2 g = vec2(0.0);
-    for (int i = 0; i < 2; i++)
-    {
-        float f = i == 0 ? 0.6 : 1.4;
-        vec2 dir = i == 0 ? vec2(0.8, 0.6) : vec2(-0.5, 0.87);
-        vec2 uv = p * f + dir * t * (i == 0 ? 0.03 : 0.045);
-        float h0 = texture(uNoise, uv).r;
-        g += vec2(texture(uNoise, uv + vec2(du, 0.0)).r - h0, texture(uNoise, uv + vec2(0.0, du)).r - h0) * (f / du) * (i == 0 ? 1.0 : 0.6);
-    }
-    return -g * CX_FINE_AMP;
-}
 
 #include "cx_raymarch.glsl"
 // frozen water is a plugin's (cx.shader slot "ice"); the default leaves it open
@@ -246,6 +224,9 @@ float CxWaterBodyShadow(float tr)
     return smoothstep(CX_WATER_BODY_SHADOW.x, CX_WATER_BODY_SHADOW.y, clamp(1.0 - tr, 0.0, 1.0));
 }
 
+// cx.shader slot "water": the open-water look terms a plugin may add over the stock port (each a no-op by default)
+#include "cx_plug_water.glsl"
+
 void main()
 {
     CxDraw d = uDraw[vDraw];
@@ -313,9 +294,7 @@ void main()
 
     int waveIter = vDepth > 25.0 ? 2 : CX_WAVE_ITERATIONS;
     vec3 N = CxWaterNormal(vWaterSurfaceCoords, fMainWaveNoise0, fLastMainWave, vLastShiftedPos, dispConverged, waveIter);
-    // water.ripples: the stock field is the wind's alone, so calm water stood still; these move whatever the wind
-    if (uWaterLook.z > 0.0 && vSurfaceNormalWorld.z > 0.9)
-        N = normalize(N + vec3(CxFineRipple(vWaterSurfaceCoords.xy, fTick) * uWaterLook.z, 0.0));
+    N = CxPlugWaterNormal(N, vWaterSurfaceCoords.xy, fTick, vSurfaceNormalWorld);
     // rain rings the surface too (weather.splash), on a level one; the same world-sized rings the puddles carry
     float fSplashFade = 0.0;
     if (uSplash > 0.0 && vSurfaceNormalWorld.z > 0.9)
@@ -339,8 +318,7 @@ void main()
     float fRefractionModifier = clamp(1.0 + 10.0 * vRefractionCoords.w, 0.0, 1.0);
     vec3 ColorRefraction = CxFbColor(mix(vScreenCoords, vRefractionCoords.xy, fRefractionModifier));
 
-    // water.clarity: a solid water texture (alpha 1) hides its bed outright in stock; it takes a clear liquid's alpha
-    float fWaterA = WaterBaseColor.a >= 0.999 && uWaterLook.x > 0.0 ? mix(0.999, CX_CLEAR_ALPHA, uWaterLook.x) : WaterBaseColor.a;
+    float fWaterA = CxPlugWaterAlpha(WaterBaseColor.a);
     float rawTr = fWaterA < 1.0
         ? exp2(-mix(fDepthOffset,
                     clamp(vPosViewThis.z - vRefractionCoords.z, 0.0, CX_WATER_REFRACTION_MAX_RANGE),
@@ -412,7 +390,7 @@ void main()
     vec3 ColorLiquid = WaterBaseColor.rgb * SubsurfaceLight;
     vec3 vReflect = reflect(vViewToSurface_n, vFragmentNormal);
     float fFresnelSpecularity = mix(CX_WATER_SPECULARITY, 1.0, CxFresnel(NdotV));
-    fFresnelSpecularity = max(fFresnelSpecularity, uWaterLook.w * CX_SHINE_MAX);   // water.shine's head-on floor
+    fFresnelSpecularity = CxPlugWaterSpec(fFresnelSpecularity);
     if (fFresnelSpecularity >= 0.03 && vReflect.z <= 0.7)
     {
         int reflIter = vDepth > 20.0 ? 6 : 10;
@@ -439,17 +417,10 @@ void main()
     vec3 lit = CxLitFloor(ColorLiquid + ColorReflection * fFresnelSpecularity);
     if (fIce.x > 0.0 || fIce.y > 0.0)
         lit = CxPlugIceShade(lit, fIce, ColorRefraction, ColorReflection, fFresnelSpecularity, ShadedColor, uAreaAmbient + DiffuseLight);
-    // water.shore: a broken foam line just inside the edge, then the edge fading into the bank over the water's thickness;
     // ice has no foam and a frozen edge is crusted, not faded
     float shoreOpen = CxPlugIceShore();
-    if (uWaterLook.y > 0.0 && uCapture == 0 && shoreOpen > 0.0)
-    {
-        float foamN = texture(uNoise, vWorld.xy * 0.7 + vAreaWindDirection.xy * fTick * 0.01).r;
-        float band = smoothstep(0.0, 0.04, fDepthOffset) * (1.0 - smoothstep(0.08, 0.35, fDepthOffset));
-        float foam = band * smoothstep(0.45, 0.8, foamN) * uWaterLook.y * (1.0 - fIce.x);
-        lit = mix(lit, CX_FOAM * (uAreaAmbient + DiffuseLight), foam);
-        lit = mix(CxFbColor(vScreenCoords), lit, mix(1.0, smoothstep(0.0, CX_SHORE_SOFT, fDepthOffset), uWaterLook.y * shoreOpen));
-    }
+    if (uCapture == 0 && shoreOpen > 0.0)
+        lit = CxPlugWaterShore(lit, fDepthOffset, shoreOpen, fIce.x, uAreaAmbient + DiffuseLight, vScreenCoords, fTick);
     if (waterBorder && uBorderBox.z >= 1.5)
     {
         float wDim, wHaze;
