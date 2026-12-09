@@ -1,0 +1,100 @@
+// What stirs the water: a ring train at each footfall in it (stronger at a run), and a moving body's push, which the
+// wave field spreads into a V behind it. All scale with the body's size. Packed for wake_cs.glsl's uWakeSrc[64].
+using System.Numerics;
+
+namespace CX.Plugins.Wake;
+
+internal static class Sources
+{
+    /// <summary>A footfall's ring train: how long it pumps the water and its peak forcing, m/s of surface, for a body of
+    /// <see cref="RefRadius"/>; a run's is this many times that.</summary>
+    internal const float PulseSec = 0.3f, StepForcing = 0.25f, RunScale = 2.5f;
+    /// <summary>A moving body's push, m/s of surface per m/s of its speed, the speed it counts up to, and the slowest move
+    /// that stirs at all.</summary>
+    internal const float PushPerSpeed = 0.05f, MaxSpeed = 6f, MinSpeed = 0.25f;
+    /// <summary>Speed past which a body runs, m/s.</summary>
+    internal const float RunSpeed = 3f;
+    /// <summary>The body every size is relative to, its share that stirs, and the narrowest source, metres.</summary>
+    internal const float RefRadius = 0.5f, StirShare = 0.6f, MinStir = 0.2f, MaxStir = 2f;
+    /// <summary>A body's own stride length, as a share of its radius past the reference, between footfalls it makes up when
+    /// cx.snow.stride is quiet (interiors, weather off); and how long a quiet stride point is trusted to be on.</summary>
+    internal const float StepLenM = 0.9f, StrideQuietSec = 2f;
+    /// <summary>Footfall rings held at once, and the bodies tracked for made-up footfalls (direct-mapped).</summary>
+    internal const int MaxPulses = 16, StepBuckets = 64;
+
+    internal struct Pulse
+    {
+        public Vector2 At;
+        public float Born, Forcing, Radius;
+    }
+
+    internal sealed class SourceState
+    {
+        public readonly Pulse[] Pulses = new Pulse[MaxPulses];
+        public int NextPulse;
+        public float LastStride = float.NegativeInfinity;
+        public readonly uint[] StepId = new uint[StepBuckets];
+        public readonly Vector2[] StepAt = new Vector2[StepBuckets];
+        public readonly float[] StepDist = new float[StepBuckets];
+        public int Footfalls, MadeUp;
+    }
+
+    /// <summary>A body's size against the reference, held to a sane range.</summary>
+    internal static float SizeScale(float radius) => Math.Clamp(radius / RefRadius, 0.4f, 3f);
+
+    /// <summary>The radius a body of <paramref name="radius"/> stirs over.</summary>
+    internal static float StirRadius(float radius) => Math.Clamp(radius * StirShare, MinStir, MaxStir);
+
+    /// <summary>A footfall at <paramref name="at"/> by a body of <paramref name="radius"/> moving at <paramref name="speed"/>.</summary>
+    internal static void Footfall(SourceState s, Vector2 at, float radius, float speed, float now)
+    {
+        float k = SizeScale(radius) * (speed >= RunSpeed ? RunScale : 1f);
+        s.Pulses[s.NextPulse] = new Pulse { At = at, Born = now, Forcing = StepForcing * k, Radius = StirRadius(radius) * (speed >= RunSpeed ? 1.3f : 1f) };
+        s.NextPulse = (s.NextPulse + 1) % MaxPulses;
+        s.Footfalls++;
+    }
+
+    /// <summary>A ring train's forcing <paramref name="age"/> seconds in: one push down and one up, so the water it moves
+    /// comes back and the rings it leaves do not lift the pool.</summary>
+    internal static float PulseForcing(float forcing, float age)
+        => age < 0f || age >= PulseSec ? 0f : -forcing * MathF.Sin(MathF.Tau * age / PulseSec);
+
+    /// <summary>Has a body moved far enough since its last made-up footfall to make another? Only while the stride point
+    /// has been quiet; a body new to its bucket starts counting.</summary>
+    internal static bool MadeUpStep(SourceState s, uint id, Vector2 at, float radius, float now)
+    {
+        if (now - s.LastStride < StrideQuietSec) return false;
+        int b = (int)(unchecked(id * 2654435761u) >> 26) & (StepBuckets - 1);
+        if (s.StepId[b] != id) { s.StepId[b] = id; s.StepAt[b] = at; s.StepDist[b] = 0f; return false; }
+        s.StepDist[b] += Vector2.Distance(at, s.StepAt[b]);
+        s.StepAt[b] = at;
+        if (s.StepDist[b] < StepLenM * MathF.Sqrt(SizeScale(radius))) return false;
+        s.StepDist[b] = 0f;
+        s.MadeUp++;
+        return true;
+    }
+
+    /// <summary>Appends a source's two vec4s at <paramref name="count"/>; false when the array is full.</summary>
+    internal static bool Add(Span<Vector4> into, ref int count, Vector2 at, float radius, float forcing, Vector2 vel)
+    {
+        if (count >= Sim.MaxSources || forcing == 0f) return false;
+        into[2 * count] = new Vector4(at, radius, forcing * Sim.SubDt);
+        into[2 * count + 1] = new Vector4(vel, 0f, 0f);
+        count++;
+        return true;
+    }
+
+    /// <summary>The live footfall rings into <paramref name="into"/>, scaled by <paramref name="gain"/>.</summary>
+    internal static void AddPulses(SourceState s, Span<Vector4> into, ref int count, float now, float gain)
+    {
+        foreach (ref readonly Pulse p in s.Pulses.AsSpan())
+        {
+            float f = PulseForcing(p.Forcing, now - p.Born) * gain;
+            if (f != 0f) Add(into, ref count, p.At, p.Radius, f, Vector2.Zero);
+        }
+    }
+
+    /// <summary>A moving body's push: a dip under it, travelling with it.</summary>
+    internal static float Push(float speed, float radius)
+        => speed < MinSpeed ? 0f : -PushPerSpeed * MathF.Min(speed, MaxSpeed) * SizeScale(radius);
+}
