@@ -32,7 +32,7 @@ internal static unsafe class Plugin
         public CxWaterService* Wa;
         public CxSnowService* Sn;
         public CxCreatureService* Cr;
-        public int Strength = -1, Quality = -1;
+        public int Strength = -1, Quality = -1, Show = -1;
         public int Step = -1, ParamXf = -1, ParamLook = -1;
         public readonly Mask.MaskState Mask = new();
         public readonly Sources.SourceState Src = new();
@@ -69,6 +69,9 @@ internal static unsafe class Plugin
         _s.Quality = Cx.Choice("quality", "Wake detail", [Sim.QualityLow, Sim.QualityHigh], ["Low (50 cm)", "High (25 cm)"], Sim.QualityHigh,
             "The wave field's cell over the 64 m around you. Low costs a quarter as much and keeps only the broader waves.",
             CxAbi.TierAdvanced);
+        _s.Show = Cx.Toggle("show", "Show the wave field", false,
+            "Debug: paints the field over the water instead of bending it. Checker = the field is idle, stripes = the "
+            + "water sees no field image, a light haze = the window, white = waves.", CxAbi.TierAdvanced);
         _s.Step = DeclareStep(self);
         if (_s.Step < 0) { Cx.Log($"cx.pass refused the wave step ({_s.Step}) -- not loaded"); return 1; }
         int pub = _s.Ps->Publish(self, _s.Step, Pin(ImageName));
@@ -150,7 +153,8 @@ internal static unsafe class Plugin
             fixed (float* w = s.Mask.Water) s.Ps->Upload(s.Step, ImageMask, w, s.Mask.Gen);
         float strength = Cx.GetFloat(s.Strength), ice = s.Wa->Ice();
         bool water = s.Mask.WaterTexels > 0 && s.Mask.Scene == s.Sn->GroundScene();
-        if (!water || strength <= 0f || ice >= Sim.Frozen) { Idle(rec); return; }
+        float show = Cx.GetBool(s.Show) ? 1f : 0f;
+        if (!water || strength <= 0f || ice >= Sim.Frozen) { Idle(rec, show); return; }
         int quality = Cx.GetInt(s.Quality), cells = Sim.Cells(quality);
         float dx = Sim.Dx(quality);
         int steps = Sim.Substeps(ref s.Acc, frame);
@@ -184,7 +188,7 @@ internal static unsafe class Plugin
         s.WinY = wy;
         s.Steps += steps;
         s.Sh->SetParam(s.ParamXf, wx * dx, wy * dx, 1f / (Sim.Side * dx), 1f);
-        s.Sh->SetParam(s.ParamLook, SlopeGain, FoamGain * MathF.Min(strength, 1f), cells / (float)Sim.Side, 0f);
+        s.Sh->SetParam(s.ParamLook, SlopeGain, FoamGain * MathF.Min(strength, 1f), cells / (float)Sim.Side, show);
         if (!s.Said) { s.Said = true; Cx.Log($"LIVE -- {cells}x{cells} cells at {dx * 100f:F0} cm, {steps} substep(s) this frame"); }
     }
 
@@ -210,11 +214,12 @@ internal static unsafe class Plugin
     }
 
     /// <summary>No water here, the knob at 0 or the water frozen: one clearing step shown, then nothing until it stirs.</summary>
-    private static void Idle(CxPassRec* rec)
+    private static void Idle(CxPassRec* rec, float show)
     {
         WakeState s = _s;
         s.Acc = 0f;
         s.Sh->SetParam(s.ParamXf, 0f, 0f, 0f, 0f);
+        s.Sh->SetParam(s.ParamLook, 0f, 0f, 0f, show);
         if (s.Flat) return;
         if (Clear(rec) < 0) return;
         s.Ps->Show(rec, s.Cur);
