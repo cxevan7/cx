@@ -4,4 +4,8 @@
     <AssemblyName>cx_bakebounce</AssemblyName>
     <RootNamespace>CX.Plugins.BakeBounce</RootNamespace>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- the slot text, handed to cx.shader as text; CX's plugin shader check reads the same file -->
+    <EmbeddedResource Include="glsl/*.glsl" LogicalName="%(Filename)%(Extension)" />
+  </ItemGroup>
 </Project>

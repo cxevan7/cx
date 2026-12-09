@@ -1,3 +1,4 @@
+#include "decode.glsl"
 // looks: light through leaves (cx.shader slot "leaf", lit stage, after decode.glsl). A thin cut-out card or a foliage part
 // lets the sun through from behind; foliage also takes the sun on a normal bent out of its canopy, so a tree reads as one
 // mass rather than flat cards, and loses ambient light toward the canopy's core, which is what gives it depth.

@@ -1,3 +1,4 @@
+#include "decode.glsl"
 // looks: foliage sway (cx.shader slot "sway", vertex stages, after decode.glsl). No parameters: the depth, cast and
 // motion programs bind no pass block, so the knobs reach it through the lanes' code (Classifier.Lanes).
 #define CX_SWAY_AMP 0.035        // metres a leaf at the canopy's rim travels in still air

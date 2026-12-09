@@ -10,12 +10,8 @@ namespace CX.Plugins.BakeBounce;
 internal static unsafe class Plugin
 {
     /// <summary>The bake slot's text: one bounce is the light's own falloff with no shadow and no facing -- what nearby
-    /// lit surfaces throw back arrives from all around, so back-facing texels inside the reach take it too.</summary>
-    internal const string BakeGlsl =
-        "#ifndef CX_PLUG_BAKE_GLSL\n#define CX_PLUG_BAKE_GLSL\n"
-        + "bool CxPlugBakeBackLit(vec4 p) { return p.x > 0.0; }\n"
-        + "vec3 CxPlugBakeAdd(vec4 p, vec3 c, float att) { return p.x * c * att; }\n"
-        + "#endif\n";
+    /// lit surfaces throw back arrives from all around, so back-facing texels inside the reach take it too. glsl/bake.glsl.</summary>
+    internal static string BakeGlsl => Glsl.Read("bake.glsl");
 
     /// <summary>Bumped whenever <see cref="BakeGlsl"/> bakes differently, so bakes cached from the old text re-bake.</summary>
     internal const ulong LookVersion = 1;

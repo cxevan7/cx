@@ -18,7 +18,8 @@ plugin. With the plugin off, every term below is gone and each slot keeps its do
 | clarity, shore and foam, fine ripples, shine | `water` | owned water | `CX_PLUG_LOOKWATER` (x, y, z, w) |
 | ground blended across tile edges | `tblend` | reflection history (loose) | `CX_PLUG_LOOKLIT.z` |
 
-`sway`, `leaf` and `wlook` are spliced after `glsl/decode.glsl`, which reads the look lanes.
+`sway`, `leaf` and `wlook` include `glsl/decode.glsl`, which reads the look lanes; the plugin splices it in before
+handing the text over.
 
 ## The look lanes (cx.look)
 

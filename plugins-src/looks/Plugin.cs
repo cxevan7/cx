@@ -24,12 +24,8 @@ internal static unsafe class Plugin
     private static readonly LooksState _s = new();
     private const int WaterLogCap = 20;
 
-    /// <summary>The slots this plugin fills, each with its text and whether the lane decode goes first.</summary>
-    private static readonly (string Slot, bool Decode)[] Slots =
-    [
-        ("sway", true), ("leaf", true), ("wlook", true), ("rim", false), ("seam", false), ("detail", false),
-        ("contact", false), ("water", false), ("tblend", false),
-    ];
+    /// <summary>The slots this plugin fills, each from glsl/&lt;slot&gt;.glsl (sway, leaf and wlook include the lane decode).</summary>
+    private static readonly string[] Slots = ["sway", "leaf", "wlook", "rim", "seam", "detail", "contact", "water", "tblend"];
 
     [UnmanagedCallersOnly(EntryPoint = "cx_plugin_init", CallConvs = [typeof(CallConvCdecl)])]
     private static int Init(CxHostTable* host, int self)
@@ -78,10 +74,9 @@ internal static unsafe class Plugin
         _s.Water = Param("lookwater");
         _s.Paint = Param("lookpaint");
         if (_s.Lit < 0 || _s.Water < 0 || _s.Paint < 0) { Cx.Log("no room for the looks parameters: looks off"); return 1; }
-        string decode = Glsl("decode");
-        foreach ((string slot, bool dec) in Slots)
+        foreach (string slot in Slots)
         {
-            int rc = Splice(slot, dec ? decode + Glsl(slot) : Glsl(slot));
+            int rc = Splice(slot, Glsl(slot));
             if (rc != 0) Cx.Log($"slot '{slot}' refused ({rc})");
         }
         int cr = _s.Look->Classifier(Cx.Self, &OnClassify, null);
@@ -126,14 +121,8 @@ internal static unsafe class Plugin
 
     private static string Str(byte* p) => p == null ? "" : Marshal.PtrToStringUTF8((IntPtr)p) ?? "";
 
-    /// <summary>An embedded slot text (glsl/<paramref name="name"/>.glsl).</summary>
-    internal static string Glsl(string name)
-    {
-        using Stream? s = typeof(Plugin).Assembly.GetManifestResourceStream("glsl/" + name + ".glsl");
-        if (s == null) return "";
-        using var r = new StreamReader(s, Encoding.UTF8);
-        return r.ReadToEnd();
-    }
+    /// <summary>An embedded slot text (glsl/<paramref name="name"/>.glsl), the files of this plugin it includes spliced in.</summary>
+    internal static string Glsl(string name) => SlotText.Stage(name + ".glsl");
 
     private static int Param(string name)
     {

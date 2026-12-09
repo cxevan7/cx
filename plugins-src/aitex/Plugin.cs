@@ -16,24 +16,8 @@ internal static unsafe class Plugin
     /// <summary>The bytes of the note and reason buffers a work callback hands CX.</summary>
     private const int TextBytes = 512;
 
-    /// <summary>The cx.shader slot the relief terms go into, and the parameter they read (CX_PLUG_AITEX: x depth, y bump).</summary>
+    /// <summary>The cx.shader slot the relief terms go into, and the parameter they read (CX_PLUG_AITEX: x depth, y bump); the text is glsl/ai.glsl.</summary>
     private const string Slot = "ai", Param = "aitex";
-    private const string SlotGlsl = """
-        #include "cx_plug_params.glsl"
-        // aitex: CX_PLUG_AITEX.x is the relief depth where a material sets none, .y how strongly a derived map shapes the surface
-        float CxPlugReliefDepth(float matDepth, bool derived)
-        {
-            return (matDepth != 0.0 ? matDepth : CX_PLUG_AITEX.x) * (derived ? CX_PLUG_AITEX.y : 1.0);
-        }
-        float CxPlugReliefOcclusion(float o, bool derived)
-        {
-            return o * (derived ? CX_PLUG_AITEX.y : 1.0);
-        }
-        vec2 CxPlugNormalXY(vec2 xy, bool derived)
-        {
-            return derived ? xy * CX_PLUG_AITEX.y : xy;
-        }
-        """;
 
     private sealed class AitexState
     {
@@ -74,7 +58,7 @@ internal static unsafe class Plugin
         if (maps != 0 && Cx.On("cx.texture.maps", CxAbi.Replace, &OnMaps) == 0) _s.Tex->ProvideMaps(self, maps, MapsVariant());
         if (_s.Shader != null)
         {
-            if (_s.Shader->Splice(self, Z(Slot), Z(SlotGlsl)) != 0) Cx.Log("the relief terms could not take the 'ai' shader slot");
+            if (_s.Shader->Splice(self, Z(Slot), Z(Glsl.Read("ai.glsl"))) != 0) Cx.Log("the relief terms could not take the 'ai' shader slot");
             _s.Param = _s.Shader->Param(self, Z(Param));
             SetParam();
         }

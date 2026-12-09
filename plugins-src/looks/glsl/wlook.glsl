@@ -1,3 +1,4 @@
+#include "decode.glsl"
 // looks: water on painted water (cx.shader slot "wlook", lit stage, after decode.glsl). Painted water (code
 // CX_WATER_LOOK) takes a water layer over its paint -- moving ripples on the normal, the standing-water film the
 // reflection passes already draw, and the rain's rings on it. CX_PLUG_LOOKPAINT.x is its strength, CX_PLUG_LOOKWATER.z

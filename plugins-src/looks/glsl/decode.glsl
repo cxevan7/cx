@@ -1,4 +1,4 @@
-// looks: the look lanes' decode, prepended to every slot text that reads them (sway, leaf, wlook). leaf.x holds the
+// looks: the look lanes' decode, included first by every slot text that reads them (sway, leaf, wlook). leaf.x holds the
 // canopy centre's model-space x and y as two halves; leaf.y its z and a code as two halves. The code: 0 none, -1 a thin
 // cut-out card, -2 / -3 refused (a content stage / another reason), -5 painted water, > 0 foliage that sways (its canopy
 // radius), <= CX_LEAF_STILL foliage that does not (radius CX_LEAF_STILL - code). Classifier.Lanes writes them.
