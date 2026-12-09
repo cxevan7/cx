@@ -48,7 +48,7 @@ internal static unsafe class ModelHostSelfCheck
                          $"node describes the mesh, node_name cuts at cap and gives the full length (kind {_t.Kind}, {_t.Vertices} vertices, '{_t.Name}')");
             MeshDef mesh = m.Nodes[1].Mesh!;
             check.Expect(mesh.Positions.Length == 4 && mesh.Positions[3] == new Vector3(1f, 1f, 0f) && mesh.Positions[1] == Vector3.UnitX
-                         && mesh.Normals.Length == 4 && mesh.Indices.Length == 6 && mesh.Faces.Length == 2 && mesh.Faces[1].V2 == 3,
+                         && mesh.Normals.Length == 4 && mesh.Indices.Length == 6 && mesh.Faces.Length == 2 && mesh.Faces[1].V1 == 3,
                          "resized arrays keep their old elements and take the plugin's new ones");
             check.Expect(mesh.Uv[0].Length == 4 && mesh.Uv[0][3] == new Vector2(1f, 1f) && mesh.Uv[1].Length == 0, "a uv set resizes on its own");
             check.Expect(mesh.BMax == new Vector3(1f, 1f, 0f) && mesh.Radius == 2f, "set bounds land on the mesh");
