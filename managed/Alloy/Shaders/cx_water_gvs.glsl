@@ -14,6 +14,8 @@ out vec3 vNrm;
 out float vDepth;
 flat out int vDraw;
 #include "cx_drawbuf.glsl"
+// this is the grid's own stage: it draws its push key
+#define CX_WATER_GRID 1
 #include "cx_water_grid.glsl"
 // cx.shader slot "wavez": the height a plugin's waves add at world xy; the default is a flat surface
 #include "cx_plug_wavez.glsl"
@@ -35,7 +37,7 @@ void main()
     vDraw = CxSlot(uDrawBase);
     vNrm = vec3(0.0, 0.0, 1.0);
     vUV = xy;
-    if (abs(mid.g - uGridKey) >= 0.5)
+    if (abs(mid.g - CxGridKey()) >= 0.5)
     {
         // off this water: every vertex of the cell outside the clip volume, so nothing stretches to the bed
         vWorld = vec3(xy, mid.r);
@@ -45,7 +47,7 @@ void main()
     }
     // a corner past the water's edge takes its cell's height, not the bed's or a lower pool's
     vec4 own = CxWaterSurf(xy);
-    bool same = abs(own.g - uGridKey) < 0.5 && abs(own.r - mid.r) < CX_GRID_STEP;
+    bool same = abs(own.g - CxGridKey()) < 0.5 && abs(own.r - mid.r) < CX_GRID_STEP;
     float wave = CxPlugWaveZ(xy);
     if (wave < 0.0) wave *= smoothstep(0.0, CX_GRID_BANK, same ? own.b : mid.b);
     vWorld = vec3(xy, (same ? own.r : mid.r) + wave);

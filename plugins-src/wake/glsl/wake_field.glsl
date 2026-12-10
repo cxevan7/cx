@@ -23,7 +23,7 @@ float CxWakeHeight(vec2 surf)
 
 // A wading body's own water (CX_PLUG_WAKEBA/BB: xy, velocity xy; CX_PLUG_WAKEBR: xy their radii, 0 = none, z gain):
 // the bow wave it shoves up ahead, the hollow behind and the water piled along its flanks, scaled by its speed.
-const float CX_BODY_MOUND = 0.14, CX_BODY_RUN = 4.5, CX_BODY_REST = 0.02, CX_BODY_TILT = 1.5;
+const float CX_BODY_MOUND = 0.18, CX_BODY_RUN = 4.5, CX_BODY_REST = 0.02, CX_BODY_TILT = 1.5;
 
 float CxBodySq(float x) { return x * x; }
 
@@ -45,6 +45,36 @@ float CxBodyOne(vec2 p, vec4 b, float r, float gain)
               * smoothstep(0.6 * r, -0.2 * r, u);
     float rest = CX_BODY_REST * exp(-CxBodySq((length(d) - 1.1 * r) / (0.35 * r)));
     return gain * (CX_BODY_MOUND * k * (bow - 0.75 * stern + 0.45 * arm) + rest);
+}
+
+/// White water a moving body churns where its legs cut the surface, and the broken water trailing down its V.
+float CxBodyFrothOne(vec2 p, vec4 b, float r, float gain)
+{
+    if (r <= 0.0) return 0.0;
+    vec2 d = p - b.xy;
+    if (dot(d, d) > CxBodySq(8.0 * r + 1.0)) return 0.0;
+    float s = length(b.zw), k = clamp(s / CX_BODY_RUN, 0.0, 1.0) * min(gain, 1.0);
+    if (k <= 0.0) return 0.0;
+    vec2 dir = b.zw / s;
+    float u = dot(d, dir), v = dot(d, vec2(-dir.y, dir.x)), back = max(-u, 0.0);
+    float rho = length(d);
+    // a collar round the legs, fullest at the front where they push into the water
+    float collar = exp(-CxBodySq((rho - 0.95 * r) / (0.3 * r))) * (0.55 + 0.45 * clamp(u / r, -1.0, 1.0));
+    float arm = exp(-CxBodySq((abs(v) - 0.9 * r - back * 0.36) / (0.25 * r + back * 0.06)) - back / (2.0 * r))
+              * smoothstep(0.2 * r, -0.4 * r, u);
+    return clamp(k * (1.2 * collar + 0.7 * arm), 0.0, 1.0);
+}
+
+float CxBodyFroth(vec2 p)
+{
+    float f = 0.0;
+#if defined(CX_PLUG_WAKEBR) && defined(CX_PLUG_WAKEBA)
+    f = max(f, CxBodyFrothOne(p, CX_PLUG_WAKEBA, CX_PLUG_WAKEBR.x, CX_PLUG_WAKEBR.z));
+#endif
+#if defined(CX_PLUG_WAKEBR) && defined(CX_PLUG_WAKEBB)
+    f = max(f, CxBodyFrothOne(p, CX_PLUG_WAKEBB, CX_PLUG_WAKEBR.y, CX_PLUG_WAKEBR.z));
+#endif
+    return f;
 }
 
 /// Every wading body's height (m) at world xy.
@@ -113,7 +143,8 @@ float CxWakeBody(vec2 p, inout vec2 tilt)
     vec2 g = vec2(CxWakeBodyH(p + vec2(e, 0.0)) - CxWakeBodyH(p - vec2(e, 0.0)),
                   CxWakeBodyH(p + vec2(0.0, e)) - CxWakeBodyH(p - vec2(0.0, e))) / (2.0 * e);
     tilt += g * CX_BODY_TILT;
-    return smoothstep(0.045, 0.12, h) * (0.75 + 0.25 * sin(p.x * 23.0 + p.y * 17.0 + CxClock() * 0.013));
+    float churn = 0.75 + 0.25 * sin(p.x * 23.0 + p.y * 17.0 + CxClock() * 0.013);
+    return max(smoothstep(0.045, 0.12, h), CxBodyFroth(p)) * churn;
 }
 
 /// Every fall's foam and tilt at world xy.

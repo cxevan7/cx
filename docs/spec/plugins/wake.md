@@ -25,8 +25,9 @@ within 45 m pounds the field as a source on two out-of-step beats (2.3 and 3.7 H
 froth (params `wakefa`, `wakefb`: xy, radius 1–3 m, strength).
 
 The two nearest bodies standing in water shove up their own water in the shading and the grid (params `wakeba`,
-`wakebb`: xy, velocity eased at 6/s; `wakebr`: their radii, at least 30 cm, and the gain): a bow wave up to 14 cm at a
-run, a hollow behind, ridges along the flanks opening into a V, foam where the bow piles up, and a 2 cm rim at rest.
+`wakebb`: xy, velocity eased at 6/s; `wakebr`: their radii, at least 30 cm, and the gain): a bow wave up to 18 cm at a
+run, a hollow behind, ridges along the flanks opening into a V, foam where the bow piles up, a collar of white water
+round the legs and down the V that grows with speed, and a 2 cm rim at rest.
 
 The wind's sea never goes glassy: a still or light-wind area keeps 45% of a strong wind's sea as swell on water more
 than 2 m from shore, full from 15 m.
@@ -61,8 +62,13 @@ else the player).
   - A bridge over water therefore takes its texels back.
 - **Clock.** The field steps in fixed substeps of 1/60 s, at most 4 per frame. Each frame's time is capped at 0.1 s,
   and any backlog beyond the cap is dropped, so a hitch slows the water rather than making it rush afterwards.
-- **Ice.** cx.water's `ice()` adds 12/s of damping per unit of ice and scales the sources by `1 - ice`. At 0.98 or more
-  the field is cleared and stops.
+- **Ice.** Ice grows out from the banks, so the open water calms only late: `calm = smoothstep(0.6, 0.98, ice)` adds
+  12/s of damping per unit of calm and scales the sources and the sea by `1 - calm`. At 0.98 or more the field is
+  cleared and stops.
+- **Settling.** Each substep a cell keeps `exp(-dt / 2.5 s)` of its height (h and h_prev alike), so water a body heaps
+  up or digs out drains away instead of floating the window. A body's bow and trough go in only when both are over
+  water, so they always move equal water.
+- **As a height.** The grid lifts by the field times 0.4, held under 6 cm by a tanh: the field is tuned to bend light.
 
 The cost of each frame is one 16×16-group dispatch per substep over 65 536 cells (or 16 384), with up to 32 Gaussian
 sources per cell. The mask is uploaded only when the area changes.

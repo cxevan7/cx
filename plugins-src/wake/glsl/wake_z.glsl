@@ -8,10 +8,15 @@
 #include "wake_field.glsl"
 #include "wake_sea.glsl"
 
+// the most the field's rings lift or sink the surface (m)
+const float CX_WAKE_RING_M = 0.06;
+
 /// The height (m) the grid's vertex at world xy rises by.
 float CxPlugWaveZ(vec2 xy)
 {
     vec2 slope;
     float foam;
-    return CxWakeHeight(xy) * CX_PLUG_WAKEZ.x + CxWakeBodyH(xy) + CxSeaTotal(xy, slope, foam);
+    // the field is tuned to bend light; as a height its rings ride a few centimetres, never a step off the surface
+    float rings = CX_WAKE_RING_M * tanh(CxWakeHeight(xy) * CX_PLUG_WAKEZ.x / CX_WAKE_RING_M);
+    return rings + CxWakeBodyH(xy) + CxSeaTotal(xy, slope, foam);
 }

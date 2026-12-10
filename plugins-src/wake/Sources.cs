@@ -77,12 +77,11 @@ internal static class Sources
     /// <summary>A moving body's two sources: the water it shoves up ahead of it and the trough it leaves, each its push.</summary>
     internal static void AddBody(Span<Vector4> into, ref int count, Vector2 at, Vector2 vel, float radius, float gain)
     {
-        float speed = vel.Length(), push = Push(speed, radius) * gain;
-        if (push == 0f) return;
-        Vector2 dir = vel / speed;
+        float push = Push(vel.Length(), radius) * gain;
+        if (push == 0f || !BodyEnds(at, vel, radius, out Vector2 bow, out Vector2 stern)) return;
         float r = StirRadius(radius);
-        Add(into, ref count, at + dir * (r * BowAhead), r, -push, vel);
-        Add(into, ref count, at - dir * (r * TroughBehind), r, push, vel);
+        Add(into, ref count, bow, r, -push, vel);
+        Add(into, ref count, stern, r, push, vel);
     }
 
     /// <summary>Appends a source's two vec4s at <paramref name="count"/>; false when the array is full.</summary>
@@ -123,6 +122,18 @@ internal static class Sources
     {
         float s = Math.Clamp(fall.W, 0f, 1f);
         Add(into, ref count, new Vector2(fall.X, fall.Y), FallRadiusMin + (FallRadiusMax - FallRadiusMin) * s, FallBeat(s, now, seed) * gain, Vector2.Zero);
+    }
+
+    /// <summary>Where a moving body's bow mound and trough sit; false when it moves too slowly to make them.</summary>
+    internal static bool BodyEnds(Vector2 at, Vector2 vel, float radius, out Vector2 bow, out Vector2 stern)
+    {
+        float speed = vel.Length(), r = StirRadius(radius);
+        bow = stern = at;
+        if (speed < MinSpeed) return false;
+        Vector2 dir = vel / speed;
+        bow = at + dir * (r * BowAhead);
+        stern = at - dir * (r * TroughBehind);
+        return true;
     }
 
     /// <summary>How far ahead of a moving body, in stir radii, its bow mound rides; the trough sits this far behind.</summary>

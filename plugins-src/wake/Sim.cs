@@ -28,9 +28,15 @@ internal static class Sim
     internal const float SpongeKeep = 0.85f;
     /// <summary>The highest a cell may stand, metres: a clamp against a runaway, never reached by the sources.</summary>
     internal const float MaxHeight = 0.25f;
-    /// <summary>Ice over which the field is held flat; below it ice adds this damping per second per unit of ice.</summary>
+    /// <summary>Ice over which the field is held flat; below it ice adds this damping per second per unit of calm.</summary>
     internal const float Frozen = 0.98f;
     internal const float IceDamping = 12f;
+    /// <summary>The freeze where open water starts to calm: ice grows out from the banks, so the open water stays
+    /// lively until the sheet nearly closes.</summary>
+    internal const float CalmFrom = 0.6f;
+    /// <summary>Seconds over which the field's level settles back to rest: the window is open to the rest of the water,
+    /// so water a body heaps up or digs out drains away instead of floating the whole window.</summary>
+    internal const float SettleSec = 2.5f;
 
     /// <summary>Sources: two vec4 each in uWakeSrc[64] -- (x, y, radius, forcing x substep) and (vx, vy, 0, 0).</summary>
     internal const int MaxSources = 32;
@@ -43,8 +49,19 @@ internal static class Sim
     /// <summary>(c dt / dx)^2: the step's Laplacian weight.</summary>
     internal static float Courant2(float dx) => WaveSpeed * SubDt / dx * (WaveSpeed * SubDt / dx);
 
+    /// <summary>How much <paramref name="ice"/> stills the open water, 0..1: nothing until <see cref="CalmFrom"/>, all of
+    /// it at <see cref="Frozen"/>.</summary>
+    internal static float Calm(float ice)
+    {
+        float t = Math.Clamp((ice - CalmFrom) / (Frozen - CalmFrom), 0f, 1f);
+        return t * t * (3f - 2f * t);
+    }
+
     /// <summary>The per-substep velocity keep under <paramref name="ice"/>.</summary>
-    internal static float Keep(float ice) => MathF.Exp(-(Damping + IceDamping * Math.Clamp(ice, 0f, 1f)) * SubDt);
+    internal static float Keep(float ice) => MathF.Exp(-(Damping + IceDamping * Calm(ice)) * SubDt);
+
+    /// <summary>The per-substep share of its height a cell keeps as the level settles (wake_cs's hold).</summary>
+    internal static float Settle() => MathF.Exp(-SubDt / SettleSec);
 
     /// <summary>The window's lower-left cell, in whole cells of <paramref name="dx"/>: the focus's cell less half the
     /// window, so the field scrolls a whole cell at a time and never swims.</summary>

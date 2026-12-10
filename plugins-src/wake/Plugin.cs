@@ -28,7 +28,7 @@ internal static unsafe class Plugin
     private const int SurfaceOff = 0, SurfaceLow = 1, SurfaceHigh = 2;
     private const float SurfaceLowCell = 0.5f, SurfaceHighCell = 0.25f;
     /// <summary>How far the field's height lifts the moving surface: the field's units are metres.</summary>
-    private const float HeightGain = 1f;
+    private const float HeightGain = 0.4f;
     /// <summary>How fast a wader's bow wave follows its velocity (1/s), and the smallest body that shoves one (m).</summary>
     private const float WaderEase = 6f, WaderMinRadius = 0.3f;
 
@@ -196,12 +196,12 @@ internal static unsafe class Plugin
         bool built = Mask.Tick(s.Mask, s.Sn);
         if ((s.WaterV2 && Mask.TickCover(s.Mask, s.Wa)) | built)
             fixed (float* w = s.Mask.Water) s.Ps->Upload(s.Step, ImageMask, w, s.Mask.Gen);
-        float strength = Cx.GetFloat(s.Strength), ice = s.Wa->Ice();
+        float strength = Cx.GetFloat(s.Strength), ice = s.Wa->Ice(), calm = Sim.Calm(ice);
         bool water = s.Mask.WaterTexels > 0 && s.Mask.Scene == s.Sn->GroundScene();
         float show = Cx.GetBool(s.Show) ? 1f : 0f;
-        Sea(water && ice < Sim.Frozen, 1f - ice);
+        Sea(water && ice < Sim.Frozen, 1f - calm);
         FallFoam(water && ice < Sim.Frozen);
-        Waders(water && ice < Sim.Frozen && strength > 0f, strength * (1f - ice), frame);
+        Waders(water && ice < Sim.Frozen && strength > 0f, strength * (1f - calm), frame);
         if (!water || strength <= 0f || ice >= Sim.Frozen) { Idle(rec, show); return; }
         int quality = Cx.GetInt(s.Quality), cells = Sim.Cells(quality);
         float dx = Sim.Dx(quality);
@@ -213,11 +213,11 @@ internal static unsafe class Plugin
         (int wx, int wy) = Sim.WindowCell(focus, dx, cells);
         int shiftX = wx - s.WinX, shiftY = wy - s.WinY;
         bool restart = s.Flat || cells != s.Cells || Math.Abs(shiftX) >= cells || Math.Abs(shiftY) >= cells;
-        Gather(focus, strength * (1f - ice));
+        Gather(focus, strength * (1f - calm));
         CxPassService* ps = s.Ps;
         fixed (Vector4* src = s.Packed) ps->SetArray(rec, src, s.SourceCount * 2);
         ps->Set(rec, UMask, Mask.TexelsPerM, Mask.Side, Mask.Side, s.SourceCount);
-        ps->Set(rec, UEdge, Math.Max(cells / Sim.SpongeDiv, 1), Sim.SpongeKeep, 1f, Sim.MaxHeight);
+        ps->Set(rec, UEdge, Math.Max(cells / Sim.SpongeDiv, 1), Sim.SpongeKeep, Sim.Settle(), Sim.MaxHeight);
         ps->Set(rec, UOrigin, wx * dx, wy * dx, s.Mask.OriginX, s.Mask.OriginY);
         if (restart && (Clear(rec) < 0 || Clear(rec) < 0)) return;
         float c2 = Sim.Courant2(dx), keep = Sim.Keep(ice);
@@ -389,7 +389,12 @@ internal static unsafe class Plugin
         {
             ref readonly CxCreature c = ref s.Bodies[i];
             if ((c.Flags & CxCreatureAbi.Fresh) != 0 || !Mask.StandsIn(s.Mask, c.Pos.X, c.Pos.Y, c.Pos.Z)) continue;
-            Sources.AddBody(into, ref count, new Vector2(c.Pos.X, c.Pos.Y), new Vector2(c.Vel.X, c.Vel.Y), c.Radius, gain);
+            var at = new Vector2(c.Pos.X, c.Pos.Y);
+            var vel = new Vector2(c.Vel.X, c.Vel.Y);
+            // the bow and the trough move equal water: with one on the bank the other would heap or drain the pool
+            if (!Sources.BodyEnds(at, vel, c.Radius, out Vector2 bow, out Vector2 stern)
+                || !Mask.WaterAt(s.Mask, bow.X, bow.Y) || !Mask.WaterAt(s.Mask, stern.X, stern.Y)) continue;
+            Sources.AddBody(into, ref count, at, vel, c.Radius, gain);
         }
         s.SourceCount = count;
     }

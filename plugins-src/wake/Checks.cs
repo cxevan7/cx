@@ -224,7 +224,9 @@ internal static class Checks
         a.Clear = true;
         Sim.Step(f, g, a, src, count, water);
         Expect(Energy(g) == 0f, "a clear zeroes every cell");
-        Expect(Sim.Keep(0.5f) < Sim.Keep(0f) && Sim.Keep(0f) < 1f, "ice damps the waves harder as it thickens");
+        Expect(Sim.Keep(0.8f) < Sim.Keep(0.7f) && Sim.Keep(0.7f) < Sim.Keep(0f) && Sim.Keep(0f) < 1f, "ice damps the waves harder as it thickens");
+        Expect(Sim.Keep(0.5f) == Sim.Keep(0f), "a freeze still at the banks leaves the open water lively");
+        Expect(Sim.Settle() < 1f && Sim.Settle() > 0.99f, "the level settles over seconds, not a step");
     }
 
     /// <summary>A water face marks the texels whose centres it covers; a bridge over it takes them back, and a body on the
