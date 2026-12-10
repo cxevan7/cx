@@ -37,8 +37,36 @@ vec2 CxWakeRipple(vec2 xy)
     return tilt * (2.0 * rms);
 }
 
+bool CxWakeShow() { return CX_PLUG_WAKELOOK.w > 0.5 && uCapture == 0; }
+
+/// The debug view, unlit so it reads at night and over snow: red/black checker = the field is not running here,
+/// yellow = outside its window, blue = inside it with green where it holds waves; magenta stripes = the wind sea is
+/// off; white stripes = the moving grid draws this pixel (none = the flat stock water does).
+vec3 CxWakeDebug(vec2 xy)
+{
+    vec4 xf = CX_PLUG_WAKE;
+    vec2 cell = floor(xy);
+    vec3 c;
+    if (xf.w <= 0.0) c = mod(cell.x + cell.y, 2.0) < 1.0 ? vec3(1.0, 0.0, 0.0) : vec3(0.05);
+    else
+    {
+        vec2 uv = (xy - xf.xy) * xf.z;
+        float share = CX_PLUG_WAKELOOK.z;
+        if (min(uv.x, uv.y) <= 0.0 || max(uv.x, uv.y) >= share) c = vec3(1.0, 0.85, 0.0);
+        else c = mix(vec3(0.0, 0.15, 0.8), vec3(0.0, 1.0, 0.2), clamp(abs(textureLod(CX_PLUG_IMAGE_WAKE, uv, 0.0).r) * 30.0, 0.0, 1.0));
+    }
+    float diag = fract((xy.x + xy.y) * 1.5);
+    if (CX_PLUG_WAKESEA.w <= 0.5 && diag < 0.15) c = vec3(1.0, 0.0, 1.0);
+#ifdef CX_WATER_GRID
+    float anti = fract((xy.x - xy.y) * 1.5);
+    if (anti < 0.12) c = vec3(1.0);
+#endif
+    return c;
+}
+
 vec3 CxPlugWakeNormal(vec3 N, vec2 surf, vec3 surfN, out float foam)
 {
+    if (CxWakeShow()) { foam = 1.0; return N; }
     vec2 tilt = CxWakeField(surf, foam);
     // falls and steep banks keep their own look; captures skip the sea as they skip the field
     if (surfN.z < 0.7) return N;
@@ -61,6 +89,7 @@ vec3 CxPlugWakeNormal(vec3 N, vec2 surf, vec3 surfN, out float foam)
 // foam is white water lit as the surface is; ice has none
 vec3 CxPlugWakeFoam(vec3 lit, float foam, float ice, vec3 light)
 {
+    if (CxWakeShow()) return CxWakeDebug(vWorld.xy);
     float open = 1.0 - clamp(ice, 0.0, 1.0);
     // a crest with the sun behind it glows green-blue through its thin back
     vec3 V = normalize(uEyePos - vWorld);

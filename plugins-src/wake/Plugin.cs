@@ -88,8 +88,10 @@ internal static unsafe class Plugin
             "The wave field's cell over the 64 m around you. Low costs a quarter as much and keeps only the broader waves.",
             CxAbi.TierAdvanced);
         _s.Show = Cx.Toggle("show", "Show the wave field", false,
-            "Debug: paints the field over the water instead of bending it. Checker = the field is idle, stripes = the "
-            + "water sees no field image, a light haze = the window, white = waves.", CxAbi.TierAdvanced);
+            "Debug: paints the water in loud colours instead of shading it. Red/black checker = the wave field is not "
+            + "running here, yellow = outside its window, blue = inside it, green = waves in it, magenta stripes = wind "
+            + "waves are off, white stripes = the moving surface draws this water. Water left its normal colour is water "
+            + "the plugin never reaches.", CxAbi.TierAdvanced);
         _s.Surface = Cx.Choice("surface", "Moving water", [SurfaceOff, SurfaceLow, SurfaceHigh], ["Off", "Low (50 cm)", "High (25 cm)"], SurfaceHigh,
             "Water that rises and falls under the waves and around whoever wades through it, over the 64 m around you. Off "
             + "keeps the water flat (the waves still bend its light). CX's own Moving water setting caps this.");
