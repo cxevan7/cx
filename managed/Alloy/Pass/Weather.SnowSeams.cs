@@ -56,7 +56,7 @@ internal static unsafe partial class Weather
     {
         Vector2 body = new(feet.X, feet.Y);
         // a plugin's presses inside this stride sit at its feet, as the prints do (TrackTexel.FootZ)
-        _strideZ = feet.Z;
+        _side.StrideZ = feet.Z;
         int point = SnowHost.Stride;
         if (!HookPoints.Hooked(point)) return;
         Vector2 focus = FrameInputs.HasFocus ? new Vector2(FrameInputs.Focus.X, FrameInputs.Focus.Y) : body;
@@ -70,15 +70,12 @@ internal static unsafe partial class Weather
         HookPoints.After(point, &ctx);
     }
 
-    /// <summary>The height of the feet whose stride is being handed to plugins.</summary>
-    private static float _strideZ;
-
     /// <summary>A plugin's press of texel (<paramref name="gx"/>, <paramref name="gy"/>): false when there is no field.</summary>
     internal static bool PluginPress(int gx, int gy, float d, float now, Vector2 focus)
     {
         TrackTexel[]? t = _track;
         if (t == null || !Tracks.V) return false;
-        return Press(t, gx, gy, d, now, 1f / TrackFill.V, focus, _strideZ, ref _trackLo, ref _trackHi);
+        return Press(t, gx, gy, d, now, 1f / TrackFill.V, focus, _side.StrideZ, ref _trackLo, ref _trackHi);
     }
 
     /// <summary>A plugin's stamp from <paramref name="a"/> to <paramref name="b"/> widens the drawn box.</summary>

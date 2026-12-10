@@ -64,6 +64,8 @@ internal static unsafe partial class Weather
     /// changes hands restarts its parity rather than sharing it.</summary>
     private sealed class FootSideState
     {
+        /// <summary>The height of the feet whose stride is being handed to plugins (their presses sit there).</summary>
+        public float StrideZ;
         public readonly uint[] Id = new uint[SideBuckets];
         public readonly float[] At = new float[SideBuckets];
         public ulong Bits;
