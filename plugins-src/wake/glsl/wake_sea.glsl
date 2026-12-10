@@ -16,21 +16,24 @@ const vec4 CX_SEA_LEN = vec4(11.0, 6.4, 3.7, 2.2);
 // cos and sin of each heading off the wind: 0, 24, -19, 30 degrees
 const vec4 CX_SEA_COS = vec4(1.0, 0.9131, 0.9460, 0.8678);
 const vec4 CX_SEA_SIN = vec4(0.0, 0.4078, -0.3240, 0.4969);
-const vec4 CX_SEA_KA = vec4(0.050, 0.055, 0.060, 0.050);
+const vec4 CX_SEA_KA = vec4(0.085, 0.080, 0.075, 0.060);
 const vec4 CX_SEA_PHASE = vec4(0.0, 1.7, 4.1, 2.6);
 // long waves need a stronger wind: amplitude goes as windK^this
-const vec4 CX_SEA_RISE = vec4(2.0, 1.5, 1.2, 1.0);
+const vec4 CX_SEA_RISE = vec4(1.3, 1.1, 1.0, 1.0);
+// open water is never glassy: a still or light-wind area keeps this much of a strong wind's sea as swell
+const float CX_SEA_CALM = 0.45;
 // metres to shore where the sea starts to build and where it is full
-const float CX_SEA_OPEN_LO = 2.0, CX_SEA_OPEN_HI = 25.0;
+const float CX_SEA_OPEN_LO = 2.0, CX_SEA_OPEN_HI = 15.0;
 // the shore break: its reach (m), where it has broken (m), crest spacing (m), period (s), height (m) at strong wind
-const float CX_SHORE_REACH = 6.0, CX_SHORE_BROKEN = 1.5, CX_SHORE_LEN = 3.5, CX_SHORE_PERIOD = 2.2, CX_SHORE_AMP = 0.06;
+const float CX_SHORE_REACH = 6.0, CX_SHORE_BROKEN = 1.5, CX_SHORE_LEN = 3.5, CX_SHORE_PERIOD = 2.2, CX_SHORE_AMP = 0.12;
 
-/// Wind strength 0..1.25 (1 = strong) and the direction it blows; a still area gets 0 and a stand-in direction.
+/// Wind strength CX_SEA_CALM..1.25 (1 = strong) and the direction it blows; a still area gets the calm swell and a
+/// stand-in direction.
 float CxSeaWind(out vec2 dir)
 {
     float mag = length(uAreaWind.xy);
     dir = mag > 1e-4 ? uAreaWind.xy / mag : vec2(0.7071, 0.7071);
-    return CX_PLUG_WAKESEA.w > 0.5 ? clamp(mag * 0.5, 0.0, 1.25) : 0.0;
+    return CX_PLUG_WAKESEA.w > 0.5 ? clamp(max(mag * 0.5, CX_SEA_CALM), 0.0, 1.25) : 0.0;
 }
 
 /// Each sea wave's amplitude (m) on fully open water.
@@ -81,7 +84,7 @@ float CxSeaAt(vec2 xy, float b, out vec2 slope)
     return h;
 }
 
-/// The wind's sea at xy: height (m) and dh/dxy; zero when off, in a still area, or within 2 m of shore.
+/// The wind's sea at xy: height (m) and dh/dxy; zero when off or within 2 m of shore.
 float CxSeaHeight(vec2 xy, out vec2 slope)
 {
     vec2 g;

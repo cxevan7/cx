@@ -309,7 +309,12 @@ void main()
     if (uSplash > 0.0 && vSurfaceNormalWorld.z > 0.9)
         N = normalize(N + vec3(CxWeatherRipple(vWaterSurfaceCoords.xy, uSplash, CxWeatherImpactPx(vWorld, V), fSplashFade), 0.0));
     // cx_plug_ice: x ice, y frost over the water's thickness; ice stills the waves
+#ifdef CX_WATER_GRID
+    // ice forms on the water's rest depth: a passing trough must not freeze the shallows
+    vec2 fIce = CxPlugIceCover(vWorld, max(fDepthOffset + CxWaterSurf(vWorld.xy).r - vWorld.z, 0.0));
+#else
     vec2 fIce = CxPlugIceCover(vWorld, fDepthOffset);
+#endif
     if (fIce.x > 0.0) N = normalize(mix(N, vSurfaceNormalWorld, fIce.x));
     vec3 vFragmentNormal = normalize(mat3(uView) * N);
 

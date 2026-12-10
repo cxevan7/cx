@@ -42,7 +42,7 @@ internal static unsafe class PluginShadersSelfCheck
         new("meshsmooth", [], []),
         new("snow", [], [], Pass: ("snowlayer", "snow_vs", "snow_fs", "uSnowGround")),
         new("transitions", [], []),
-        new("wake", ["wake", "wakelook", "wakez", "wakesea", "wakefa", "wakefb"], [("wake", "wake_slot"), ("wakelit", "wake_paint"), ("wavez", "wake_z")], Compute: ("wake", "wake_cs", "wake")),
+        new("wake", ["wake", "wakelook", "wakez", "wakesea", "wakefa", "wakefb", "wakeba", "wakebb", "wakebr"], [("wake", "wake_slot"), ("wakelit", "wake_paint"), ("wavez", "wake_z")], Compute: ("wake", "wake_cs", "wake")),
     ];
 
     /// <summary>The embedded stages that reach a slot and are not themselves a library of another stage, each built

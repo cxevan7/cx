@@ -17,6 +17,7 @@ vec3 CxPlugWakeNormal(vec3 N, vec2 surf, vec3 surfN, out float foam)
         tilt += slope;
         foam = 1.0 - (1.0 - clamp(foam, 0.0, 1.0)) * (1.0 - sea);
         foam = max(foam, CxFallFoam(surf, tilt));
+        foam = max(foam, CxWakeBody(surf, tilt));
     }
     return normalize(N - vec3(tilt, 0.0));
 }

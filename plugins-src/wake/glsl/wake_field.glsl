@@ -21,6 +21,45 @@ float CxWakeHeight(vec2 surf)
     return textureLod(CX_PLUG_IMAGE_WAKE, uv, 0.0).r * smoothstep(0.0, 0.06 * share, rim);
 }
 
+// A wading body's own water (CX_PLUG_WAKEBA/BB: xy, velocity xy; CX_PLUG_WAKEBR: xy their radii, 0 = none, z gain):
+// the bow wave it shoves up ahead, the hollow behind and the water piled along its flanks, scaled by its speed.
+const float CX_BODY_MOUND = 0.14, CX_BODY_RUN = 4.5, CX_BODY_REST = 0.02, CX_BODY_TILT = 1.5;
+
+float CxBodySq(float x) { return x * x; }
+
+float CxBodyOne(vec2 p, vec4 b, float r, float gain)
+{
+    if (r <= 0.0) return 0.0;
+    vec2 d = p - b.xy;
+    if (dot(d, d) > CxBodySq(8.0 * r + 1.0)) return 0.0;
+    float s = length(b.zw);
+    vec2 dir = s > 0.05 ? b.zw / s : vec2(1.0, 0.0);
+    float u = dot(d, dir), v = dot(d, vec2(-dir.y, dir.x)), back = max(-u, 0.0);
+    float k = clamp(s / CX_BODY_RUN, 0.0, 1.2);
+    // the bow wave sloshes a little as the legs drive through it
+    float slosh = 1.0 + 0.15 * sin(CxClock() * 0.0071 + b.x * 1.3);
+    float bow = exp(-CxBodySq((u - 0.55 * r) / (0.75 * r)) - CxBodySq(v / (1.1 * r))) * slosh;
+    float stern = exp(-CxBodySq((u + r) / r) - CxBodySq(v / (0.8 * r)));
+    // two ridges that open out behind like a V and fade
+    float arm = exp(-CxBodySq((abs(v) - 0.9 * r - back * 0.36) / (0.35 * r + back * 0.08)) - back / (3.0 * r))
+              * smoothstep(0.6 * r, -0.2 * r, u);
+    float rest = CX_BODY_REST * exp(-CxBodySq((length(d) - 1.1 * r) / (0.35 * r)));
+    return gain * (CX_BODY_MOUND * k * (bow - 0.75 * stern + 0.45 * arm) + rest);
+}
+
+/// Every wading body's height (m) at world xy.
+float CxWakeBodyH(vec2 p)
+{
+    float h = 0.0;
+#if defined(CX_PLUG_WAKEBR) && defined(CX_PLUG_WAKEBA)
+    h += CxBodyOne(p, CX_PLUG_WAKEBA, CX_PLUG_WAKEBR.x, CX_PLUG_WAKEBR.z);
+#endif
+#if defined(CX_PLUG_WAKEBR) && defined(CX_PLUG_WAKEBB)
+    h += CxBodyOne(p, CX_PLUG_WAKEBB, CX_PLUG_WAKEBR.y, CX_PLUG_WAKEBR.z);
+#endif
+    return h;
+}
+
 #ifndef CX_WAKE_HEIGHT_ONLY
 /// The tilt the field adds at world xy (subtract from the normal's xy) and its crest foam; zero outside the window.
 vec2 CxWakeField(vec2 surf, out float foam)
@@ -63,6 +102,18 @@ float CxFallPatch(vec2 surf, vec4 f, inout vec2 tilt)
     float body = 1.0 - smoothstep(0.3 * f.z, f.z, r);
     tilt += 0.12 * f.w * body * vec2(sin(r * 9.0 - t * 11.0 + a * 3.0), cos(r * 8.0 - t * 9.0 - a * 2.0));
     return clamp(f.w * body * (0.55 + 0.6 * boil), 0.0, 1.0);
+}
+
+/// The wading bodies' tilt (added to tilt) and the white water where a bow wave piles up.
+float CxWakeBody(vec2 p, inout vec2 tilt)
+{
+    float h = CxWakeBodyH(p);
+    if (h == 0.0) return 0.0;
+    const float e = 0.06;
+    vec2 g = vec2(CxWakeBodyH(p + vec2(e, 0.0)) - CxWakeBodyH(p - vec2(e, 0.0)),
+                  CxWakeBodyH(p + vec2(0.0, e)) - CxWakeBodyH(p - vec2(0.0, e))) / (2.0 * e);
+    tilt += g * CX_BODY_TILT;
+    return smoothstep(0.045, 0.12, h) * (0.75 + 0.25 * sin(p.x * 23.0 + p.y * 17.0 + CxClock() * 0.013));
 }
 
 /// Every fall's foam and tilt at world xy.

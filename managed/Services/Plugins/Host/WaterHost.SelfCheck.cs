@@ -62,6 +62,8 @@ internal static unsafe class WaterHostSelfCheck
             check.Expect(WaterHost.Clamp(ask, 0) == default, "watergrid off turns the surface off");
             check.Expect(WaterHost.Clamp(ask, 1) == new System.Numerics.Vector4(10f, 20f, 0.5f, 128f), "low detail keeps the 64 m at 50 cm");
             check.Expect(WaterHost.Clamp(ask, 2) == ask, "full detail is the ask");
+            check.Expect(WaterHost.Clamp(ask with { X = 10.25f, Y = 20.75f }, 1) == new System.Numerics.Vector4(10f, 20.5f, 0.5f, 128f),
+                "a coarsened corner snaps to its 50 cm cells");
             check.Expect(WaterHost.Clamp(ask with { W = 0f }, 2) == default && WaterHost.Clamp(ask with { Z = float.NaN }, 2) == default,
                          "no cells or a bad cell is off");
             t->SetSurface(0, 1f, 2f, 0.5f, 999);

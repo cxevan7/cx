@@ -4,6 +4,6 @@
 vec2 CxPlugWakePaintTilt(vec2 world, out float foam)
 {
     vec2 tilt = CxWakeField(world, foam);
-    if (uCapture == 0) foam = max(foam, CxFallFoam(world, tilt));
+    if (uCapture == 0) foam = max(foam, max(CxFallFoam(world, tilt), CxWakeBody(world, tilt)));
     return tilt;
 }

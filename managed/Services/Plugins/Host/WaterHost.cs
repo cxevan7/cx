@@ -72,7 +72,11 @@ internal sealed unsafe class WaterHost : IPluginHostService
         if (level <= 0 || ask.W < 1f || !(ask.Z > 0f) || !float.IsFinite(ask.X) || !float.IsFinite(ask.Y)) return default;
         float span = ask.Z * ask.W, cell = level == 1 ? MathF.Max(ask.Z, LowCellM) : ask.Z;
         float cells = MathF.Min(MathF.Floor(span / cell), MaxSurfaceCells);
-        return cells < 1f ? default : new System.Numerics.Vector4(ask.X, ask.Y, span / cells, cells);
+        if (cells < 1f) return default;
+        cell = span / cells;
+        // a coarsened corner snaps to its new cells, so each cell still sits on whole texels of the surface map
+        return cell == ask.Z ? new System.Numerics.Vector4(ask.X, ask.Y, cell, cells)
+                             : new System.Numerics.Vector4(MathF.Floor(ask.X / cell) * cell, MathF.Floor(ask.Y / cell) * cell, cell, cells);
     }
 
     public void Prepare(HookService hooks, ExtenderLog log)

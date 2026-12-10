@@ -29,6 +29,8 @@ internal static unsafe class Plugin
     private const float SurfaceLowCell = 0.5f, SurfaceHighCell = 0.25f;
     /// <summary>How far the field's height lifts the moving surface: the field's units are metres.</summary>
     private const float HeightGain = 1f;
+    /// <summary>How fast a wader's bow wave follows its velocity (1/s), and the smallest body that shoves one (m).</summary>
+    private const float WaderEase = 6f, WaderMinRadius = 0.3f;
 
     private sealed class WakeState
     {
@@ -39,6 +41,10 @@ internal static unsafe class Plugin
         public CxCreatureService* Cr;
         public int Strength = -1, Quality = -1, Show = -1, Surface = -1, Sea = -1, Caps = -1, Shore = -1;
         public int Step = -1, ParamXf = -1, ParamLook = -1, ParamZ = -1, ParamSea = -1, ParamFallA = -1, ParamFallB = -1, Falls = -1;
+        public int ParamBodyA = -1, ParamBodyB = -1, ParamBodyR = -1;
+        /// <summary>The two wading bodies the shading shoves water for: their ids and smoothed velocities.</summary>
+        public readonly uint[] WaderId = new uint[2];
+        public readonly Vector2[] WaderVel = new Vector2[2];
         /// <summary>Where waterfalls land, as CX's surface map last listed them, and the map serial they came from.</summary>
         public readonly Vector4[] FallAt = new Vector4[16];
         public int FallCount;
@@ -84,7 +90,7 @@ internal static unsafe class Plugin
         _s.Show = Cx.Toggle("show", "Show the wave field", false,
             "Debug: paints the field over the water instead of bending it. Checker = the field is idle, stripes = the "
             + "water sees no field image, a light haze = the window, white = waves.", CxAbi.TierAdvanced);
-        _s.Surface = Cx.Choice("surface", "Moving water", [SurfaceOff, SurfaceLow, SurfaceHigh], ["Off", "Low (50 cm)", "High (25 cm)"], SurfaceLow,
+        _s.Surface = Cx.Choice("surface", "Moving water", [SurfaceOff, SurfaceLow, SurfaceHigh], ["Off", "Low (50 cm)", "High (25 cm)"], SurfaceHigh,
             "Water that rises and falls under the waves and around whoever wades through it, over the 64 m around you. Off "
             + "keeps the water flat (the waves still bend its light). CX's own Moving water setting caps this.");
         _s.Sea = Cx.Slider("sea", "Wind waves", 0f, 2f, 0.05f, 1f,
@@ -106,6 +112,10 @@ internal static unsafe class Plugin
         // the two falls nearest the focus, for their foam: a CX with fewer params left keeps the churn without it
         _s.ParamFallA = _s.Sh->Param(self, Pin("wakefa"));
         _s.ParamFallB = _s.Sh->Param(self, Pin("wakefb"));
+        // the two nearest wading bodies' bow waves; without them the field's rings still run
+        _s.ParamBodyA = _s.Sh->Param(self, Pin("wakeba"));
+        _s.ParamBodyB = _s.Sh->Param(self, Pin("wakebb"));
+        _s.ParamBodyR = _s.Sh->Param(self, Pin("wakebr"));
         int slot = _s.Sh->Splice(self, Pin("wake"), Pin(Glsl.Stage("wake_slot.glsl")));
         // the grid's height: a CX without the moving surface has no wavez slot, and its water stays flat
         if (_s.Sh->Splice(self, Pin("wavez"), Pin(Glsl.Stage("wake_z.glsl"))) < 0 || !_s.WaterV2)
@@ -191,6 +201,7 @@ internal static unsafe class Plugin
         float show = Cx.GetBool(s.Show) ? 1f : 0f;
         Sea(water && ice < Sim.Frozen, 1f - ice);
         FallFoam(water && ice < Sim.Frozen);
+        Waders(water && ice < Sim.Frozen && strength > 0f, strength * (1f - ice), frame);
         if (!water || strength <= 0f || ice >= Sim.Frozen) { Idle(rec, show); return; }
         int quality = Cx.GetInt(s.Quality), cells = Sim.Cells(quality);
         float dx = Sim.Dx(quality);
@@ -282,6 +293,36 @@ internal static unsafe class Plugin
         if (s.ParamFallB >= 0) s.Sh->SetParam(s.ParamFallB, b.X, b.Y, b.Z, b.W);
     }
 
+    /// <summary>The frame's nearby bodies, and the two nearest standing in water as the shading's bow waves (x, y,
+    /// velocity; radii and gain), their velocities eased so a stop or a turn settles instead of snapping.</summary>
+    private static void Waders(bool on, float gain, float frame)
+    {
+        WakeState s = _s;
+        Vector2 focus;
+        s.Sn->Focus((float*)&focus);
+        fixed (CxCreature* b = s.Bodies) s.BodyCount = Math.Max(s.Cr->Nearby(focus.X, focus.Y, BodyRange, b, s.Bodies.Length), 0);
+        Span<Vector4> at = stackalloc Vector4[2];
+        Span<float> radius = stackalloc float[2];
+        int n = 0;
+        float ease = 1f - MathF.Exp(-WaderEase * Math.Clamp(frame, 0f, 0.25f));
+        for (int i = 0; i < s.BodyCount && n < 2 && on; i++)
+        {
+            ref readonly CxCreature c = ref s.Bodies[i];
+            if ((c.Flags & CxCreatureAbi.Fresh) != 0 || !Mask.StandsIn(s.Mask, c.Pos.X, c.Pos.Y, c.Pos.Z)) continue;
+            var vel = new Vector2(c.Vel.X, c.Vel.Y);
+            Vector2 eased = s.WaderId[n] == c.Id ? Vector2.Lerp(s.WaderVel[n], vel, ease) : vel;
+            s.WaderId[n] = c.Id;
+            s.WaderVel[n] = eased;
+            at[n] = new Vector4(c.Pos.X, c.Pos.Y, eased.X, eased.Y);
+            radius[n] = Math.Max(c.Radius, WaderMinRadius);
+            n++;
+        }
+        for (int i = n; i < 2; i++) s.WaderId[i] = 0;
+        if (s.ParamBodyA >= 0) s.Sh->SetParam(s.ParamBodyA, at[0].X, at[0].Y, at[0].Z, at[0].W);
+        if (s.ParamBodyB >= 0) s.Sh->SetParam(s.ParamBodyB, at[1].X, at[1].Y, at[1].Z, at[1].W);
+        if (s.ParamBodyR >= 0) s.Sh->SetParam(s.ParamBodyR, radius[0], radius[1], Math.Min(gain, 2f), 0f);
+    }
+
     /// <summary>A fall's foam patch radius, metres: a narrow trickle froths a metre, a wide sheet three.</summary>
     private static float FallFoamRadius(float strength) => 1f + 2f * Math.Clamp(strength, 0f, 1f);
 
@@ -325,7 +366,6 @@ internal static unsafe class Plugin
     {
         WakeState s = _s;
         float now = Now();
-        fixed (CxCreature* b = s.Bodies) s.BodyCount = Math.Max(s.Cr->Nearby(focus.X, focus.Y, BodyRange, b, s.Bodies.Length), 0);
         int count = 0;
         Span<Vector4> into = s.Packed;
         for (int i = 0; i < s.BodyCount; i++)

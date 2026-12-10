@@ -13,5 +13,5 @@ float CxPlugWaveZ(vec2 xy)
 {
     vec2 slope;
     float foam;
-    return CxWakeHeight(xy) * CX_PLUG_WAKEZ.x + CxSeaTotal(xy, slope, foam);
+    return CxWakeHeight(xy) * CX_PLUG_WAKEZ.x + CxWakeBodyH(xy) + CxSeaTotal(xy, slope, foam);
 }

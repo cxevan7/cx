@@ -14,7 +14,7 @@ Saved as `plugin_wake.<key>`, on the plugin's page under Graphics > Plugins. The
 |---|---|---|---|---|
 | `strength` | Wake strength | S | 0–2 step 0.05 · 1 | A |
 | `quality` | Wake detail | C | Low (50 cm) · **High (25 cm)** | A |
-| `surface` | Moving water | C | Off · **Low (50 cm)** · High (25 cm) | U |
+| `surface` | Moving water | C | Off · Low (50 cm) · **High (25 cm)** | U |
 | `sea` | Wind waves | S | 0–2 step 0.05 · 1 | A |
 | `caps` | Whitecaps | S | 0–1 step 0.05 · 0.6 | A |
 | `shore` | Shore break | S | 0–2 step 0.05 · 1 | A |
@@ -23,6 +23,13 @@ Saved as `plugin_wake.<key>`, on the plugin's page under Graphics > Plugins. The
 `falls` reads cx.water v2's `surface_falls`, where CX's surface map finds falling water landing in a pool. Each fall
 within 45 m pounds the field as a source on two out-of-step beats (2.3 and 3.7 Hz, mean zero), and the nearest two
 froth (params `wakefa`, `wakefb`: xy, radius 1–3 m, strength).
+
+The two nearest bodies standing in water shove up their own water in the shading and the grid (params `wakeba`,
+`wakebb`: xy, velocity eased at 6/s; `wakebr`: their radii, at least 30 cm, and the gain): a bow wave up to 14 cm at a
+run, a hollow behind, ridges along the flanks opening into a V, foam where the bow piles up, and a 2 cm rim at rest.
+
+The wind's sea never goes glassy: a still or light-wind area keeps 45% of a strong wind's sea as swell on water more
+than 2 m from shore, full from 15 m.
 
 `surface` asks cx.water v2 for CX's moving grid over the 64 m around the focus, snapped to whole cells. CX's own
 `alloy.watergrid` setting caps it: off draws none, low detail coarsens a 25 cm ask to 50 cm over the same 64 m.
