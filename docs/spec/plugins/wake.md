@@ -28,11 +28,13 @@ else the player).
   the old cell under it, so the waves stay fixed in the world instead of sliding with the view. A move of a full window
   or more, a change of quality, or a restart clears both images.
 - **The step.**
-  - It uses a 9-point Laplacian and a wave speed of 1.1 m/s, which is slower than a run, so a runner leaves a
+  - It uses a 9-point Laplacian and a wave speed of 0.9 m/s, which is slower than a run, so a runner leaves a
     V-shaped wake.
-  - Velocity is damped at 0.5/s.
+  - Velocity is damped at 0.3/s, so a swell crosses a stream and back before it dies.
   - An absorbing rim one sixteenth of the window wide damps up to 15 % per substep at the edge.
-  - Heights are clamped to ±0.5 m as a guard.
+  - Heights are clamped to ±0.25 m as a guard.
+- **A moving body** pushes two sources: a mound 0.8 stir radii ahead of it and a trough 0.3 behind, of equal push, so it
+  heaves the water without adding or taking any away.
 - **Water mask.** Cells over no water are held at 0. The mask is an R32F image, 640 by 640 texels at 0.5 m, fixed in
   the world. It is rasterised from cx.snow's `walk_faces` once the walkmesh has held still for one second.
   - A texel counts as water when the highest face over it is surfacemat row 6 (Water) or row 17 (DeepWater). These
