@@ -470,6 +470,7 @@ internal static class WaterSurface
         for (int i = 0; i < n; i++)
             if (key[i] > 0) water++;
             else z[i] = 0f;
+        SayBroadSurfaces(scene);
         if (water == 0)
         {
             AlloyRenderer._log?.Info($"WaterSurface: area {tilesW}x{tilesH} tiles holds no surface water ({Ms(t0):F1} ms)");
@@ -549,6 +550,53 @@ internal static class WaterSurface
             }
         }
         s.FallCount = PackFalls(falls, s.Falls);
+    }
+
+    /// <summary>Surfaces broad and flat enough to be a sea or a lake that the game does not draw as water, and the most
+    /// of them a rebuild names.</summary>
+    private const float BroadM2 = 100f;
+    private const int BroadSaidMax = 8;
+
+    /// <summary>Cold, once a rebuild: the broadest flat surfaces that are not water class, by model, node, texture and
+    /// class -- an ocean plane or a lake drawn as ordinary geometry is invisible to the water stage, and this names it.</summary>
+    private static void SayBroadSurfaces(uint scene)
+    {
+        Span<int> part = stackalloc int[BroadSaidMax];
+        Span<float> area = stackalloc float[BroadSaidMax];
+        int held = 0, high = SceneDb.Parts.High;
+        for (int p = 0; p < high; p++)
+        {
+            if (!InWorld(p, scene) || !SceneDb.PartMtl[p].Render || SceneDb.PartMeshDef[p] is not { } m) continue;
+            int r = SceneDb.PartRecipe[p];
+            if (r < 0 || DrawRecipe.Cls(r) == (int)AlloyClass.Water) continue;
+            Matrix4x4 world = SceneDb.PartWorld[p];
+            uint[] ix = m.Indices;
+            int nv = m.Positions.Length;
+            float a = 0f;
+            for (int i = 0; i + 2 < ix.Length; i += 3)
+            {
+                if (ix[i] >= (uint)nv || ix[i + 1] >= (uint)nv || ix[i + 2] >= (uint)nv) continue;
+                Vector3 v0 = Vector3.Transform(m.Positions[ix[i]], world), v1 = Vector3.Transform(m.Positions[ix[i + 1]], world);
+                Vector3 v2 = Vector3.Transform(m.Positions[ix[i + 2]], world);
+                if (Flat(v0, v1, v2)) a += Vector3.Cross(v1 - v0, v2 - v0).Length() * 0.5f;
+            }
+            if (a < BroadM2) continue;
+            int at = held < BroadSaidMax ? held++ : (area[BroadSaidMax - 1] < a ? BroadSaidMax - 1 : -1);
+            if (at < 0) continue;
+            for (; at > 0 && area[at - 1] < a; at--) { area[at] = area[at - 1]; part[at] = part[at - 1]; }
+            area[at] = a;
+            part[at] = p;
+        }
+        for (int i = 0; i < held; i++)
+        {
+            int p = part[i];
+            ModelDef? md = SceneDb.PartModel[p];
+            int n = SceneDb.PartNode[p];
+            string node = md != null && (uint)n < (uint)md.Nodes.Length ? md.Nodes[n].Name : "?";
+            ref Matrix4x4 w = ref SceneDb.PartWorld[p];
+            AlloyRenderer._log?.Info($"WaterSurface: broad flat surface {md?.Name ?? "?"}/{node} texture '{SceneDb.PartTexName(p, 0)}' "
+                                   + $"is drawn as {(AlloyClass)DrawRecipe.Cls(SceneDb.PartRecipe[p])}, not water: {area[i]:F0} m2 at z {w.M43:F1}");
+        }
     }
 
     /// <summary>Cold, once a rebuild: an emitter by a pool that this rebuild does not count as a fall, and why.</summary>
