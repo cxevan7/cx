@@ -64,8 +64,14 @@ internal static class WaterSurface
     /// <summary>Vertices this close above a triangle's lowest are on its foot, metres.</summary>
     internal const float FootTolM = 0.1f;
 
-    /// <summary>How high over the pool, and how far into it, a splash emitter may sit, metres.</summary>
-    internal const float SplashAboveM = 1.5f, SplashBelowM = 0.5f;
+    /// <summary>How far under the pool a splash emitter may sit, metres; above it, its particles must fall to it.</summary>
+    internal const float SplashBelowM = 0.5f;
+
+    /// <summary>How far round an emitter its pool is looked for, and how near the traced landing the water must be, metres.</summary>
+    internal const float SplashSeekM = 12f, SplashLandM = 1f;
+
+    /// <summary>The engine's gravity on a particle of mass 1, m/s^2 (EmitterSim: <c>mass * -9.81</c>).</summary>
+    internal const float ParticleG = 9.81f;
 
     /// <summary>The width a splash emitter stands for: it has no sheet to measure, so a middling splash.</summary>
     internal const float SplashWidthM = 1.5f;
@@ -309,9 +315,9 @@ internal static class WaterSurface
 
     /// <summary>Part <paramref name="p"/> is a tile's or a placed object's fountain emitter, at world <paramref name="at"/>:
     /// the splash set at a fall's base. Tiles and placeables only, so a spell's burst by a pool never rebuilds the map.</summary>
-    private static bool IsSplash(int p, uint scene, out Vector3 at)
+    private static bool IsSplash(int p, uint scene, out Vector3 at, out Vector3 axis)
     {
-        at = default;
+        at = default; axis = default;
         if (SceneDb.PartKindOf[p] != PartKind.Emitter || !InWorld(p, scene)) return false;
         if (!SplashOwner(SceneDb.ObjFlags[SceneDb.PartObj[p].Index])) return false;
         ModelDef? m = SceneDb.PartModel[p];
@@ -319,7 +325,45 @@ internal static class WaterSurface
         if (m == null || (uint)node >= (uint)m.Nodes.Length || m.Nodes[node].Emitter is not { UpdateMode: 0 }) return false;
         ref Matrix4x4 w = ref SceneDb.PartWorld[p];
         at = new Vector3(w.M41, w.M42, w.M43);
+        // the particles launch along the emitter's Z (EmitterSim's Bz), the matrix's third row
+        axis = new Vector3(w.M31, w.M32, w.M33);
+        float len = axis.Length();
+        axis = len > 1e-6f ? axis / len : Vector3.UnitZ;
         return true;
+    }
+
+    /// <summary>Where a particle launched at <paramref name="at"/> along <paramref name="axis"/> at <paramref name="speed"/>
+    /// under <paramref name="mass"/>'s gravity crosses height <paramref name="surfaceZ"/> on its way down, ignoring spread
+    /// and wind; false when it does not within <paramref name="life"/> (it dies in the air, or rises).</summary>
+    internal static bool Drop(Vector3 at, Vector3 axis, float speed, float life, float mass, float surfaceZ, out Vector2 land)
+    {
+        land = default;
+        float h = at.Z - surfaceZ, vz = speed * axis.Z, g = ParticleG * mass, t;
+        if (h < -SplashBelowM || life <= 0f) return false;
+        if (h <= 0f) t = 0f;
+        else if (g > 1e-6f) t = (vz + MathF.Sqrt(vz * vz + 2f * g * h)) / g;   // z(t) = h + vz t - g t^2 / 2 = 0, the later root
+        else if (g >= -1e-6f && vz < 0f) t = h / -vz;
+        else return false;
+        if (t > life) return false;
+        land = new Vector2(at.X + speed * axis.X * t, at.Y + speed * axis.Y * t);
+        return true;
+    }
+
+    /// <summary>A splash emitter's landing on the map: the nearest pool's height, the drop to it, the water at that drop,
+    /// and the drop again to that water's own height. False when its particles reach no water.</summary>
+    internal static bool SplashLanding(ReadOnlySpan<float> z, ReadOnlySpan<int> key, int side, float ox, float oy,
+                                       Vector3 at, Vector3 axis, float speed, float life, float mass, out Vector3 land)
+    {
+        land = default;
+        if (!Land(z, key, side, ox, oy, new Vector2(at.X, at.Y), SplashSeekM, out Vector3 near)) return false;
+        float surf = near.Z;
+        for (int k = 0; k < 2; k++)
+        {
+            if (!Drop(at, axis, speed, life, mass, surf, out Vector2 xy)) return false;
+            if (!Land(z, key, side, ox, oy, xy, SplashLandM, out land)) return false;
+            surf = land.Z;
+        }
+        return Drop(at, axis, speed, life, mass, surf, out _);
     }
 
     /// <summary>A fingerprint of the scene's water parts, falling sheets and splash emitters: each one's id (index and
@@ -343,7 +387,7 @@ internal static class WaterSurface
                 h = Mix(h, SceneDb.Parts.IdAt(p).Value ^ 0x80000000u); // a sheet's id, apart from a water one's
                 h = MixWorld(h, ref SceneDb.PartWorld[p]);
             }
-            else if (IsSplash(p, scene, out Vector3 at))
+            else if (IsSplash(p, scene, out Vector3 at, out _))
             {
                 h = Mix(h, SceneDb.Parts.IdAt(p).Value ^ 0x40000000u);
                 h = Mix(h, BitConverter.SingleToUInt32Bits(at.X)); h = Mix(h, BitConverter.SingleToUInt32Bits(at.Y));
@@ -488,8 +532,9 @@ internal static class WaterSurface
                     AddFall(falls, z, key, side, ox, oy, f, FallReachM, FallAboveM, 0f);
                 }
             }
-            else if (IsSplash(p, scene, out Vector3 at))
-                AddFall(falls, z, key, side, ox, oy, SplashFoot(at), 0f, SplashAboveM, SplashBelowM);
+            else if (IsSplash(p, scene, out Vector3 at, out Vector3 axis) && EmitterSim.RestLaunch(p, out float speed, out float life, out float mass)
+                     && SplashLanding(z, key, side, ox, oy, at, axis, speed, life, mass, out Vector3 land))
+                AddFall(falls, z, key, side, ox, oy, SplashFoot(land), 0f, SplashLandM, SplashBelowM);
         }
         s.FallCount = PackFalls(falls, s.Falls);
     }

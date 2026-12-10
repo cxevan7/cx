@@ -481,6 +481,22 @@ internal static unsafe partial class EmitterSim
         return t;
     }
 
+    /// <summary>Emitter <paramref name="part"/>'s launch at its node's rest keys, for a reader outside the sim (the water
+    /// map's falls): launch speed (m/s, along the emitter's Z), particle life (s) and mass (gravity = mass x 9.81 m/s^2
+    /// down, as <see cref="Gravity"/>). Animation is not applied. False when the part is no emitter.</summary>
+    internal static bool RestLaunch(int part, out float speed, out float life, out float mass)
+    {
+        speed = life = mass = 0f;
+        ModelDef? m = SceneDb.PartModel[part];
+        int n = SceneDb.PartNode[part];
+        if (m == null || (uint)n >= (uint)m.Nodes.Length || m.Nodes[n].Emitter == null) return false;
+        Vector4[] rest = RestOf(m.Nodes[n]);
+        speed = Ch1(rest, -1, ChVelocity);
+        life = Ch1(rest, -1, ChLifeExp);
+        mass = Ch1(rest, -1, ChMass);
+        return true;
+    }
+
     /// <summary>This NODE's rest keys in <c>Ch*</c> ordinals, resolved on first sight and memoised on the node
     /// itself (<see cref="NodeDef.EmRest"/>) -- one array per distinct emitter node, so four hundred torches of
     /// one model share one. Keyed by the node, so there is no invalidation edge: the keys are a pure function

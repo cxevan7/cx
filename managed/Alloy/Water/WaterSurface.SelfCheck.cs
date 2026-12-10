@@ -111,14 +111,25 @@ internal static class WaterSurfaceSelfCheck
         check.Expect(WaterSurface.SplashOwner(ObjFlag.Tile) && WaterSurface.SplashOwner(ObjFlag.Placeable)
                      && !WaterSurface.SplashOwner(ObjFlag.None) && !WaterSurface.SplashOwner(ObjFlag.Creature)
                      && !WaterSurface.SplashOwner(ObjFlag.Placeable | ObjFlag.Creature), "tiles' and placeables' splashes count, nothing else's");
-        // a splash emitter 1 m over the pond counts at w 0.5; one 2 m over does not; one beside the pond does not
+        // a waterfall emitter 20 m over the pond (z 1) dropping mass 1 from rest falls t = sqrt(2 * 20 / 9.81) = 2.019 s:
+        // with a 3 s life it lands under itself, texel (10.0..10.5) centre 10.25; with 1.5 s its particles die in the air
         falls.Clear();
-        Splash(falls, z, key, new Vector3(12.1f, 12.1f, 2f));
-        Splash(falls, z, key, new Vector3(13.6f, 6.1f, 3f));
-        Splash(falls, z, key, new Vector3(4.6f, 10.1f, 1.5f));
+        Splash(falls, z, key, new Vector3(10.1f, 10.1f, 21f), -Vector3.UnitZ, 0f, 3f, 1f);
+        Splash(falls, z, key, new Vector3(10.1f, 12.6f, 21f), -Vector3.UnitZ, 0f, 1.5f, 1f);
         c = WaterSurface.PackFalls(falls, into);
-        check.Expect(c == 1 && Near(into[0].X, 12.25f) && Near(into[0].Y, 12.25f) && Near(into[0].W, 0.5f),
-            $"only the splash just over the pond counts, at (12.25, 12.25) w 0.5 ({c}: {into[0]})");
+        check.Expect(c == 1 && Near(into[0].X, 10.25f) && Near(into[0].Y, 10.25f) && Near(into[0].Z, 1f) && Near(into[0].W, 0.5f),
+            $"a fall from 20 m lands under the emitter; one whose particles die first does not ({c}: {into[0]})");
+        // launched sideways at 3 m/s from 2 m west of the pond: 3 * 2.019 = 6.06 m out, x 9.06, texel centre 9.25
+        falls.Clear();
+        Splash(falls, z, key, new Vector3(3f, 10.1f, 21f), Vector3.UnitX, 3f, 5f, 1f);
+        // a weightless mist and a rising plume over the pond fall nowhere
+        Splash(falls, z, key, new Vector3(12.1f, 12.1f, 1.3f), Vector3.UnitZ, 0f, 2f, 0f);
+        Splash(falls, z, key, new Vector3(7.1f, 7.1f, 11f), Vector3.UnitZ, 1f, 5f, -1f);
+        c = WaterSurface.PackFalls(falls, into);
+        check.Expect(c == 1 && Near(into[0].X, 9.25f) && Near(into[0].Y, 10.25f),
+            $"a sideways launch lands 6.06 m out; mist and a rising plume do not land ({c}: {into[0]})");
+        check.Expect(WaterSurface.Drop(new Vector3(0f, 0f, 5f), -Vector3.UnitZ, 2f, 10f, 0f, 1f, out Vector2 dl) && Near(dl.X, 0f),
+            "a weightless particle fired straight down still falls, at its own speed");
 
         // more falls than the cap keep the widest
         falls.Clear();
@@ -147,9 +158,11 @@ internal static class WaterSurfaceSelfCheck
             WaterSurface.AddFall(falls, z, key, Side, 0f, 0f, f, WaterSurface.FallReachM, WaterSurface.FallAboveM, 0f);
     }
 
-    private static void Splash(List<WaterSurface.Fall> falls, float[] z, int[] key, Vector3 at)
-        => WaterSurface.AddFall(falls, z, key, Side, 0f, 0f, WaterSurface.SplashFoot(at), 0f,
-                                WaterSurface.SplashAboveM, WaterSurface.SplashBelowM);
+    private static void Splash(List<WaterSurface.Fall> falls, float[] z, int[] key, Vector3 at, Vector3 axis, float speed, float life, float mass)
+    {
+        if (WaterSurface.SplashLanding(z, key, Side, 0f, 0f, at, axis, speed, life, mass, out Vector3 land))
+            WaterSurface.AddFall(falls, z, key, Side, 0f, 0f, WaterSurface.SplashFoot(land), 0f, WaterSurface.SplashLandM, WaterSurface.SplashBelowM);
+    }
 
     /// <summary>A two-node model whose one animation drives node 1 with <paramref name="uvFrames"/> UV frames and
     /// <paramref name="posFrames"/> position frames.</summary>
