@@ -8,14 +8,14 @@ internal static class Sources
 {
     /// <summary>A footfall's ring train: how long it pumps the water and its peak forcing, m/s of surface, for a body of
     /// <see cref="RefRadius"/>; a run's is this many times that.</summary>
-    internal const float PulseSec = 0.3f, StepForcing = 1.5f, RunScale = 2.5f;
+    internal const float PulseSec = 0.3f, StepForcing = 1.0f, RunScale = 2.5f;
     /// <summary>A moving body's push, m/s of surface per m/s of its speed, the speed it counts up to, and the slowest move
     /// that stirs at all.</summary>
-    internal const float PushPerSpeed = 0.15f, MaxSpeed = 6f, MinSpeed = 0.25f;
+    internal const float PushPerSpeed = 0.2f, MaxSpeed = 6f, MinSpeed = 0.25f;
     /// <summary>Speed past which a body runs, m/s.</summary>
     internal const float RunSpeed = 3f;
     /// <summary>The body every size is relative to, its share that stirs, and the narrowest source, metres.</summary>
-    internal const float RefRadius = 0.5f, StirShare = 1f, MinStir = 0.5f, MaxStir = 2f;
+    internal const float RefRadius = 0.5f, StirShare = 1.6f, MinStir = 0.5f, MaxStir = 2f;
     /// <summary>A body's own stride length, as a share of its radius past the reference, between footfalls it makes up when
     /// cx.snow.stride is quiet (interiors, weather off); and how long a quiet stride point is trusted to be on.</summary>
     internal const float StepLenM = 0.9f, StrideQuietSec = 2f;
@@ -74,6 +74,17 @@ internal static class Sources
         return true;
     }
 
+    /// <summary>A moving body's two sources: the water it shoves up ahead of it and the trough it leaves, each its push.</summary>
+    internal static void AddBody(Span<Vector4> into, ref int count, Vector2 at, Vector2 vel, float radius, float gain)
+    {
+        float speed = vel.Length(), push = Push(speed, radius) * gain;
+        if (push == 0f) return;
+        Vector2 dir = vel / speed;
+        float r = StirRadius(radius);
+        Add(into, ref count, at + dir * (r * BowAhead), r, -push, vel);
+        Add(into, ref count, at - dir * (r * TroughBehind), r, push, vel);
+    }
+
     /// <summary>Appends a source's two vec4s at <paramref name="count"/>; false when the array is full.</summary>
     internal static bool Add(Span<Vector4> into, ref int count, Vector2 at, float radius, float forcing, Vector2 vel)
     {
@@ -93,6 +104,9 @@ internal static class Sources
             if (f != 0f) Add(into, ref count, p.At, p.Radius, f, Vector2.Zero);
         }
     }
+
+    /// <summary>How far ahead of a moving body, in stir radii, its bow mound rides; the trough sits this far behind.</summary>
+    internal const float BowAhead = 0.8f, TroughBehind = 0.3f;
 
     /// <summary>A moving body's push: a dip under it, travelling with it.</summary>
     internal static float Push(float speed, float radius)

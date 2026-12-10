@@ -23,7 +23,7 @@ internal static unsafe class Plugin
     /// <summary>How far out bodies stir the field: the window's half-diagonal.</summary>
     private const float BodyRange = Sim.Span * 0.71f;
     /// <summary>The slot's slope gain and foam gain at strength 1.</summary>
-    private const float SlopeGain = 8f, FoamGain = 1f;
+    private const float SlopeGain = 6f, FoamGain = 1f;
 
     private sealed class WakeState
     {
@@ -251,8 +251,7 @@ internal static unsafe class Plugin
         {
             ref readonly CxCreature c = ref s.Bodies[i];
             if ((c.Flags & CxCreatureAbi.Fresh) != 0 || !Mask.StandsIn(s.Mask, c.Pos.X, c.Pos.Y, c.Pos.Z)) continue;
-            var vel = new Vector2(c.Vel.X, c.Vel.Y);
-            Sources.Add(into, ref count, new Vector2(c.Pos.X, c.Pos.Y), Sources.StirRadius(c.Radius), Sources.Push(vel.Length(), c.Radius) * gain, vel);
+            Sources.AddBody(into, ref count, new Vector2(c.Pos.X, c.Pos.Y), new Vector2(c.Vel.X, c.Vel.Y), c.Radius, gain);
         }
         s.SourceCount = count;
     }

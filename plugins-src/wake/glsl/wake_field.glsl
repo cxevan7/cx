@@ -5,7 +5,7 @@
 #include "cx_plug_images.glsl"
 
 // crest heights (m) where foam starts and where it is full
-const float CX_WAKE_FOAM_LO = 0.012, CX_WAKE_FOAM_HI = 0.035;
+const float CX_WAKE_FOAM_LO = 0.05, CX_WAKE_FOAM_HI = 0.11;
 const vec3 CX_WAKE_FOAM = vec3(0.86, 0.9, 0.92);
 
 /// The tilt the field adds at world xy (subtract from the normal's xy) and its crest foam; zero outside the window.

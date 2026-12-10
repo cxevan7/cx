@@ -20,14 +20,14 @@ internal static class Sim
     internal const float MaxFrameDt = 0.1f;
 
     /// <summary>Ripple speed, m/s: slower than a run, so a runner's wake is a V and a walker's nearly one.</summary>
-    internal const float WaveSpeed = 1.1f;
+    internal const float WaveSpeed = 0.9f;
     /// <summary>Velocity damping, per second: a ring is gone in a few seconds.</summary>
-    internal const float Damping = 0.5f;
+    internal const float Damping = 0.3f;
     /// <summary>The absorbing rim: its width as a share of the cells, and the per-step keep at the outermost cell.</summary>
     internal const int SpongeDiv = 16;
     internal const float SpongeKeep = 0.85f;
     /// <summary>The highest a cell may stand, metres: a clamp against a runaway, never reached by the sources.</summary>
-    internal const float MaxHeight = 0.15f;
+    internal const float MaxHeight = 0.25f;
     /// <summary>Ice over which the field is held flat; below it ice adds this damping per second per unit of ice.</summary>
     internal const float Frozen = 0.98f;
     internal const float IceDamping = 12f;

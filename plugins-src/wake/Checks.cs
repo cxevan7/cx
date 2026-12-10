@@ -167,12 +167,12 @@ internal static class Checks
             if (walked >= Sources.StepLenM) { walked = 0f; Sources.Footfall(s, at, Sources.RefRadius, Speed, now); }
             int count = 0;
             Sources.AddPulses(s, src, ref count, now, 1f);
-            Sources.Add(src, ref count, at, Sources.StirRadius(Sources.RefRadius), Sources.Push(Speed, Sources.RefRadius), new Vector2(Speed, 0f));
+            Sources.AddBody(src, ref count, at, new Vector2(Speed, 0f), Sources.RefRadius, 1f);
             Sim.Step(f, g, a, src, count, null);
             (f, g) = (g, f);
             foreach (Vector2 v in f) top = MathF.Max(top, MathF.Abs(v.X));
         }
-        Expect(top > 0.005f && top < 0.1f, $"a walk across stirs centimetres, never the clamp ({top * 100f:F1} cm)");
+        Expect(top > 0.02f && top < 0.8f * Sim.MaxHeight, $"a walk across heaves the water, short of the clamp ({top * 100f:F1} cm)");
     }
 
     /// <summary>Off the water a cell stays flat whatever stirs next to it; full ice and a clear flatten everything.</summary>
