@@ -98,7 +98,7 @@ float CxSeaCaps(vec2 xy, vec2 slope, float h)
     if (gate <= 0.0 || h <= 0.0) return 0.0;
     vec4 a = CxSeaAmps(windK);
     float sum = a.x + a.y + a.z + a.w;
-    float crest = smoothstep(0.42, 0.7, h / max(sum, 1e-4)) * smoothstep(0.08, 0.2, length(slope));
+    float crest = smoothstep(0.3, 0.55, h / max(sum, 1e-4)) * smoothstep(0.04, 0.12, length(slope));
     float group = smoothstep(0.25, 0.9, 0.5 + 0.5 * sin(dot(xy, vec2(-wd.y, wd.x) * 0.21 + wd * 0.09) - 0.35 * CxClock() * 0.001));
     return crest * group * gate;
 }
