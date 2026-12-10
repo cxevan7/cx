@@ -57,7 +57,7 @@ internal static class Renderer
     internal static readonly Knob<float> Lod;
     /// <summary>How many layers of itself a see-through creature draws as, under the list resolve that composites it once.</summary>
     internal static readonly Knob<float> Ghost;
-    internal static readonly Knob<string> Highlight, DrawHooks, DumpTex;
+    internal static readonly Knob<string> Highlight, DrawHooks, DumpTex, WaterLike;
     /// <summary>Smooth context-aware recession on area border tiles (default) versus vanilla's flat darkening.</summary>
     internal static readonly Knob<bool> BorderFade;
     /// <summary>The most the moving water surface may cost: 0 never, 1 at most the coarse grid, 2 as the plugin asks.</summary>
@@ -157,6 +157,8 @@ internal static class Renderer
         WaterGrid = G.Dropdown("watergrid", "Moving water surface", new[] { 0, 1, 2 }, 2, new[] { "off", "low detail at most", "full" },
                                tier: Tier.Advanced,
                                help: "The most a water plugin's moving surface may draw: water that rises and falls under waves and wading. Off keeps water flat.").AllowServer();
+        WaterLike = G.Text("waterlike", "Draw these textures as water", "wsf01_waterxx", Tier.Advanced, Effect.Restart,
+                           help: "Texture names, separated by commas, that are drawn as real water so waves and wading reach them: tilesets that paint their sea as a plain textured sheet. Clear it to draw them as authored.").AllowServer();
         Ghost = G.Slider("ghost", "See-through creature visibility", 1f, 3f, 0.1f, 1.2f, "×", Tier.Advanced,
                          help: "Controls how solid translucent creatures such as invisible allies appear so their shape stays readable. Higher looks denser; 1 uses default transparency.").AllowServer();
         G.Place();

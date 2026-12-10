@@ -606,7 +606,24 @@ internal static unsafe partial class DrawRecipe
     internal static int Cls(int r) => _cls[r];
     /// <summary>Is recipe <paramref name="r"/> water by its content: a declared water mesh or a bumpy-shiny diffuse,
     /// whether or not <c>g_nEnableBumpyWater</c> has the renderer draw it as water?</summary>
-    internal static bool WaterContent(int r) => _declWater[r] || TexRegistry.BumpyShiny(Tex(r, 0));
+    internal static bool WaterContent(int r) => _declWater[r] || TexRegistry.BumpyShiny(Tex(r, 0)) || WaterLike(Tex(r, 0));
+
+    /// <summary>Is this diffuse named in <c>alloy.waterlike</c>: a sea a tileset paints as a plain textured sheet?</summary>
+    internal static bool WaterLike(TexId diffuse)
+    {
+        string[] names = _waterLike ??= ParseWaterLike(Renderer.WaterLike.Boot);
+        if (names.Length == 0) return false;
+        string resref = TexRegistry.ResrefOf(diffuse);
+        foreach (string n in names)
+            if (resref.Equals(n, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    /// <summary>The comma separated <c>alloy.waterlike</c> list, trimmed, empties dropped.</summary>
+    internal static string[] ParseWaterLike(string list)
+        => list.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    private static string[]? _waterLike;   // Restart knob: parsed once
     /// <summary>The diffuse's alpha blends (<see cref="TexRegistry.Graded"/>): a soft edge, not a punch-through.</summary>
     internal static bool Graded(int r) => TexRegistry.Graded(new TexId(_texId[r * TexSlots]));
     /// <summary>The diffuse's coverage is measured, so <see cref="Cls"/> is no longer the conservative guess.</summary>
@@ -762,7 +779,7 @@ internal static unsafe partial class DrawRecipe
         var diffuse = new TexId(_texId[r * TexSlots]);
         TexCoverage cov = TexRegistry.Coverage(diffuse);
         bool opaque = cov == TexCoverage.Opaque;
-        bool water = _declWater[r] || (PartTable.BumpyWaterOn && TexRegistry.BumpyShiny(diffuse));
+        bool water = _declWater[r] || (PartTable.BumpyWaterOn && TexRegistry.BumpyShiny(diffuse)) || WaterLike(diffuse);
         // ADR-0065: a soft-alpha diffuse blends, as CAurTexture::HasAlpha @0x484630 (alpha mean below 1) has
         // Material::GetIsOpaque @0x4c6190 answer. An env map's alpha is REFLECTIVITY (w_metal_tex.txi:
         // envmaptexture TTR01__ref01), and GetIsOpaque answers opaque for an env-mapped material without asking
