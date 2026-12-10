@@ -59,15 +59,20 @@ internal static partial class ContentStage
         public bool Post;
         /// <summary>Does the post body only set the alpha and cut on it, so the deferred twin can run it ahead of the lights?</summary>
         public bool AlphaPost;
+        /// <summary>Does the post body unconditionally overwrite <c>FragmentColor</c> without reading the lit colour,
+        /// so the deferred twin can run it directly and bypass the deferred light walk?</summary>
+        public bool UnlitPost;
         /// <summary>Does the post body write the fragment's alpha (whether alpha-only or alongside colour edits), so a
         /// <c>Transparency 1</c> material blends off what the stage writes?</summary>
         public bool SetsAlpha;
         /// <summary>Does the fragment half write <c>gl_FragDepth</c> (in OpenGL <c>[0, 1]</c> window depth)?</summary>
         public bool WritesDepth;
         /// <summary>Does the pair have to draw forward, with no deferred twin?</summary>
-        public bool ForwardOnly => Post && !AlphaPost || ReadsLights || WritesDepth;
+        public bool ForwardOnly => Post && !AlphaPost && !UnlitPost || ReadsLights || WritesDepth;
         /// <summary>What the pair's log line says about its route.</summary>
-        public string RouteNote => (!Post ? "" : AlphaPost ? ", sets its alpha after the lighting call" : ", edits on the lit colour (forward only)")
+        public string RouteNote => (!Post ? "" : AlphaPost ? ", sets its alpha after the lighting call"
+                                    : UnlitPost ? ", replaces colour after the lighting call (unlit deferred)"
+                                    : ", edits on the lit colour (forward only)")
                                  + (ReadsLights ? ", lights itself (forward only)" : "")
                                  + (WritesDepth ? ", writes its own depth (forward only)" : "");
         /// <summary>Does the fragment half name <see cref="ContentStage.SelfIllumName"/>? Only then does its program zero and add it,
@@ -94,6 +99,13 @@ internal static partial class ContentStage
     /// <summary>Include nesting and count caps. The engine has neither, and no cycle guard; these turn a cycle into a
     /// refusal instead of a hang.</summary>
     private const int MaxDepth = 8, MaxIncludes = 64;
+
+    /// <summary>The most text a stage may resolve to with its includes. The engine has no cap; the scans here are not
+    /// all linear in it, so a larger stage is refused rather than read.</summary>
+    private const int MaxStageChars = 1 << 19;
+
+    /// <summary>The built-ins that say which layer and viewport a vertex lands in: the pass's to set, never a stage's.</summary>
+    private static readonly Regex PassBuiltins = new(@"\bgl_(?:Layer|ViewportIndex)\b", RegexOptions.Compiled);
 
     /// <summary>The engine's 16-character resref field, which its include scanner caps the name at.</summary>
     private const int ResRefChars = 16;
@@ -123,6 +135,8 @@ internal static partial class ContentStage
         string standard = fragment ? (sky ? AlloyRenderer.VanillaWholeFs : AlloyRenderer.ContentStandardFs) : AlloyRenderer.ContentStandardVs;
         string? text = Resolve(stage, chain, standard, new List<string> { resref.ToLowerInvariant() }, 0, ref count, out string? missing);
         if (text == null) { r.Refused = missing; return r; }
+        if (text.Length > MaxStageChars)
+        { r.Refused = $"{resref}.shd resolves to {text.Length} characters with its includes, over the {MaxStageChars} a stage may be"; return r; }
         text = StageBranch(VanillaShader.GlDepth(Directive.Replace(text, "")), fragment);
         string[] cx = DefinedCx(env + "\n" + (vanillaDefs.Length > 0 ? vanillaDefs : ahead));
         if (fragment) text = AlloyBranch(text, cx);
@@ -132,6 +146,8 @@ internal static partial class ContentStage
         string flat = StageBranch(Comments.Replace(Resolve(stage, chain, "", new List<string> { resref.ToLowerInvariant() },
                                                            0, ref count, out _) ?? text, " "), fragment);
         if (fragment) flat = AlloyBranch(flat, cx);
+        if (!fragment && PassBuiltins.IsMatch(flat))
+        { r.Refused = $"{resref}.shd names gl_Layer or gl_ViewportIndex, which are the pass's to set"; return r; }
         r.ReadsPlt = Regex.IsMatch(flat, @"\bPLTscheme\b");
         r.ReadsLights = fragment && LightArrays.IsMatch(flat);
         if (fragment)
@@ -210,6 +226,7 @@ internal static partial class ContentStage
             if (r.Cuts || r.SetsAlpha) sb.Append("#define CX_CONTENT_OWN_ALPHA 1\n");
             if (r.Post) sb.Append("#define CX_CONTENT_POST 1\n");
             if (r.AlphaPost) sb.Append("#define CX_CONTENT_ALPHA_POST 1\n");
+            if (r.UnlitPost) sb.Append("#define CX_CONTENT_UNLIT_POST 1\n");
             if (EnvStage.IsMatch(flat)) sb.Append("#define CX_CONTENT_ENVMAP 1\n");
             if (r.SelfIllum) sb.Append("#define CX_CONTENT_SELFILLUM 1\n");
             if (r.WritesDepth) sb.Append("#define CX_CONTENT_FRAGDEPTH 1\n");

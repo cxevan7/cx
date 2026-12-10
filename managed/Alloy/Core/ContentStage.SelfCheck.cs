@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using CX.Framework;
 
 namespace CX.Alloy;
@@ -84,6 +85,14 @@ internal static partial class ContentStage
         ["cx_fixplain"] = "#define SHADER_TYPE 2\n#define LIGHTING 1\n#define NO_TEXTURE 1\n#include \"inc_standard\"\n"
                         + "uniform vec4 vDye;\nvoid main()\n{\n    FragmentColor = vec4(1.0);\n    SetupStandardShaderInputs();\n"
                         + "    FragmentColor.rgb *= vDye.rgb;\n    ApplyStandardShader();\n    gl_FragColor = FragmentColor;\n}\n",
+        ["cx_fixcasttex2b"] = "#define SHADER_TYPE 2\n#define LIGHTING 1\n#include \"inc_standard\"\n"
+                            + "void main()\n{\n    FragmentColor = vec4(1.0);\n    SetupStandardShaderInputs();\n"
+                            + "    float a = texture2D(texUnit2, vTexCoords.xy).b;\n    ApplyStandardShader();\n"
+                            + "    gl_FragColor = vec4(FragmentColor.rgb, a);\n}\n",
+        ["cx_fixcastpre"] = "#define SHADER_TYPE 2\n#define LIGHTING 1\n#include \"inc_standard\"\n"
+                          + "void main()\n{\n    FragmentColor = vec4(1.0);\n    SetupStandardShaderInputs();\n"
+                          + "    FragmentColor.a = texture2D(texUnit2, vTexCoords.xy).b;\n    ApplyStandardShader();\n"
+                          + "    gl_FragColor = FragmentColor;\n}\n",
         // an RGB-slot part's glow: its own self-illumination under CX_SELFILLUM ahead of the call, the stock add after it
         ["cx_fixselfillum"] = "#define SHADER_TYPE 2\n#define LIGHTING 1\n#include \"inc_standard\"\nuniform vec4 slotM;\nvoid main()\n{\n"
                             + "    FragmentColor = vec4(1.0);\n    SetupStandardShaderInputs();\n"
@@ -145,6 +154,30 @@ internal static partial class ContentStage
                       + "    vec3 nW = mat3(m_view_inv) * vFragmentNormal;\n"
                       + "    FragmentColor = vec4(bg * max(nW.z, 0.0) + vRayOrigin * 0.0, 1.0);\n"
                       + "    gl_FragDepth = d;\n    gl_FragColor = FragmentColor;\n}\n",
+        ["cx_fixunlitinc"] = "void mainImage(inout vec4 fragColor)\n{\n"
+                           + "    float t = float(worldtimerTimeOfDay) / 1000.0;\n"
+                           + "    vec2 uv = 20.0 * vPosWorld.xy / (vPosWorld.z + 100.0);\n"
+                           + "    vec3 c = cos(vec3(t * 0.1) + vec3(uv, 0.0)) * 0.5 + 0.5;\n"
+                           + "    fragColor = vec4(c, 1.0);\n}\n",
+        ["cx_fixunlit"] = "#define SHADER_TYPE 2\n#define POSITION_WORLD 1\n#include \"inc_standard\"\n"
+                        + "#include \"cx_fixunlitinc\"\nuniform lowp vec4 globalColor;\nvoid main()\n{\n"
+                        + "    FragmentColor = globalColor;\n    SetupStandardShaderInputs();\n"
+                        + "    ApplyStandardShader();\n    mainImage(FragmentColor);\n    gl_FragColor = FragmentColor;\n}\n",
+        ["cx_fixunlitdir"] = "#define SHADER_TYPE 2\n#define LIGHTING 0\n#include \"inc_standard\"\n"
+                           + "vec3 ProcCol(vec2 p) { return vec3(sin(p.x), cos(p.y), 0.5) * 0.5 + 0.5; }\nvoid main()\n{\n"
+                           + "    FragmentColor = vec4(1.0);\n    SetupStandardShaderInputs();\n    ApplyStandardShader();\n"
+                           + "    vec3 col = ProcCol(vPosWorld.xy);\n    gl_FragColor = vec4(col, 1.0);\n}\n",
+        ["cx_fixunlitread"] = "#define SHADER_TYPE 2\n#include \"inc_standard\"\n"
+                            + "void Tint(inout vec4 fragColor) { fragColor = vec4(fragColor.rgb * 0.5, 1.0); }\nvoid main()\n{\n"
+                            + "    FragmentColor = vec4(1.0);\n    SetupStandardShaderInputs();\n    ApplyStandardShader();\n"
+                            + "    Tint(FragmentColor);\n    gl_FragColor = FragmentColor;\n}\n",
+        ["cx_fixunlitcond"] = "#define SHADER_TYPE 2\n#include \"inc_standard\"\nuniform float fGlow;\nvoid main()\n{\n"
+                            + "    FragmentColor = vec4(1.0);\n    SetupStandardShaderInputs();\n    ApplyStandardShader();\n"
+                            + "    if (fGlow > 0.5) { FragmentColor = vec4(1.0, 0.8, 0.2, 1.0); }\n    gl_FragColor = FragmentColor;\n}\n",
+        ["cx_fixunlitcut"] = "#define SHADER_TYPE 2\n#include \"inc_standard\"\nuniform float fFade;\n"
+                           + "void Paint(out vec4 fragColor) { fragColor = vec4(1.0, 0.2, 0.8, fFade); }\nvoid main()\n{\n"
+                           + "    FragmentColor = vec4(1.0);\n    SetupStandardShaderInputs();\n    ApplyStandardShader();\n"
+                           + "    Paint(FragmentColor);\n    gl_FragColor = FragmentColor;\n}\n",
     };
 
     /// <summary>CX_ALLOY conditionals nested in a dead branch, an <c>#else</c>, an <c>#elif</c> that opens a plain
@@ -407,6 +440,79 @@ internal static partial class ContentStage
                      && synth.Contains("clamp(1.0 - cxContentFragDepth, 0.0, 1.0)")
                      && tail.Contains("clamp(1.0 - cxContentFragDepth, 0.0, 1.0)"),
                      "CX_CONTENT_FRAGDEPTH must initialize gl_FragDepth before early returns and clamp custom depth writes to [0, 1]");
+        (_, string litFs) = VkPrograms.LitPair(log);
+        Result unlit = Plain("cx_fixunlit");
+        check.Expect(unlit.Refused == null && unlit.Post && unlit.UnlitPost && !unlit.AlphaPost && !unlit.ForwardOnly
+                     && unlit.SetsAlpha && !unlit.Cuts && ContentPrograms.GetsDeferredTwin(unlit, litFs)
+                     && unlit.Host.Contains("#define CX_CONTENT_UNLIT_POST 1")
+                     && unlit.Host.Contains("#define CX_CONTENT_OWN_ALPHA 1"),
+                     $"an inout helper that overwrites FragmentColor without reading it routes as '{unlit.RouteNote}' ({unlit.Refused})");
+        Result unlitDir = Plain("cx_fixunlitdir");
+        check.Expect(unlitDir.Refused == null && unlitDir.Post && unlitDir.UnlitPost && !unlitDir.ForwardOnly
+                     && unlitDir.SetsAlpha && !unlitDir.Cuts && ContentPrograms.GetsDeferredTwin(unlitDir, litFs),
+                     $"a direct post overwrite of gl_FragColor without reading FragmentColor routes as '{unlitDir.RouteNote}' ({unlitDir.Refused})");
+        Result unlitRead = Plain("cx_fixunlitread");
+        check.Expect(unlitRead.Refused == null && unlitRead.Post && !unlitRead.UnlitPost && unlitRead.ForwardOnly
+                     && !unlitRead.Host.Contains("CX_CONTENT_UNLIT_POST"),
+                     $"an inout helper that reads fragColor before writing it must stay forward-only ({unlitRead.RouteNote})");
+        Result unlitCond = Plain("cx_fixunlitcond");
+        check.Expect(unlitCond.Refused == null && unlitCond.Post && !unlitCond.UnlitPost && unlitCond.ForwardOnly
+                     && !unlitCond.Host.Contains("CX_CONTENT_UNLIT_POST"),
+                     $"a conditional post overwrite must stay forward-only ({unlitCond.RouteNote})");
+        Result unlitCut = Plain("cx_fixunlitcut");
+        check.Expect(unlitCut.Refused == null && unlitCut.Post && unlitCut.UnlitPost && !unlitCut.ForwardOnly
+                     && unlitCut.SetsAlpha && unlitCut.Cuts,
+                     $"an unlit post overwrite with non-1.0 alpha must mark Cuts as well as SetsAlpha ({unlitCut.RouteNote})");
+        // VertexPrimitiveFlat::SetupArrays binds .mdl colors (+0x29c, VDO 0x80) to vCustomColor and static lighting
+        // (+0x90, VDO 0x01) to vColor; both default to (0, 0, 0, 1) when disabled.
+        string envV = AlloyRenderer.ContentEnvVs;
+        check.Expect(envV.Contains("#define vCustomColor aPaint", System.StringComparison.Ordinal)
+                     && envV.Contains("#define vColor COLOR_BLACK", System.StringComparison.Ordinal)
+                     && !envV.Contains("#define vCustomColor COLOR_WHITE", System.StringComparison.Ordinal)
+                     && !envV.Contains("#define vColor aPaint", System.StringComparison.Ordinal),
+                     "cx_content_v must map vCustomColor to aPaint (.mdl colors) and vColor to COLOR_BLACK");
+        const string VColStage = "#define SHADER_TYPE 1\n#include \"inc_standard\"\nattribute vec4 vCustomColor;\n"
+                               + "attribute vec4 vColor;\nvarying float fWind;\nvoid main()\n{\n    ApplyStandardShader();\n"
+                               + "    fWind = vCustomColor.r + vColor.r;\n}\n";
+        Result vcol = Translate("cx_sc_vcol", false, n => n == "cx_sc_vcol" ? VColStage : null,
+                                AlloyRenderer.ContentEnvVs, "", AlloyRenderer.OwnedLitVs, 8193, 37);
+        check.Expect(vcol.Refused == null && !vcol.Host.Contains("attribute vec4 vCustomColor")
+                     && !vcol.Host.Contains("attribute vec4 vColor")
+                     && vcol.Host.Contains("fWind = vCustomColor.r + vColor.r;")
+                     && !vcol.Notes.Any(n => n.Contains("vCustomColor") || n.Contains("vColor")),
+                     $"vertex stage reading vCustomColor/vColor failed translation: {vcol.Refused}");
+        // A post body whose overwrite calls down a 6,000-function chain: the chain's depth costs the reader walk no
+        // stack. Oracle: the last link is written here to read the lit colour, or not to.
+        static string Chain(string last)
+        {
+            var sb = new StringBuilder("#define SHADER_TYPE 2\n#include \"inc_standard\"\n");
+            sb.Append("float c6000() { return ").Append(last).Append("; }\n");
+            for (int i = 5999; i >= 0; i--) sb.Append("float c").Append(i).Append("() { return c").Append(i + 1).Append("(); }\n");
+            return sb.Append("void main()\n{\n    ApplyStandardShader();\n    gl_FragColor = vec4(c0());\n}\n").ToString();
+        }
+        string chainRead = Chain("gl_FragColor.r"), chainOwn = Chain("0.5");
+        Result deepRead = Translate("cx_sc_deep", true, n => n == "cx_sc_deep" ? chainRead : null,
+                                    AlloyRenderer.ContentEnvFs, AlloyRenderer.VanillaEnvDefs, "", 8193, 37);
+        Result deepOwn = Translate("cx_sc_deep", true, n => n == "cx_sc_deep" ? chainOwn : null,
+                                   AlloyRenderer.ContentEnvFs, AlloyRenderer.VanillaEnvDefs, "", 8193, 37);
+        check.Expect(deepRead.Refused == null && deepRead.Post && !deepRead.UnlitPost
+                     && deepOwn.Refused == null && deepOwn.Post && deepOwn.UnlitPost,
+                     $"a 6,000-deep call chain is not read to its end (reads lit: unlit={deepRead.UnlitPost} {deepRead.Refused}; "
+                     + $"own colour: unlit={deepOwn.UnlitPost} {deepOwn.Refused})");
+        string big = "#define SHADER_TYPE 2\n#include \"inc_standard\"\n// " + new string('x', 1 << 19)
+                   + "\nvoid main()\n{\n    ApplyStandardShader();\n}\n";
+        Result oversize = Translate("cx_sc_big", true, n => n == "cx_sc_big" ? big : null,
+                                    AlloyRenderer.ContentEnvFs, AlloyRenderer.VanillaEnvDefs, "", 8193, 37);
+        check.Expect(oversize.Refused != null && oversize.Refused.Contains("characters"),
+                     $"a stage over half a million characters is not refused ({oversize.Refused})");
+        const string LayerStage = "#define SHADER_TYPE 1\n#include \"inc_standard\"\nvoid main()\n{\n    ApplyStandardShader();\n"
+                                + "    gl_Layer = 3;\n}\n";
+        Result layer = Translate("cx_sc_layer", false, n => n == "cx_sc_layer" ? LayerStage : null,
+                                 AlloyRenderer.ContentEnvVs, "", AlloyRenderer.OwnedLitVs, 8193, 37);
+        Result layerNote = Translate("cx_sc_layer", false, n => n == "cx_sc_layer" ? LayerStage.Replace("    gl_Layer = 3;", "    // gl_Layer") : null,
+                                     AlloyRenderer.ContentEnvVs, "", AlloyRenderer.OwnedLitVs, 8193, 37);
+        check.Expect(layer.Refused != null && layer.Refused.Contains("gl_Layer") && layerNote.Refused == null,
+                     $"a vertex stage writing gl_Layer is not refused, or one naming it in a comment is ({layer.Refused} / {layerNote.Refused})");
         log.Info(check.Ok ? "ContentStage.SelfCheck: passed" : "ContentStage.SelfCheck: FAILED");
         return check.Ok;
     }

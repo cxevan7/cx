@@ -161,6 +161,13 @@ internal static unsafe class SymbolMap
     /// internal; disables input, stores <c>state</c> at <c>internal+0x450</c> (1 = local stall, 2 = area transition).</summary>
     [Fn("IntPtr(CClientExoApp this, int state, IntPtr image, int rebuild)")]
     public const string StartLoadBar = "_ZN13CClientExoApp12StartLoadBarEiPKci";
+    /// <summary><c>CGuiAreaLoadscreen::Update(float dt)</c> @0x66ba00 (Windows rva <c>0x837a30</c>) -- waits for the
+    /// placed player creature and its gob while <see cref="EngineLayout.LoadscreenWaitingForPlayer"/> is non-zero, then
+    /// removes the status bar, shows the mouse, notifies <c>GUIEVENT_AREA_LOADSCREEN_FINISHED</c> (<c>0x11</c>), and
+    /// fades out. Hooked by the lightmap loading hold so the loading screen stays up locally without delaying
+    /// <see cref="SendAreaLoaded"/>.</summary>
+    [Fn("int(CGuiAreaLoadscreen this, float dt)")]
+    public const string LoadscreenUpdate = "_ZN18CGuiAreaLoadscreen6UpdateEf";
     // chat-render probe -- Linux-only throwaway; no Windows anchors (skip + log there).
     public const string AppendToMsgBuffer   = "_ZN10CGuiInGame17AppendToMsgBufferE10CExoStringjji7CResRef"; // inbound tap
     // chat-render suppression: SkipOriginal these so vanilla draws nothing. AppendToChatBuffer stops
@@ -1554,6 +1561,24 @@ internal static unsafe class SymbolMap
     /// <c>StepGuardRustService</c> to clear stale <see cref="EngineLayout.CreatureDriving"/> when no drive key is held.</summary>
     [Fn("int(IntPtr msg, uint objectId, uint flags)")]
     public const string HandleServerToPlayerCreatureUpdate_Update = "_ZN11CNWCMessage41HandleServerToPlayerCreatureUpdate_UpdateEjj";
+    /// <summary><c>CNWCObject::FadeObject()</c> @0x7e7720 (Windows rva 0x762e40) -- steps object fade alpha, detaches the
+    /// gob when fade-out lands with <see cref="EngineLayout.ObjFadeExpire"/> set, and returns non-zero once
+    /// <see cref="EngineLayout.ObjFadeHoldMs"/> expires. Chained to unload retired invisible placeable walkmeshes.</summary>
+    [Fn("int(CNWCObject this)")]
+    public const string ObjFadeObject = "_ZN10CNWCObject10FadeObjectEv";
+    /// <summary><c>CNWCPlaceable::UpdateWalkMesh()</c> @0x7ea4f0 (Windows rva 0x871fb0) -- registers or refreshes the
+    /// placeable's <c>.pwk</c> in <c>CNWArea</c> and stores its slot at <see cref="EngineLayout.PlaceableStaticObjectIndex"/>.</summary>
+    [Fn("void(CNWCPlaceable this)")]
+    public const string PlaceableUpdateWalkMesh = "_ZN13CNWCPlaceable14UpdateWalkMeshEv";
+    /// <summary><c>CNWArea::RemoveStaticObject(int index)</c> @0x635c60 (Windows name-exported @rva 0x298b70) --
+    /// removes a placeable walkmesh slot from <c>CNWArea</c> (inlined body of <c>CNWCPlaceable::UnloadWalkMesh</c> on Windows).</summary>
+    [Fn("void(CNWCArea this, int index)")]
+    public const string AreaRemoveStaticObject = "_ZN7CNWArea18RemoveStaticObjectEi";
+    /// <summary><c>CClientAIMaster::NoCreaturesOnLine(float x1, float y1, float x2, float y2, uint excludeOid, float radius)</c>
+    /// @0x9918a0 (Windows rva 0x767740) -- tests <c>CClientAIList</c> creatures against a walk segment (1 = clear, 0 = blocked).
+    /// Chained to ignore retired faded-out creature ghosts during their 45 s client expiry window.</summary>
+    [Fn("int(CClientAIMaster this, float x1, float y1, float x2, float y2, uint excludeOid, float radius)")]
+    public const string AiMasterNoCreaturesOnLine = "_ZN15CClientAIMaster17NoCreaturesOnLineEffffjf";
     /// <summary><c>CNWCArea::ClearLineOfSightOneWay(Vector from, Vector to, Vector* hit)</c> @0x704620 -- the area's
     /// walkmesh sight test, objects never blocking it: 1 = clear, 0 = blocked with the blocking point written to the
     /// non-null <c>hit</c>. A point off every tile reads clear. Interact's sight test, raised 1m as the server's
@@ -3074,6 +3099,7 @@ internal static unsafe class SymbolMap
         [SendAreaLoaded]              = At(),
         [AreaSetTile]                 = At(),
         [StartLoadBar]                = At(),
+        [LoadscreenUpdate]            = At(),
         [AreaLoadArea]                = At(),
         [AreaAddPlaceableStatic]      = At(),
         [GetNWCMessage]               = At(),
@@ -3361,6 +3387,10 @@ internal static unsafe class SymbolMap
         [CreatureSetWayPoints] = At(), // EvaluateNewWayPoints's and CreatureUpdate_Update's waypoint array writer (+0x298/+0x2a0/+0x2d0)
         [ObjSetAnimation] = At(),      // WalkUpdateLocation arrival tail callee (writes CNWCObject+0x5c and calls animBase+0x80)
         [HandleServerToPlayerCreatureUpdate_Update] = At(), // creature update message handler citing "HandleServerToPlayerCreatureUpdate_Update"
+        [ObjFadeObject] = At(),         // CNWCObject::FadeObject (+0xa8/+0xa9/+0xac/+0xb0 fade machine, verified in nwmain.exe)
+        [PlaceableUpdateWalkMesh] = At(), // CNWCPlaceable vtable slot 38 (+0x130): calls GetPlaceMeshManager + AddStaticObject/ReplaceStaticObject
+        [AreaRemoveStaticObject] = Nm("?RemoveStaticObject@CNWArea@@QEAAXH@Z"),
+        [AiMasterNoCreaturesOnLine] = At(), // CNWCArea::TestDirectLine's creature-list line callee (walks CClientAIList +0x08/+0x10/+0x18)
         [ClearLineOfSightOneWay] = At(),   // the client area's (from*, to*, hit*) sight test; body matched to Linux's
         [SdlSetRelativeMouseMode] = Nm("SDL_SetRelativeMouseMode"),
         [SdlWarpMouseInWindow] = Nm("SDL_WarpMouseInWindow"),

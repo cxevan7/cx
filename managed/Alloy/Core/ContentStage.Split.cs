@@ -43,7 +43,11 @@ internal static partial class ContentStage
         int preTo = apply >= 0 ? apply : b0;
         r.Post = true;
         r.AlphaPost = apply >= 0 && AlphaOnly(blank[postFrom..close]);
-        r.SetsAlpha = r.AlphaPost || WritesAlpha(blank[postFrom..close]);
+        bool unlitCuts = false;
+        r.UnlitPost = apply >= 0 && !r.AlphaPost && !r.ReadsLights && !r.WritesDepth
+                      && OverwritesColour(blank[postFrom..close], blank, out unlitCuts);
+        r.SetsAlpha = r.AlphaPost || r.UnlitPost || WritesAlpha(blank[postFrom..close]);
+        if (unlitCuts) r.Cuts = true;
         if (apply < 0) r.Notes.Add("never calls ApplyStandardShader(), so it lights itself: its colour is drawn as it leaves it");
         var hoist = new List<(string Type, string Name, string? Arr)>();
         var used = Idents(blank[postFrom..close]);
@@ -122,6 +126,218 @@ internal static partial class ContentStage
         "if", "float", "int", "bool", "vec2", "vec3", "vec4", "mat3", "mat4", "texture", "texture2D", "clamp", "min", "max", "dot",
         "mix", "step", "smoothstep", "abs", "pow", "sqrt", "exp", "length", "normalize", "floor", "fract", "sin", "cos",
     ];
+
+    private readonly record struct FnInfo(List<string> Params, string Body);
+
+    /// <summary>Does a post body unconditionally overwrite all four channels of <c>FragmentColor</c> without reading
+    /// the lit colour (directly via <c>FragmentColor = expr;</c>, or through an <c>out</c>/<c>inout vec4</c> helper
+    /// such as <c>mainImage(FragmentColor);</c>)? Such a stage needs no lit input from the deferred pass and can run
+    /// directly in the deferred twin, bypassing the deferred light walk. Sets <paramref name="cutsAlpha"/> when the
+    /// written alpha may drop below 1.0.</summary>
+    private static bool OverwritesColour(string post, string wholeBlank, out bool cutsAlpha)
+    {
+        var fns = TopLevelFunctions(wholeBlank);
+        return OverwritesTarget(post, Shadowed, fns, FragmentReaders(fns), isGlobalFragmentColor: true, out cutsAlpha);
+    }
+
+    private static Dictionary<string, List<FnInfo>> TopLevelFunctions(string blank)
+    {
+        var map = new Dictionary<string, List<FnInfo>>(StringComparer.Ordinal);
+        int depth = 0;
+        var depths = new int[blank.Length];
+        for (int i = 0; i < blank.Length; i++)
+        {
+            depths[i] = depth;
+            if (blank[i] == '{') depth++;
+            else if (blank[i] == '}' && depth > 0) depth--;
+        }
+        foreach (Match m in FnDefHeader.Matches(blank))
+        {
+            if (depths[m.Index] != 0) continue;
+            string name = m.Groups[1].Value;
+            if (name == PreFn || Keyword.IsMatch(name)) continue;
+            int open = m.Index + m.Length - 1;
+            int close = Matching(blank, open);
+            if (close < 0) continue;
+            var ps = SplitTopCommas(m.Groups[2].Value);
+            if (ps.Count == 1 && (ps[0].Length == 0 || ps[0] == "void")) ps.Clear();
+            if (!map.TryGetValue(name, out var list)) map[name] = list = new List<FnInfo>();
+            list.Add(new FnInfo(ps, blank[(open + 1)..close]));
+        }
+        return map;
+    }
+
+    private static bool OverwritesTarget(string body, string target, Dictionary<string, List<FnInfo>> fns,
+                                         HashSet<string> readers, bool isGlobalFragmentColor, out bool cutsAlpha)
+    {
+        cutsAlpha = false;
+        if (CondDirective.IsMatch(body)) return false;
+        string code = isGlobalFragmentColor ? HandOff.Replace(body, "") : body;
+        var stmts = Statements(code, 0, code.Length);
+        Regex targetUse = isGlobalFragmentColor ? FragmentColorUse : new Regex(@"(?<!\.)\b" + Regex.Escape(target) + @"\b");
+        var targetAssign = new Regex(@"^" + Regex.Escape(target) + @"\s*=(?!=)\s*(.+);\s*$", RegexOptions.Singleline);
+        bool written = false;
+        foreach ((int s, int e) in stmts)
+        {
+            string st = code[s..e].Trim();
+            if (st.Length == 0 || st == ";") continue;
+            if (!written)
+            {
+                Match am = targetAssign.Match(st);
+                if (am.Success)
+                {
+                    string rhs = am.Groups[1].Value.Trim();
+                    if (targetUse.IsMatch(rhs) || (!isGlobalFragmentColor && FragmentColorUse.IsMatch(rhs))
+                        || CallsFragmentReader(rhs, readers))
+                        return false;
+                    cutsAlpha = !IsOpaqueVec4Rhs(rhs);
+                    written = true;
+                    continue;
+                }
+                if (isGlobalFragmentColor && TopCall(st, out string fnName, out List<string> args))
+                {
+                    int fcIdx = -1;
+                    bool argBad = false;
+                    for (int i = 0; i < args.Count; i++)
+                    {
+                        string a = args[i].Trim();
+                        if (a == Shadowed)
+                        {
+                            if (fcIdx >= 0) { argBad = true; break; }
+                            fcIdx = i;
+                        }
+                        else if (FragmentColorUse.IsMatch(a) || CallsFragmentReader(a, readers)) { argBad = true; break; }
+                    }
+                    if (fcIdx >= 0)
+                    {
+                        if (argBad || !fns.TryGetValue(fnName, out var ovs)) return false;
+                        int matched = 0;
+                        bool anyCuts = false;
+                        foreach (FnInfo ov in ovs)
+                        {
+                            if (ov.Params.Count != args.Count) continue;
+                            matched++;
+                            Match pm = OutVec4Param.Match(ov.Params[fcIdx]);
+                            if (!pm.Success || FragmentColorUse.IsMatch(ov.Body) || CallsFragmentReader(ov.Body, readers))
+                                return false;
+                            if (!OverwritesTarget(ov.Body, pm.Groups[1].Value, fns, readers, isGlobalFragmentColor: false, out bool ovCuts))
+                                return false;
+                            anyCuts |= ovCuts;
+                        }
+                        if (matched == 0) return false;
+                        cutsAlpha = anyCuts;
+                        written = true;
+                        continue;
+                    }
+                }
+                if (ReturnWord.IsMatch(st) || targetUse.IsMatch(st)
+                    || (!isGlobalFragmentColor && FragmentColorUse.IsMatch(st))
+                    || CallsFragmentReader(st, readers))
+                    return false;
+            }
+            else if (AltersTargetAlpha(st, target))
+            {
+                cutsAlpha = true;
+            }
+        }
+        return written;
+    }
+
+    private static bool CallsFragmentReader(string span, HashSet<string> readers)
+    {
+        foreach (Match m in CallName.Matches(span))
+            if (readers.Contains(m.Groups[1].Value)) return true;
+        return false;
+    }
+
+    /// <summary>Every function that reads the global <c>FragmentColor</c>, itself or through a call: the engine's two
+    /// entry points, each function naming the colour, and every caller of one. Each body is scanned once and the
+    /// callers are walked off a work list, so a stage's call depth and statement count cost nothing extra.</summary>
+    private static HashSet<string> FragmentReaders(Dictionary<string, List<FnInfo>> fns)
+    {
+        var readers = new HashSet<string>(StringComparer.Ordinal) { "ApplyStandardShader", "SetupStandardShaderInputs" };
+        var work = new Stack<string>(readers);
+        var callers = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        foreach ((string name, List<FnInfo> ovs) in fns)
+            foreach (FnInfo ov in ovs)
+            {
+                if (FragmentColorUse.IsMatch(ov.Body) && readers.Add(name)) work.Push(name);
+                foreach (Match m in CallName.Matches(ov.Body))
+                {
+                    string callee = m.Groups[1].Value;
+                    if (Keyword.IsMatch(callee)) continue;
+                    if (!callers.TryGetValue(callee, out var list)) callers[callee] = list = [];
+                    list.Add(name);
+                }
+            }
+        while (work.Count > 0)
+            if (callers.TryGetValue(work.Pop(), out var up))
+                foreach (string caller in up)
+                    if (readers.Add(caller)) work.Push(caller);
+        return readers;
+    }
+
+    private static bool TopCall(string st, out string fnName, out List<string> args)
+    {
+        fnName = "";
+        args = [];
+        Match m = TopCallOpen.Match(st);
+        if (!m.Success) return false;
+        fnName = m.Groups[1].Value;
+        if (Keyword.IsMatch(fnName)) return false;
+        int open = m.Index + m.Length - 1;
+        int depth = 1, i = open + 1;
+        for (; i < st.Length && depth > 0; i++)
+            depth += st[i] == '(' ? 1 : st[i] == ')' ? -1 : 0;
+        if (depth != 0) return false;
+        if (st[i..].Trim() != ";") return false;
+        string inside = st[(open + 1)..(i - 1)].Trim();
+        args = inside.Length == 0 ? [] : SplitTopCommas(inside);
+        return true;
+    }
+
+    private static List<string> SplitTopCommas(string text)
+    {
+        var list = new List<string>();
+        int depth = 0, start = 0;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c is '(' or '[') depth++;
+            else if (c is ')' or ']') depth--;
+            else if (c == ',' && depth == 0) { list.Add(text[start..i].Trim()); start = i + 1; }
+        }
+        list.Add(text[start..].Trim());
+        return list;
+    }
+
+    private static bool IsOpaqueVec4Rhs(string rhs)
+    {
+        Match m = Vec4Open.Match(rhs);
+        if (!m.Success) return false;
+        int open = m.Index + m.Length - 1;
+        int depth = 1, i = open + 1;
+        for (; i < rhs.Length && depth > 0; i++)
+            depth += rhs[i] == '(' ? 1 : rhs[i] == ')' ? -1 : 0;
+        if (depth != 0 || i != rhs.Length) return false;
+        return OpenerRhs.IsMatch(rhs, open + 1) || KeepsAlpha(rhs, open + 1);
+    }
+
+    private static bool AltersTargetAlpha(string st, string target)
+    {
+        string esc = Regex.Escape(target);
+        if (Regex.IsMatch(st, $@"(?<!\.)\b{esc}\s*\.\s*(?=[rgbxyz]*[aw])[rgbaxyzw]+\s*[-+*/]?=(?!=)")) return true;
+        if (st[^1] != ';') return false;
+        Match am = Regex.Match(st, $@"(?<!\.)\b{esc}\s*=(?!=)\s*(.+);\s*$", RegexOptions.Singleline);
+        return am.Success && !IsOpaqueVec4Rhs(am.Groups[1].Value.Trim());
+    }
+
+    private static readonly Regex FnDefHeader = new(@"(?m)^[ \t]*(?:(?:lowp|mediump|highp)\s+)?[A-Za-z_]\w*\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*\{", RegexOptions.Compiled);
+    private static readonly Regex CondDirective = new(@"(?m)^[ \t]*#[ \t]*(?:if|ifdef|ifndef|elif|else|endif)\b", RegexOptions.Compiled);
+    private static readonly Regex TopCallOpen = new(@"^([A-Za-z_]\w*)\s*\(", RegexOptions.Compiled);
+    private static readonly Regex OutVec4Param = new(@"^\s*(?:in)?out\s+(?:(?:lowp|mediump|highp)\s+)?vec4\s+([A-Za-z_]\w*)\s*$", RegexOptions.Compiled);
+    private static readonly Regex Vec4Open = new(@"^vec4\s*\(", RegexOptions.Compiled);
+    private static readonly Regex ReturnWord = new(@"\breturn\b", RegexOptions.Compiled);
 
     /// <summary><paramref name="text"/> with every comment blanked to spaces, newlines kept: same length, same offsets.</summary>
     private static string Blank(string text)

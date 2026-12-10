@@ -12,13 +12,12 @@ internal static class DialogKnobs
     internal static readonly KnobGroup G;
     internal static readonly Knob<bool> Enabled, Lock, Justify, Anim, AboveNui, Placed;
     internal static readonly Knob<int> MaxHeight, FadeIn, FadeOut;
-    internal static readonly Knob<float> X, Y, W;
+    internal static readonly Knob<float> Size, Opacity, X, Y, W;
     internal static readonly TextStyle Text;
+    internal static readonly WindowPlacement Placement;
 
     /// <summary>Breakpoint range (px): the content height past which the window stops stretching and scrolls.</summary>
     internal const int MaxHMin = 120, MaxHMax = 1600;
-    /// <summary>Rect coordinates are screen px; the window clamps itself on-screen at every layout.</summary>
-    private const float RectMax = 16384f;
 
     static DialogKnobs()
     {
@@ -26,6 +25,11 @@ internal static class DialogKnobs
             masterHelp: "Replaces the stock conversation box with a resizable, scrollable CX window. Falls back to stock while the HUD is hidden (such as in cutscenes).",
             order: 240, title: "Dialog window");
         Enabled = G.Master!.AllowServer();
+        Size = G.Slider("size", "Window scale", 0.75f, 2f, 0.05f, 1f, "x",
+                        help: "Scales the dialog window chrome and spacing relative to the game's UI scale.",
+                        changed: DialogService.Relayout).AllowServer();
+        Opacity = G.Slider("opacity", "Background opacity", 0.25f, 1f, 0.05f, 0.94f, "",
+                           help: "Background opacity of the dialog window.").AllowServer();
         Lock = G.Toggle("lock", "Lock position & size", false,
                         help: "Prevents moving or resizing the dialog window by accident.").AllowServer();
         MaxHeight = G.Slider("maxheight", "Max height before scrolling", MaxHMin, MaxHMax, 10, 320, "px",
@@ -42,9 +46,7 @@ internal static class DialogKnobs
                            help: "How long previous dialog text takes to fade out before the next line appears (0 is instant).").AllowServer();
         G.Section("Text");
         Text = new TextStyle(G, "the dialog window", changed: DialogService.Relayout, tier: Tier.Advanced);
-        X = G.Slider("x", "x", 0f, RectMax, 1f, 0f, tier: Tier.Hidden);
-        Y = G.Slider("y", "y", 0f, RectMax, 1f, 0f, tier: Tier.Hidden);
-        W = G.Slider("w", "w", 0f, RectMax, 1f, 0f, tier: Tier.Hidden);
-        Placed = G.Toggle("placed", "placed", false, Tier.Hidden);
+        Placement = new WindowPlacement(G, hasW: true, defaultW: 0f, minW: 0f);
+        X = Placement.X; Y = Placement.Y; W = Placement.W!; Placed = Placement.Placed;
     }
 }

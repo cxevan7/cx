@@ -289,7 +289,7 @@ void main()
     // ADR 0026: ...and on a CxOrm material the same texel is glTF's packed occlusion/roughness/metallic,
     // R still the occlusion, so the one fetch serves both readings.
     vec3 orm = CxMapOrm(slots, uv, tapDx, tapDy, uAoMapOff, occl);
-    float ormOn = d.ext2.y > 0.5 && (slots & CX_SLOT_AO) != 0 ? 1.0 : 0.0;
+    float ormOn = (int(d.ext2.y) & 1) != 0 && (slots & CX_SLOT_AO) != 0 ? 1.0 : 0.0;
     // 7 = the SHADING NORMAL as colour, AFTER the normal map. Flat wedges with straight edges
     //     here are the mesh's own normals: no diffuse term, #143's wrap included, can hide a
     //     DISCONTINUITY in N, and nothing else tells that apart from a terminator crossing a facet.
@@ -332,11 +332,14 @@ void main()
                : uSsaoOn == -4 ? vec3(1.0, 0.0, 1.0) : vec3(0.25);
         frag = vec4(c, 1.0); return;
     }
-    float sunRaw = clamp(dot(N, uAreaDir), 0.0, 1.0);
+    float sunDot = dot(N, uAreaDir);
+    float sunRaw = clamp(sunDot, 0.0, 1.0);
     float sunNdl = CxWrap(dot(N, uAreaDir), uWrapN);
-    // the wrapped value, not the raw one -- a fragment the wrap has just lit must still be able to
-    // be in shadow, or the band the wrap opens up glows through every caster
-    float sunVis = (slots & CX_SLOT_NOSHADOW) != 0 ? 1.0 : CxSunShadow(vWorld, N, sunNdl, sunRaw);
+    // the widest sun-lit band, not sunNdl alone -- every term that multiplies sunVis (the wrap,
+    // sunSss, snow scatter) must still sample the cascade, or a normal-mapped terminator band
+    // (-uSss.x .. 0, where CxWrap already hit 0) short-circuits sunVis to 1 and glows through casters
+    float sunGate = CxSunShadowGate(sunNdl, sunDot, uSss, uWeather.y > 0.0 ? uSnowLight.x : 0.0);
+    float sunVis = (slots & CX_SLOT_NOSHADOW) != 0 ? 1.0 : CxSunShadow(vWorld, N, sunGate, sunRaw);
     if ((slots & CX_SLOT_NOSHADOW) != 0) cxRecvShadow = 0.0;
     // cut-out cards are skipped: leaf over leaf in the prepass would speckle every canopy
     if (uContactOk != 0 && uAlphaCut < 0.0 && sunNdl > 0.0 && sunVis > 0.0 && (slots & CX_SLOT_NOSHADOW) == 0)
@@ -471,6 +474,10 @@ void main()
         SpecularColor = sc;
     }
     CxHostMat = vec4(specTexel, roughTexel, envLevel, physical ? 1.0 : 0.0);
+#if defined(CX_CONTENT_UNLIT_POST) && defined(CX_DEFERRED)
+    vec4 cxUnlitPost = vec4(0.0);
+    bool cxHasUnlitPost = false;
+#endif
     // 30 = the hosted body BYPASSED: the plain lit path for every hosted material, the A/B for
     //      "the look is wrong" vs "the handoff is wrong".
     if (uViz != 30 && CxHostSurface(feat))
@@ -490,6 +497,12 @@ void main()
         if (uSolid != 0)
 #endif
             coverage = CxHostPost(FragmentColor).a;
+#elif defined(CX_CONTENT_UNLIT_POST) && defined(CX_DEFERRED)
+        // this post body replaces FragmentColor without reading the lit colour, so the deferred twin runs it
+        // here for both its final radiance and its coverage, and clears the G-buffer so the light walk skips it
+        cxUnlitPost = CxHostPost(FragmentColor);
+        cxHasUnlitPost = true;
+        coverage = cxUnlitPost.a;
 #endif
         if (CxSolidCut(coverage, d.rot.w)) discard;
         if (uOit != 0 && coverage * d.rot.w <= 0.0) discard;
@@ -500,7 +513,15 @@ void main()
     // the stage's own, the stand-in's stock cut, the keyhole -- and nothing lit. A post body cuts too, on the
     // surface colour standing in for the lit one it reads in the colour pass: its alpha, the coverage, is the same.
 #ifdef CX_CONTENT_POST
-    CxHostPost(FragmentColor);
+    coverage = CxHostPost(FragmentColor).a;
+#endif
+#ifdef CX_CAST
+    float castA = coverage * d.rot.w;
+    if (uCastDither > 0)
+    {
+        if (castA <= 0.0 || CxCastHash(uvec2(gl_FragCoord.xy) / uCastDither) > castA) discard;
+    }
+    else if (uAlphaCut >= 0.0 && castA <= uAlphaCut) discard;
 #endif
 #ifdef CX_CONTENT_FRAGDEPTH
     if (cxContentFragDepth >= 0.0)
@@ -510,7 +531,9 @@ void main()
         gl_FragDepth = clamp(1.0 - cxContentFragDepth, 0.0, 1.0);
 #endif
 #endif
+#ifndef CX_CAST
     oVisId = CxVisId(vDraw, gl_PrimitiveID);
+#endif
 #ifndef CX_CAST
     frag = vec4(uHlColor, 1.0);
 #endif

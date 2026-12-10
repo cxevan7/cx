@@ -370,6 +370,163 @@ internal static class MapSelfCheck
         check.Expect(!modal.Open && savedIsEdit == false && savedText == bigBio,
                      "PinEditorModal commits full untruncated multiline text cleanly");
 
+        // 7. Map & Minimap position, size, orientation, and setting persistence (arms cx.cfg via Set / WindowPlacement)
+        {
+            float sX = MapKnobs.X.V, sY = MapKnobs.Y.V, sW = MapKnobs.W.V, sH = MapKnobs.H.V;
+            bool sPlaced = MapKnobs.Placed.V, sSidebar = MapKnobs.Sidebar.V, sGrid = MapKnobs.Grid.V;
+            float sFullZoom = MapKnobs.FullZoom.V;
+            float sMmX = MapKnobs.MmX.V, sMmY = MapKnobs.MmY.V, sMmSize = MapKnobs.MinimapSize.V, sMmZoom = MapKnobs.MinimapZoom.V;
+            bool sMmPlaced = MapKnobs.MmPlaced.V, sRotate = MapKnobs.Rotate.V, sLock = MapKnobs.Lock.V, sMinimap = MapKnobs.Minimap.V;
+            string sShape = MapKnobs.Shape.V, sLabel = MapKnobs.LabelPos.V, sClock = MapKnobs.Clock.V;
+            try
+            {
+                MapKnobs.X.V = MapKnobs.X.Default; MapKnobs.Y.V = MapKnobs.Y.Default;
+                MapKnobs.W.V = MapKnobs.W.Default; MapKnobs.H.V = MapKnobs.H.Default;
+                MapKnobs.Placed.V = false; MapKnobs.Sidebar.V = false; MapKnobs.Grid.V = false; MapKnobs.FullZoom.V = 0f;
+                MapKnobs.MmX.V = MapKnobs.MmX.Default; MapKnobs.MmY.V = MapKnobs.MmY.Default;
+                MapKnobs.MmPlaced.V = false; MapKnobs.MinimapSize.V = MapKnobs.MinimapSize.Default;
+                MapKnobs.MinimapZoom.V = MapKnobs.MinimapZoom.Default; MapKnobs.Rotate.V = false;
+                MapKnobs.Lock.V = false; MapKnobs.Minimap.V = true;
+                MapKnobs.Shape.V = MapKnobs.ShapeCircle; MapKnobs.LabelPos.V = MapKnobs.LabelBelow; MapKnobs.Clock.V = MapKnobs.ClockLocal;
+
+                // Full map: resize before ever moving saves current X/Y too (no jump to 0,0) and arms KnobFile
+                var full = new MapWindow { Open = true };
+                full.EnsurePlaced(1920, 1080);
+                float centeredX = full.X, centeredY = full.Y;
+                full.OnMoved = MapKnobs.FullPlacement.SavePosition;
+                full.OnResized = (w, h) => MapKnobs.FullPlacement.SaveBounds(full.X, full.Y, w, h);
+
+                int arms0 = KnobFile.HeldArms;
+                full.OnResized(860f, 620f);
+                int armsAfterFullResize = KnobFile.HeldArms;
+                var freshFull = new MapWindow { Open = true };
+                freshFull.EnsurePlaced(1920, 1080);
+                check.Expect(armsAfterFullResize > arms0 && MapKnobs.Placed.V
+                             && MathF.Abs(freshFull.X - centeredX) < 1f && MathF.Abs(freshFull.Y - centeredY) < 1f
+                             && MathF.Abs(freshFull.W - 860f) < 1f && MathF.Abs(freshFull.H - 620f) < 1f,
+                             $"full map resize persists bounds without jumping to (0,0) (arms {arms0}->{armsAfterFullResize}, {freshFull.X},{freshFull.Y},{freshFull.W},{freshFull.H})");
+
+                // Minimap: move, resize, scroll zoom, and rotate all arm KnobFile and restore on a fresh window
+                var mmPersist = new MinimapWindow();
+                mmPersist.EnsurePlaced(1920, 1080);
+                mmPersist.OnMoved = MapKnobs.MinimapPlacement.SavePosition;
+                mmPersist.OnResized = sz => { MapKnobs.MinimapPlacement.SavePosition(mmPersist.X, mmPersist.Y); MapKnobs.MinimapSize.Set(sz); };
+
+                int arms1 = KnobFile.HeldArms;
+                mmPersist.X = 1240f; mmPersist.Y = 64f;
+                mmPersist.OnMoved(1240f, 64f);
+                mmPersist.OnResized(280f);
+                int arms2 = KnobFile.HeldArms;
+
+                // Wheel zoom over minimap arms KnobFile
+                mmPersist.ComputeGeometry(1920, 1080);
+                var zoomModel = new MapModel();
+                zoomModel.Snap.Valid = true;
+                zoomModel.Snap.HasTileData = true;
+                zoomModel.Snap.TileW = 4;
+                zoomModel.Snap.TileH = 4;
+                mmPersist.MouseMove(zoomModel, (int)(mmPersist.X + mmPersist.Size * 0.5f), (int)(mmPersist.Y + mmPersist.Size * 0.5f), 1920, 1080, 0, 1.0);
+                bool wheeled = mmPersist.MouseWheel(zoomModel, 1);
+                int arms3 = KnobFile.HeldArms;
+
+                // Rotate/orientation and display settings arm KnobFile
+                MapKnobs.Rotate.Set(true);
+                MapKnobs.Shape.Set(MapKnobs.ShapeSquare);
+                MapKnobs.LabelPos.Set(MapKnobs.LabelAbove);
+                int arms4 = KnobFile.HeldArms;
+
+                string cfg = KnobFile.Compose();
+                var freshMm = new MinimapWindow();
+                freshMm.EnsurePlaced(1920, 1080);
+                check.Expect(arms2 > arms1 && wheeled && arms3 > arms2 && arms4 > arms3
+                             && MathF.Abs(freshMm.X - 1240f) < 1f && MathF.Abs(freshMm.Y - 64f) < 1f
+                             && MathF.Abs(freshMm.Size - 280f * CX.Ui.Metrics.Scale) < 1f
+                             && MapKnobs.Rotate.V && MapKnobs.MinimapZoom.V > 3.0f
+                             && cfg.Contains("\nmap.mm_placed=1\n", StringComparison.Ordinal)
+                             && cfg.Contains("\nmap.minimapsize=280\n", StringComparison.Ordinal)
+                             && cfg.Contains("\nmap.rotate=1\n", StringComparison.Ordinal)
+                             && cfg.Contains("\nmap.shape=square\n", StringComparison.Ordinal)
+                             && cfg.Contains("\nmap.label=above\n", StringComparison.Ordinal),
+                             $"minimap placement, size, zoom, orientation, and settings arm cx.cfg and restore (arms {arms1}->{arms2}->{arms3}->{arms4})");
+            }
+            finally
+            {
+                MapKnobs.X.V = sX; MapKnobs.Y.V = sY; MapKnobs.W.V = sW; MapKnobs.H.V = sH;
+                MapKnobs.Placed.V = sPlaced; MapKnobs.Sidebar.V = sSidebar; MapKnobs.Grid.V = sGrid; MapKnobs.FullZoom.V = sFullZoom;
+                MapKnobs.MmX.V = sMmX; MapKnobs.MmY.V = sMmY; MapKnobs.MinimapSize.V = sMmSize; MapKnobs.MinimapZoom.V = sMmZoom;
+                MapKnobs.MmPlaced.V = sMmPlaced; MapKnobs.Rotate.V = sRotate; MapKnobs.Lock.V = sLock; MapKnobs.Minimap.V = sMinimap;
+                MapKnobs.Shape.V = sShape; MapKnobs.LabelPos.V = sLabel; MapKnobs.Clock.V = sClock;
+            }
+        }
+
+        // 8. Stock modal / vanilla radial layering: minimap & full map stay visible under vanilla GUI
+        // while yielding pointer interaction and suppressing DrawOver tooltips (DropUnderGui contract).
+        {
+            check.Expect(MapService.ShouldShowMinimap(ready: true, enabled: true, minimapOn: true, inGame: true, hudToggledOff: false)
+                         && !MapService.ShouldShowMinimap(ready: true, enabled: true, minimapOn: true, inGame: false, hudToggledOff: false)
+                         && !MapService.ShouldShowMinimap(ready: true, enabled: true, minimapOn: true, inGame: true, hudToggledOff: true),
+                         "ShouldShowMinimap shows in-game and hides on ESC/menu or H-toggled HUD");
+            check.Expect(MapService.ShouldInteractMinimap(show: true, modalUp: false, editorOpen: false, ctxOpen: false)
+                         && !MapService.ShouldInteractMinimap(show: true, modalUp: true, editorOpen: false, ctxOpen: false),
+                         "ShouldInteractMinimap yields pointer input while a stock modal or vanilla radial is open");
+            check.Expect(MapService.ShouldShowMapTip(surfaceVisible: true, modalUp: false, editorOpen: false, ctxOpen: false)
+                         && !MapService.ShouldShowMapTip(surfaceVisible: true, modalUp: true, editorOpen: false, ctxOpen: false),
+                         "ShouldShowMapTip suppresses Popup-band tooltips while a stock modal or vanilla radial is open");
+            check.Expect(MapService.ShouldShowFullMap(open: true, enabled: true, inGame: true)
+                         && !MapService.ShouldShowFullMap(open: true, enabled: true, inGame: false),
+                         "ShouldShowFullMap stays visible in-game and hides when leaving in-game");
+
+            CX.Ui.UiHost.Alone(() =>
+            {
+                bool modalUp = false;
+                var drawnBands = new List<CX.Ui.UiLayer>();
+                int tipDraws = 0;
+                CX.Ui.UiLayer currentBand = default;
+                var win = new CX.Ui.Window(0, 0, 100, 100)
+                {
+                    Focusable = false,
+                    CapturesPointer = true,
+                    DropUnderGui = () => modalUp,
+                    RaiseAboveNui = static () => true,
+                    DrawContent = () =>
+                    {
+                        if (MapService.ShouldShowMinimap(ready: true, enabled: true, minimapOn: true, inGame: true, hudToggledOff: false))
+                            drawnBands.Add(currentBand);
+                    },
+                    DrawOver = () =>
+                    {
+                        if (MapService.ShouldShowMapTip(true, modalUp, editorOpen: false, ctxOpen: false))
+                            tipDraws++;
+                    },
+                    HitTestOverride = (px, py)
+                        => MapService.ShouldInteractMinimap(true, modalUp, editorOpen: false, ctxOpen: false)
+                           && px >= 0f && px <= 100f && py >= 0f && py <= 100f,
+                };
+
+                void RunFrame()
+                {
+                    drawnBands.Clear();
+                    tipDraws = 0;
+                    foreach (CX.Ui.UiLayer layer in CX.Ui.UiHost.Layers)
+                    {
+                        currentBand = layer;
+                        CX.Ui.UiHost.DrawFrame(layer);
+                    }
+                }
+
+                RunFrame();
+                bool hitIdle = CX.Ui.UiHost.HitTest(50f, 50f) == win;
+                check.Expect(drawnBands.Count == 1 && drawnBands[0] == CX.Ui.UiLayer.AboveNui && tipDraws == 1 && hitIdle,
+                             $"without a modal, minimap draws in AboveNui with tooltip and takes hits (bands={drawnBands.Count}, tip={tipDraws}, hit={hitIdle})");
+
+                modalUp = true;
+                RunFrame();
+                bool hitModal = CX.Ui.UiHost.HitTest(50f, 50f) == win;
+                check.Expect(drawnBands.Count == 1 && drawnBands[0] == CX.Ui.UiLayer.UnderGui && tipDraws == 0 && !hitModal,
+                             $"with a vanilla radial/modal open, minimap stays visible in UnderGui without tooltip or hit steal (bands={drawnBands.Count}, band={(drawnBands.Count > 0 ? drawnBands[0] : (CX.Ui.UiLayer)(-1))}, tip={tipDraws}, hit={hitModal})");
+            });
+        }
+
         log.Info(check.Ok ? "MapSelfCheck: passed" : "MapSelfCheck: FAILED");
     }
 }

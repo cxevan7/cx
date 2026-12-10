@@ -13,11 +13,12 @@ internal static class QuickbarKnobs
     internal static readonly Knob<bool> Enabled, Bars, Hidden, Compass, Replace, Labels, Placed, Locked, LockSlots, AboveNui;
     internal static readonly Knob<int> Align, Rows;
     internal static readonly Knob<string> Arrange;
-    internal static readonly Knob<float> Size, GapX, GapY, X, Y;
+    internal static readonly Knob<float> Size, CellWidth, Opacity, GapX, GapY, X, Y;
     /// <summary>The key rows of the plain, Shift and Ctrl sets.</summary>
     internal static readonly Knob<string>[] Keys;
     /// <summary>The flat look's colours, RGBA.</summary>
     internal static readonly TextStyle Text;
+    internal static readonly WindowPlacement Placement;
 
     /// <summary>The <see cref="Arrange"/> values.</summary>
     internal const string Stacked = "stacked", SideBySide = "side";
@@ -28,7 +29,6 @@ internal static class QuickbarKnobs
         "Shift+F1 Shift+F2 Shift+F3 Shift+F4 Shift+F5 Shift+F6 Shift+F7 Shift+F8 Shift+F9 Shift+F10 Shift+F11 Shift+F12",
         "Ctrl+F1 Ctrl+F2 Ctrl+F3 Ctrl+F4 Ctrl+F5 Ctrl+F6 Ctrl+F7 Ctrl+F8 Ctrl+F9 Ctrl+F10 Ctrl+F11 Ctrl+F12",
     };
-    private const float RectMax = 16384f;
 
     static QuickbarKnobs()
     {
@@ -48,6 +48,11 @@ internal static class QuickbarKnobs
                              help: "Places extra quickbar sets stacked vertically or lined up side by side.").AllowServer();
         Size = G.Slider("size", "Bar scale", 0.5f, 3f, 0.05f, 1f, "x",
                         help: "Scales the CX quickbar buttons relative to your UI size.", changed: QuickbarService.Relayout).AllowServer();
+        CellWidth = G.Slider("cellwidth", "Slot width", 1f, 2f, 0.05f, 1f, "x",
+                             help: "Width of each CX quickbar button relative to its height. 1x is square; 2x matches vanilla's 2:1 wide buttons.",
+                             changed: QuickbarService.Relayout).AllowServer();
+        Opacity = G.Slider("opacity", "Background opacity", 0.20f, 1f, 0.05f, 0.92f, "",
+                           help: "Background opacity of the CX quickbar.").AllowServer();
         Labels = G.Toggle("labels", "Show key labels", true,
                           help: "Displays each slot's bound key in the corner of the button.").AllowServer();
         Locked = G.Toggle("locked", "Lock bar position", false, changed: QuickbarService.Relayout,
@@ -88,9 +93,8 @@ internal static class QuickbarKnobs
         Bars = G.Toggle("bars", "Side background bars", true, Tier.Advanced,
                         help: "Draws dark bars filling the space beside the stock quickbar and below chat.",
                         changed: QuickbarService.LayoutChanged).AllowServer();
-        X = G.Slider("x", "x", 0f, RectMax, 1f, 0f, tier: Tier.Hidden);
-        Y = G.Slider("y", "y", 0f, RectMax, 1f, 0f, tier: Tier.Hidden);
-        Placed = G.Toggle("placed", "placed", false, Tier.Hidden);
+        Placement = new WindowPlacement(G);
+        X = Placement.X; Y = Placement.Y; Placed = Placement.Placed;
     }
 
     /// <summary>The alignment <see cref="Align"/> stores.</summary>

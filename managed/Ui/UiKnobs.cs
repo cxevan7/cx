@@ -22,12 +22,16 @@ internal static class UiKnobs
     /// <summary><see cref="HoverFocus"/> is read by <see cref="UiHost"/>; the two snapping toggles and
     /// <see cref="GridPx"/> are applied to <c>ChatWindow</c>'s snap statics by the quickbar tick.</summary>
     internal static readonly Knob<bool> HoverFocus, Snap, EdgeSnap, TextEdit, Streaming, HideHudCursor;
-    /// <summary>Every CX tooltip's dwell and fade times, read live by <see cref="Tooltip"/>.</summary>
-    internal static readonly Knob<float> TipDelay, TipFadeIn, TipFadeOut;
+    /// <summary>Every CX tooltip's dwell, fade times, and background opacity, read live by <see cref="Tooltip"/>.</summary>
+    internal static readonly Knob<float> TipDelay, TipFadeIn, TipFadeOut, TipOpacity;
     /// <summary>Draw tooltips on stock game windows with CX's own tooltip box instead of the built-in bubble.</summary>
     internal static readonly Knob<bool> StockTips;
     /// <summary>The one look every CX window follows (<see cref="Theme"/>); a server may hold both.</summary>
-    internal static readonly Knob<string> Look, Palette;
+    internal static readonly Knob<string> Look, Palette, MotionKnob;
+    /// <summary>Animate a fullscreen radial sweep when switching window style or colour palette.</summary>
+    internal static readonly Knob<bool> Transition, Sounds;
+    /// <summary>Settings panel (<see cref="KnobPanel"/>) scale and background opacity.</summary>
+    internal static readonly Knob<float> SettingsScale, SettingsOpacity;
     /// <summary>The custom palette's colour per <see cref="Role"/>, index-aligned; editable while <see cref="Palette"/> is custom.</summary>
     internal static readonly Knob<uint>[] CustomRgb;
     /// <summary>The id the custom palette saves under (<c>cxpal_&lt;id&gt;</c>).</summary>
@@ -47,6 +51,15 @@ internal static class UiKnobs
                              parse: v => (Theme.ValidId(v), v),
                              help: "Colour scheme used by the Flat colour style. Choose a built-in set, Custom to edit colours below, or a palette file from your override folder or server.",
                              changed: Theme.Apply).AllowServer();
+        Transition = G.Toggle("transition", "Theme transition", true,
+                              help: "Animates a radial sweep across the screen when switching window style or colour palette.",
+                              changed: static () => { if (!Transition.V) ThemeTransition.Cancel(); }).AllowServer();
+        Sounds = G.Toggle("sounds", "UI sound effects", true,
+                          help: "Plays classic interface click, toggle, and window open/close sounds across CX windows.").AllowServer();
+        MotionKnob = G.Dropdown("motion", "UI animations", new[] { UiMotion.Full, UiMotion.Crisp, UiMotion.Off }, UiMotion.Crisp,
+                                new[] { "Full", "Crisp", "Off" },
+                                help: "Controls UI glides, fades, and smooth scrolling. Crisp snaps tightly; Off disables UI motion for an instant classic feel.",
+                                changed: UiMotion.SyncToRust).AllowServer();
 
         G.Accordion("Custom palette");
         G.Button("customfrom", "Copy from previous palette", PaletteShare.StartFromPrevious, Tier.User,
@@ -91,6 +104,10 @@ internal static class UiKnobs
         G.Section("Windows");
         EdgeSnap = G.Toggle("edgesnap", "Snap to screen edges", true,
                             help: "Dragged CX windows snap cleanly to screen edges and to each other.").AllowServer();
+        SettingsScale = G.Slider("settingsscale", "Settings panel scale", 0.75f, 2f, 0.05f, 1f, "x",
+                                 help: "Scales the CX Settings panel relative to the game's UI scale.").AllowServer();
+        SettingsOpacity = G.Slider("settingsopacity", "Settings panel opacity", 0.25f, 1f, 0.05f, 0.97f, "",
+                                   help: "Background opacity of the CX Settings panel.").AllowServer();
         HideHudCursor = G.Toggle("hidehudcursor", "Hide cursor with HUD", false, changed: RustHost.MouseLookSyncAction,
                                  help: "Hides the mouse cursor when you toggle the HUD off with H. Reappears automatically in dialogs, menus, or when unfocused.").AllowServer();
         TextEdit = G.Toggle("textedit", "Modern text box editing", true,
@@ -110,6 +127,8 @@ internal static class UiKnobs
                              help: "How quickly a tooltip fades in. Set to 0 to appear instantly.").AllowServer();
         TipFadeOut = G.Slider("tipfadeout", "Tooltip fade-out", 0f, 1f, 0.01f, Tooltip.FadeOutSec, "s", Tier.Advanced,
                               help: "How quickly a tooltip fades out when the pointer leaves. Set to 0 to hide instantly.").AllowServer();
+        TipOpacity = G.Slider("tipopacity", "Tooltip opacity", 0.5f, 1f, 0.05f, 0.98f, "", Tier.Advanced,
+                              help: "Background opacity of CX tooltips.").AllowServer();
 
         G.Place("Graphics", "Renderer & Quality", 601, "Game UI & console");
         Streaming = G.Toggle("streaming", "Show loading progress bar", true,
@@ -169,11 +188,16 @@ internal static class UiCategory
         foreach (string dead in new[] { "/np", "/ct", "/qbar", "/compass" }) check.Expect(!live.Knows(dead), $"{dead} is gone");
         check.Expect(KnobGroup.Find("ui.look") is Knob<string> { Default: Theme.LookNative } && KnobGroup.Find("ui.palette") is Knob<string> { Default: "slate" },
           "ui.look and ui.palette bind with their defaults");
+        check.Expect(KnobGroup.Find("ui.transition") == UiKnobs.Transition && UiKnobs.Transition.Default && UiKnobs.Transition.Tier == Tier.User,
+          "ui.transition is a User toggle defaulting on");
         check.Expect(KnobGroup.Find("ui.stocktips") == UiKnobs.StockTips && !UiKnobs.StockTips.Default && UiKnobs.StockTips.Tier == Tier.User,
           "ui.stocktips is a User toggle defaulting off");
         Theme.SelfCheck(log);
+        ThemeTransition.SelfCheck(log);
         PaletteText.SelfCheck(log);
         NativeChrome.SelfCheck(log);
+        UiSound.SelfCheck(log);
+        UiMotion.SelfCheck(log);
         log.Info(check.Ok ? "UiCategory.SelfCheck: passed" : "UiCategory.SelfCheck: FAILED");
     }
 }

@@ -52,8 +52,11 @@ internal static unsafe partial class Weather
     /// <summary>cx.snow.stride: creature <paramref name="id"/>'s new footfall with its body at <paramref name="body"/>;
     /// <paramref name="wide"/> is its widest foot lobe's half-width, <paramref name="span"/> how far out its widest-set
     /// foot reaches (0 for a stand-in stamp).</summary>
-    private static void StridePoint(uint id, Vector2 body, float now, bool open, float wide, float span)
+    private static void StridePoint(uint id, Vector3 feet, float now, bool open, float wide, float span)
     {
+        Vector2 body = new(feet.X, feet.Y);
+        // a plugin's presses inside this stride sit at its feet, as the prints do (TrackTexel.FootZ)
+        _strideZ = feet.Z;
         int point = SnowHost.Stride;
         if (!HookPoints.Hooked(point)) return;
         Vector2 focus = FrameInputs.HasFocus ? new Vector2(FrameInputs.Focus.X, FrameInputs.Focus.Y) : body;
@@ -67,12 +70,15 @@ internal static unsafe partial class Weather
         HookPoints.After(point, &ctx);
     }
 
+    /// <summary>The height of the feet whose stride is being handed to plugins.</summary>
+    private static float _strideZ;
+
     /// <summary>A plugin's press of texel (<paramref name="gx"/>, <paramref name="gy"/>): false when there is no field.</summary>
     internal static bool PluginPress(int gx, int gy, float d, float now, Vector2 focus)
     {
         TrackTexel[]? t = _track;
         if (t == null || !Tracks.V) return false;
-        return Press(t, gx, gy, d, now, 1f / TrackFill.V, focus, ref _trackLo, ref _trackHi);
+        return Press(t, gx, gy, d, now, 1f / TrackFill.V, focus, _strideZ, ref _trackLo, ref _trackHi);
     }
 
     /// <summary>A plugin's stamp from <paramref name="a"/> to <paramref name="b"/> widens the drawn box.</summary>
@@ -96,23 +102,27 @@ internal static unsafe partial class Weather
     /// <summary>One texel of a stamp: it takes depth <paramref name="d"/> where that is at least as deep as what it still
     /// shows of the same tile repeat, or where another repeat's print it holds has faded or lies farther from
     /// <paramref name="focus"/>. The rows touched widen <paramref name="lo"/>..<paramref name="hi"/>; true when it took it.</summary>
-    internal static bool Press(TrackTexel[] t, int gx, int gy, float d, float now, float rate, Vector2 focus, ref int lo, ref int hi)
+    internal static bool Press(TrackTexel[] t, int gx, int gy, float d, float now, float rate, Vector2 focus, float footZ, ref int lo, ref int hi)
     {
         const float tpm = TrackSize / TrackPeriodM;
         if (d <= 0.01f) return false;
         int tx = FloorDiv(gx), ty = FloorDiv(gy);
-        int lx = gx - tx * TrackSize, ly = gy - ty * TrackSize;
-        Span<TrackTexel> row = t.AsSpan(ly * TrackSize, TrackSize);
-        ref TrackTexel e = ref row[lx];
-        if (d < TexelShows(in e, tx, ty, now, rate)) return false;
-        if ((e.TileX != tx || e.TileY != ty) && TexelShows(in e, (int)e.TileX, (int)e.TileY, now, rate) > 0f)
+        if ((uint)(tx + TrackTileBias) > TrackTileMask || (uint)(ty + TrackTileBias) > TrackTileMask) return false;
+        ref TrackTexel e = ref TexelAt(t, gx, gy, tx, ty);
+        if (d < TexelShows(in e, tx, ty, footZ, now, rate)) return false;
+        if (e.Depth > 0f)
         {
-            Vector2 held = new(((int)e.TileX * TrackSize + gx - tx * TrackSize + 0.5f) / tpm,
-                               ((int)e.TileY * TrackSize + gy - ty * TrackSize + 0.5f) / tpm);
-            Vector2 mine = new((gx + 0.5f) / tpm, (gy + 0.5f) / tpm);
-            if (Vector2.DistanceSquared(held, focus) <= Vector2.DistanceSquared(mine, focus)) return false;
+            UnpackTag(e.Tag, out int oldTx, out int oldTy, out _);
+            bool sameLayer = oldTx == tx && oldTy == ty && MathF.Abs(e.FootZ - footZ) <= TrackZTol;
+            if (!sameLayer && TexelShows(in e, oldTx, oldTy, e.FootZ, now, rate) > 0f)
+            {
+                Vector2 held = new((oldTx * TrackSize + gx - tx * TrackSize + 0.5f) / tpm, (oldTy * TrackSize + gy - ty * TrackSize + 0.5f) / tpm);
+                Vector2 mine = new((gx + 0.5f) / tpm, (gy + 0.5f) / tpm);
+                if (Vector2.DistanceSquared(held, focus) <= Vector2.DistanceSquared(mine, focus)) return false;
+            }
         }
-        e = new TrackTexel { Depth = d, Stamp = now, TileX = tx, TileY = ty };
+        // a plugin presses snow: its furrow is the weather snow's kind
+        e = new TrackTexel { Depth = d, Stamp = now, Tag = PackTag(tx, ty, PrintKind.WeatherSnow), FootZ = footZ };
         lo = Math.Min(lo, gy); hi = Math.Max(hi, gy);
         return true;
     }
@@ -123,9 +133,9 @@ internal static unsafe partial class Weather
     {
         var t = new TrackTexel[TrackSize * TrackSize];
         int lo = int.MaxValue, hi = int.MinValue;
-        bool first = Press(t, 10, 12, 0.5f, 1f, 0.01f, Vector2.Zero, ref lo, ref hi);
-        bool shallower = Press(t, 10, 12, 0.3f, 1f, 0.01f, Vector2.Zero, ref lo, ref hi);
-        bool deeper = Press(t, 10, 12, 0.7f, 1f, 0.01f, Vector2.Zero, ref lo, ref hi);
+        bool first = Press(t, 10, 12, 0.5f, 1f, 0.01f, Vector2.Zero, 2f, ref lo, ref hi);
+        bool shallower = Press(t, 10, 12, 0.3f, 1f, 0.01f, Vector2.Zero, 2f, ref lo, ref hi);
+        bool deeper = Press(t, 10, 12, 0.7f, 1f, 0.01f, Vector2.Zero, 2f, ref lo, ref hi);
         check.Expect(first && !shallower && deeper && lo == 12 && hi == 12 && t.AsSpan(12 * TrackSize, TrackSize)[10].Depth == 0.7f,
             "a texel takes a press, keeps it over a shallower one and gives it to a deeper one, and marks its row");
     }

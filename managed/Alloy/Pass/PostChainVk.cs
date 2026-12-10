@@ -20,6 +20,7 @@ internal static unsafe partial class PostChainVk
     private sealed class ResolveLocs
     {
         public int SkyBand = -1, InvVp = -1, Eye = -1, VFog = -1, VFogVp = -1, GlowUv = -1;
+        public int LutScale = -1, LutBias = -1, LutPrevScale = -1, LutPrevBias = -1;
     }
 
     /// <summary>The resolve's per-pass scalars, pushed rather than staged: the sky's gates and what tells it, the bloom strength,
@@ -151,6 +152,7 @@ internal static unsafe partial class PostChainVk
         ["uBloom"] = TextureSlots.PostBloom, ["uDepth"] = TextureSlots.PostDepth, ["uOverlay"] = TextureSlots.PostOverlay,
         ["uHist"] = TextureSlots.PostHist, ["uVel"] = TextureSlots.PostVel, ["uMask"] = TextureSlots.PostHdr,
         ["uReact"] = TextureSlots.PostReact, ["uWx"] = TextureSlots.PostWx, ["uGlow"] = TextureSlots.PostGlow,
+        ["uLut"] = TextureSlots.PostLut, ["uLutPrev"] = TextureSlots.PostLutPrev,
         ["texFBColor"] = TextureSlots.PostHdr, ["texFBDepth"] = TextureSlots.PostDepth,
     };
 
@@ -162,7 +164,7 @@ internal static unsafe partial class PostChainVk
                                            ImageId Mask = default, ImageId Edges = default, ImageId Area = default,
                                            ImageId Search = default, ImageId Weights = default,
                                            BufferBinding Storage = default, ImageId React = default, ImageId Wx = default,
-                                           ImageId Glow = default);
+                                           ImageId Glow = default, ImageId Lut = default, ImageId LutPrev = default);
 
     /// <summary>What the resolve tells sky from scene by: the world depth, sky where it is 0, or (<paramref name="Cover"/>)
     /// a sky coverage from 0 to 1 laid on the colour it grades. <paramref name="Fogged"/>: the fog already lies on bare sky.</summary>
@@ -193,7 +195,8 @@ internal static unsafe partial class PostChainVk
     /// <paramref name="load"/> is <see cref="LoadOp.DontCare"/> only where <paramref name="rect"/> is the whole of <paramref name="into"/>: a rect inside a larger target needs the clear for its margin.</summary>
     internal static bool Record(VkBackend vk, CommandList cl, ImageId hdr, SkyInput sky, GlowInput glow, ImageId into, bool last,
                                 int* viewport, int* rect, ImageId vel, ExtenderLog log, LoadOp load = LoadOp.Clear,
-                                float gamma = PostStack.EngineGamma, float vibrance = 0f, bool upscaled = false)
+                                float gamma = PostStack.EngineGamma, float vibrance = 0f, bool upscaled = false,
+                                LutPass.LutBind? lutOverride = null)
     {
         if (!Ensure(vk, log)) return false;
         PostVkState s = _s;
@@ -214,18 +217,25 @@ internal static unsafe partial class PostChainVk
         }
 
         ResolveLocs r = s.R;
-        Matrix4x4 invVp = AlloyRenderer.SkyInvVp;
+        LutPass.LutBind lut = lutOverride ?? LutPass.PrepareVk(vk, LutPass.NowSec, log);
+        Matrix4x4 skyInvVp = AlloyRenderer.SkyInvVp;
+        bool hasSky = skyInvVp != default;
+        Matrix4x4 invVp = hasSky ? skyInvVp : AlloyRenderer.MainInvVp;
         Vector3 eye = AlloyRenderer.EyePos;
         Open(s.Resolve!);
-        LooseBlock.Set(r.SkyBand, FrameInputs.FogOn && invVp != default ? SceneFog.SkyBand : 0f);
+        LooseBlock.Set(r.SkyBand, FrameInputs.FogOn && hasSky ? SceneFog.SkyBand : 0f);
         LooseBlock.Set(r.InvVp, invVp);
         LooseBlock.Set(r.Eye, [eye.X, eye.Y, eye.Z]);
         FogVolume.Upload(r.VFog, r.VFogVp, capture: false);
         LooseBlock.Set(r.GlowUv, glow.Uv);
+        LooseBlock.Set(r.LutScale, lut.CurScaleW);
+        LooseBlock.Set(r.LutBias, lut.CurBias);
+        LooseBlock.Set(r.LutPrevScale, lut.PrevScaleW);
+        LooseBlock.Set(r.LutPrevBias, lut.PrevBias);
         var push = new ResolvePush
         {
-            SkyRaw = Post.SkyRaw.V && invVp != default ? 1 : 0,
-            SkyBare = invVp == default ? 1 : 0,
+            SkyRaw = Post.SkyRaw.V && hasSky ? 1 : 0,
+            SkyBare = hasSky ? 0 : 1,
             SkyCover = sky.Cover ? 1 : 0,
             SkyFogged = sky.Fogged ? 1 : 0,
             OverlayOn = StageResources.VkOverlay.IsNull ? 0 : 1,
@@ -251,7 +261,8 @@ internal static unsafe partial class PostChainVk
         cl.PushConstants(VkGlsl.PushTailAt, System.Runtime.InteropServices.MemoryMarshal.AsBytes(new ReadOnlySpan<ResolvePush>(in push)));
         // the velocity viz rides the bloom input: the two views are exclusive by construction
         Draw(cl, s.Resolve!, FormatOf(into), Blend.None, into, load, new Rect(rect[0], rect[1], rect[2], rect[3]), at,
-             new Inputs(hdr, motion && !vel.IsNull ? vel : bloom ? s.Bloom[0] : default, sky.Image, Glow: glow.Layer), log);
+             new Inputs(hdr, motion && !vel.IsNull ? vel : bloom ? s.Bloom[0] : default, sky.Image, Glow: glow.Layer,
+                        Lut: lut.Cur, LutPrev: lut.Prev), log);
         cl.EndLabel();
         if (!s.Said)
         {
@@ -411,8 +422,8 @@ internal static unsafe partial class PostChainVk
         PostVkState s = _s;
         Span<ImageBinding> img = stackalloc ImageBinding[SampledMax];
         Span<ImageBinding> sti = stackalloc ImageBinding[(int)StageResources.DrawImgUnits];
-        (int n, int ns, bool engine) = Images(p, in t, img, sti);
-        Span<BufferBinding> ubo = stackalloc BufferBinding[2];
+        (int n, int ns, bool engine, bool impulses) = Images(p, in t, img, sti);
+        Span<BufferBinding> ubo = stackalloc BufferBinding[3];
         int nu = 0;
         if (p.Block.Length > 0) ubo[nu++] = new(UboSlots.Loose, s.Ubo, at, p.Block.Length);
         if (engine)
@@ -425,6 +436,11 @@ internal static unsafe partial class PostChainVk
                 return false;
             }
             ubo[nu++] = new(UboSlots.Engine, arena, e, len);
+        }
+        if (impulses)
+        {
+            BufferId impBuf = AlloyRenderer.VkImpulsesBuf();
+            if (!impBuf.IsNull) ubo[nu++] = new(UboSlots.Impulses, impBuf);
         }
         ReadOnlySpan<ColorAttachment> colors = [new(into, 0, 0, load, StoreOp.Store, new Vector4(0f, 0f, 0f, 1f))];
         cl.BeginRenderPass(new RenderPassDesc(colors));
@@ -442,17 +458,18 @@ internal static unsafe partial class PostChainVk
     private const int SampledMax = (int)VkBackend.SampledSlots;
 
     /// <summary>The set-0 images <paramref name="p"/> declares, bound by role into <paramref name="img"/> (sampled) and
-    /// <paramref name="sti"/> (storage), and whether it reads the engine block.</summary>
-    internal static (int Sampled, int Storage, bool Engine) Images(GuiVkProg p, in Inputs t, Span<ImageBinding> img,
-                                                                  Span<ImageBinding> sti)
+    /// <paramref name="sti"/> (storage), and whether it reads the engine or impulses uniform block.</summary>
+    internal static (int Sampled, int Storage, bool Engine, bool Impulses) Images(GuiVkProg p, in Inputs t, Span<ImageBinding> img,
+                                                                                   Span<ImageBinding> sti)
     {
         PostVkState s = _s;
         int n = 0, ns = 0;
-        bool engine = false;
+        bool engine = false, impulses = false;
         foreach (VkOpaque o in p.Opaques)
         {
             if (o.Set != 0) continue;
             engine |= o.Kind == VkBindKind.UniformBlock && o.Binding == UboSlots.Engine;
+            impulses |= o.Kind == VkBindKind.UniformBlock && o.Binding == UboSlots.Impulses;
             if (o.Kind == VkBindKind.StorageImage && ns < sti.Length && StageResources.VkImageFor(p.StageBinds, o.Binding, true) is { } w)
                 sti[ns++] = w;
             if (o.Kind != VkBindKind.Sampled || n == img.Length) continue;
@@ -469,6 +486,8 @@ internal static unsafe partial class PostChainVk
                 "uReact" => (t.React, s.Linear),
                 "uWx" => (t.Wx, s.Linear),
                 "uGlow" => (t.Glow, s.Linear),
+                "uLut" => (t.Lut, s.Linear),
+                "uLutPrev" => (t.LutPrev, s.Linear),
                 "uMask" => (t.Mask, s.Linear),
                 "uEdges" => (t.Edges, s.Linear),
                 "uArea" => (t.Area, s.Linear),
@@ -481,7 +500,7 @@ internal static unsafe partial class PostChainVk
             if (i.IsNull) i = o.Type == "sampler3D" ? AlloyRenderer.VkStandIn3D : AlloyRenderer.VkStandIn2D;
             img[n++] = new ImageBinding(o.Binding, i, smp);
         }
-        return (n, ns, engine);
+        return (n, ns, engine, impulses);
     }
 
     /// <summary>Off-device: a post program that declares twenty samplers draws with all twenty bound, the bloom's
@@ -494,7 +513,7 @@ internal static unsafe partial class PostChainVk
         var p = new GuiVkProg { Opaques = new VkOpaque[20] };
         for (uint i = 0; i < 20; i++) p.Opaques[i] = new VkOpaque($"uContent{i}", "sampler2D", 0, i, VkBindKind.Sampled);
         Span<ImageBinding> img = stackalloc ImageBinding[SampledMax];
-        (int n, _, _) = Images(p, new Inputs(default), img, default);
+        (int n, _, _, _) = Images(p, new Inputs(default), img, default);
         check.Expect(n == 20 && img[19].Slot == 19, $"a post program's twenty samplers are all bound, not {n}");
         const int guaranteed = 128;
         int floor = BloomGroupFor(guaranteed), seated = BloomGroupFor(1024);
@@ -701,6 +720,8 @@ internal static unsafe partial class PostChainVk
             ResolveLocs r = s.R;
             r.SkyBand = p.Loc("uSkyBand"); r.InvVp = p.Loc("uInvVP"); r.Eye = p.Loc("uEyePos");
             r.VFog = p.Loc("uVFog"); r.VFogVp = p.Loc("uVFogVp"); r.GlowUv = p.Loc("uGlowUv");
+            r.LutScale = p.Loc("uLutScale"); r.LutBias = p.Loc("uLutBias");
+            r.LutPrevScale = p.Loc("uLutPrevScale"); r.LutPrevBias = p.Loc("uLutPrevBias");
         }, log, ResolveTail());
         s.ResolveStock = resolveStock && ShaderResource.Override(PostChain.ShdResolveFs, null) == null;
         s.Failed = s.Down == null || s.Up == null || s.Resolve == null || s.Ubo.IsNull;

@@ -12,12 +12,12 @@ internal static class InventoryKnobs
     internal static readonly KnobGroup G;
     internal static readonly Knob<bool> Enabled, DragDrop, Search, Kilograms, AboveNui, Placed, TakeAll, DragScroll;
     internal static readonly Knob<string> Mode;
-    internal static readonly Knob<float> Size, X, Y;
+    internal static readonly Knob<float> Size, Opacity, X, Y;
     internal static readonly TextStyle Text;
+    internal static readonly WindowPlacement Placement;
 
     /// <summary>The <see cref="Mode"/> values: vanilla page tabs, or one view scrolling through every page.</summary>
     internal const string ModeTabbed = "tabbed", ModeScrolled = "scrolled";
-    private const float RectMax = 16384f;
 
     static InventoryKnobs()
     {
@@ -30,6 +30,8 @@ internal static class InventoryKnobs
         Size = G.Slider("size", "Window scale", 0.75f, 3f, 0.05f, 1f, "x",
                         help: "Scales the inventory window relative to your UI size. Automatically shrinks to fit on screen.",
                         changed: InventoryService.Relayout).AllowServer();
+        Opacity = G.Slider("opacity", "Background opacity", 0.25f, 1f, 0.05f, 0.97f, "",
+                           help: "Background opacity of the inventory and container windows.").AllowServer();
         Mode = G.Dropdown("mode", "Page layout", new[] { ModeTabbed, ModeScrolled }, ModeScrolled, new[] { "Tabs", "Scroll" },
                           help: "Tabs matches the classic page tabs. Scroll combines all pages into one continuous scrollable view with page dividers.",
                           changed: InventoryService.Relayout).AllowServer();
@@ -51,8 +53,7 @@ internal static class InventoryKnobs
                              help: "Shows item weight in kilograms in tooltips (1 lb = 0.45 kg) while keeping pounds on the main window.").AllowServer();
         G.Section("Text");
         Text = new TextStyle(G, "the inventory", sized: false, changed: InventoryService.Relayout, tier: Tier.ChatOnly);
-        X = G.Slider("x", "x", 0f, RectMax, 1f, 0f, tier: Tier.Hidden);
-        Y = G.Slider("y", "y", 0f, RectMax, 1f, 0f, tier: Tier.Hidden);
-        Placed = G.Toggle("placed", "placed", false, Tier.Hidden);
+        Placement = new WindowPlacement(G);
+        X = Placement.X; Y = Placement.Y; Placed = Placement.Placed;
     }
 }

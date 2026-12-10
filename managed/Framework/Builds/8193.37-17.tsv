@@ -131,6 +131,7 @@ offset	CClientExoAppInternal	playerCreatureId	0x48	0x48	# InternalPlayerCreature
 offset	CClientExoAppInternal	netLayer	0x18	0x18	# InternalNetLayer
 offset	CClientExoAppInternal	loadscreen	0x448	0x448	# InternalLoadscreen (CX-100)
 offset	CGuiAreaLoadscreen	statusBar	0x130	0x120	# LoadscreenStatusBar (CX-100)
+offset	CGuiAreaLoadscreen	waitingForPlayer	0x2e8	0x2e0	# LoadscreenWaitingForPlayer
 offset	CNWCModule	hour	0x16c	0x16c	# ModuleHour
 offset	CNWCModule	minutesPerHour	0x15c	0x15c	# ModuleMinutesPerHour
 offset	CGuiInGameChatPrompt	shown	0x230	0x200	# ChatPromptShown
@@ -147,6 +148,7 @@ offset	CGuiInGame	quickbar	0x60	0x60	# InGameGuiQuickbar
 offset	CGuiInGame	dialog	0x70	0x70	# InGameGuiDialog
 offset	CGuiInGame	chatWindow	0x8	0x8	# InGameGuiChatWindow
 offset	CGuiInGame	optionsPanel	0xd8	0xd8	# InGameGuiOptionsPanel
+offset	CGuiInGame	fadePanel	0xe0	0xe0	# InGameGuiFadePanel
 offset	CGuiPanel	state	0xb8	0xb0	# GuiPanelState
 offset	CClientExoAppInternal	quickChat	0x178	0x178	# InternalQuickChat (CX-780)
 offset	CQuickChat	current	0x8	0x8	# QuickChatCurrent
@@ -382,6 +384,7 @@ offset	CNWMessage	cursor	0x44	0x44	# MsgCursor
 offset	CNWRules	twoDimArrays	0x130	0x130	# RulesTwoDimArrays
 offset	CTwoDimArrays	placeables	0x140	0x140	# TwoDimPlaceables
 offset	CTwoDimArrays	appearance	0x100	0x100	# TwoDimAppearance
+offset	CTwoDimArrays	surfaceMat	0x110	0x110	# TwoDimSurfaceMat
 offset	CTwoDimArrays	footstepSounds	0x200	0x200	# TwoDimFootstepSounds
 offset	CTwoDimArrays	visualEffects	0x280	0x280	# TwoDimVisualEffects
 offset	CTwoDimArrays	cloakModel	0x1d8	0x1d8	# TwoDimCloakModel
@@ -811,6 +814,7 @@ rva	_ZN11CNWCMessage41SendPlayerToServerDeviceAdvertisePropertyERK10CExoStringi	
 rva	_ZN11CNWCMessage33SendPlayerToServerArea_AreaLoadedEv	0x7ba050	# SendAreaLoaded
 rva	_ZN8CNWCArea7SetTileEP8CNWCTileiii	0x7e6040	# AreaSetTile
 rva	_ZN13CClientExoApp12StartLoadBarEiPKci	0x6acd20	# StartLoadBar
+rva	_ZN18CGuiAreaLoadscreen6UpdateEf	0x837a30	# LoadscreenUpdate
 rva	_ZN8CNWCArea8LoadAreaEP10CAurCameraP18CGuiAreaLoadscreen	0x7dba70	# AreaLoadArea
 rva	_ZN8CNWCArea24AddPlaceableObjectStaticEjt6VectorS0_	0x7d95a0	# AreaAddPlaceableStatic
 rva	_ZN13CClientExoApp13GetNWCMessageEv	0x6abf90	# GetNWCMessage
@@ -912,6 +916,9 @@ rva	_ZN8CNWCArea14TestDirectLineEP12CNWCCreature6VectorS2_ffi	0x7e6a20	# TestDir
 rva	_ZN12CNWCCreature12SetWayPointsEtP6Vector	0x80b0d0	# CreatureSetWayPoints
 rva	_ZN10CNWCObject12SetAnimationEt	0x764300	# ObjSetAnimation
 rva	_ZN11CNWCMessage41HandleServerToPlayerCreatureUpdate_UpdateEjj	0x781e80	# HandleServerToPlayerCreatureUpdate_Update
+rva	_ZN10CNWCObject10FadeObjectEv	0x762e40	# ObjFadeObject
+rva	_ZN13CNWCPlaceable14UpdateWalkMeshEv	0x871fb0	# PlaceableUpdateWalkMesh
+rva	_ZN15CClientAIMaster17NoCreaturesOnLineEffffjf	0x767740	# AiMasterNoCreaturesOnLine
 rva	_ZN8CNWCArea22ClearLineOfSightOneWayE6VectorS0_PS0_	0x7da6d0	# ClearLineOfSightOneWay
 rva	_ZN10CGuiInGame9ToggleOffEv	0x6fc6f0	# GuiInGameToggleOff
 rva	_ZN10CGuiInGame11UnToggleOffEv	0x6fc900	# GuiInGameUnToggleOff
@@ -1242,6 +1249,10 @@ offset	NkUserFont	width	0x10	0x10	# NkFontWidth
 offset	NkCommandImage	color	0x30	0x30	# NkCmdImageColor
 offset	CallBack	seamName	0x0	0x0	# SeamCallBackName
 offset	CNWCPlaceable	bodyBag	0x1dc	0x1bc	# PlaceableBodyBag
+offset	CNWCPlaceable	staticObjectIndex	0x1e0	0x1c0	# PlaceableStaticObjectIndex
+offset	CClientAIMaster	aiObjects	0x8	0x8	# AiMasterObjects
+offset	CClientAIMaster	aiCount	0x10	0x10	# AiMasterCount
+offset	CClientAIMaster	aiCursor	0x18	0x18	# AiMasterCursor
 offset	CNWCPlaceable	locked	0x1bc	0x19c	# PlaceableLocked
 offset	CNWCPlaceable	trapShown	0x1c0	0x1a0	# PlaceableTrapShown
 offset	CNWCDoor	locked	0x1a4	0x184	# DoorLocked

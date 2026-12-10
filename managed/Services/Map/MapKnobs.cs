@@ -11,16 +11,16 @@ internal static class MapKnobs
     internal const string LabelBelow = "below", LabelAbove = "above";
     internal const string ClockLocal = "local", ClockServer = "server", ClockModule = "module", ClockOff = "off";
     internal const string AnimWave = "wave", AnimFade = "fade", AnimOff = "off";
-    private const float RectMax = 16384f;
 
     internal static readonly KnobGroup G;
     internal static readonly Knob<bool> Enabled, Minimap, Rotate, Lock, ClickThrough;
     internal static readonly Knob<bool> Coords, Transitions, Trail, Grid, EdgeIndicators, ClickWalk, AboveNui;
     internal static readonly Knob<string> Shape, LabelPos, Clock, Anim, MinimapKey;
-    internal static readonly Knob<float> MinimapSize, MinimapZoom, Opacity, MoveFade;
+    internal static readonly Knob<float> MinimapSize, MinimapZoom, Opacity, MoveFade, Scale, FullOpacity;
     internal static readonly TextStyle Text;
 
     // Hidden persisted window geometry & drawer state
+    internal static readonly WindowPlacement FullPlacement, MinimapPlacement;
     internal static readonly Knob<float> X, Y, W, H, MmX, MmY, FullZoom;
     internal static readonly Knob<bool> Placed, MmPlaced, Sidebar;
 
@@ -86,18 +86,19 @@ internal static class MapKnobs
         ClickWalk = G.Toggle("clickwalk", "Ctrl+Click to walk on map", true, Tier.Advanced,
             help: "Allows Ctrl+Clicking (or right-click Walk Here) on the map to walk toward that point.").AllowServerDisableOnly();
         AboveNui = G.Toggle("abovenui", Window.AboveNuiLabel, false, help: Window.AboveNuiHelp).AllowServer();
+        Scale = G.Slider("scale", "Full map scale", 0.75f, 2f, 0.05f, 1f, "x",
+            help: "Scales the full area map window chrome and controls relative to the game's UI scale.",
+            changed: MapService.Relayout).AllowServer();
+        FullOpacity = G.Slider("fullopacity", "Full map opacity", 0.25f, 1f, 0.05f, 0.97f, "", Tier.Advanced,
+            help: "Background opacity of the full area map and pin editor windows.").AllowServer();
 
         G.Section("Text");
         Text = new TextStyle(G, "the area map", sized: false, changed: MapService.Relayout, tier: Tier.ChatOnly);
 
-        X = G.Slider("x", "x", 0f, RectMax, 1f, 0f, tier: Tier.Hidden);
-        Y = G.Slider("y", "y", 0f, RectMax, 1f, 0f, tier: Tier.Hidden);
-        W = G.Slider("w", "w", 360f, RectMax, 1f, 700f, tier: Tier.Hidden);
-        H = G.Slider("h", "h", 300f, RectMax, 1f, 540f, tier: Tier.Hidden);
-        Placed = G.Toggle("placed", "placed", false, Tier.Hidden);
-        MmX = G.Slider("mm_x", "mm_x", 0f, RectMax, 1f, 0f, tier: Tier.Hidden);
-        MmY = G.Slider("mm_y", "mm_y", 0f, RectMax, 1f, 0f, tier: Tier.Hidden);
-        MmPlaced = G.Toggle("mm_placed", "mm_placed", false, Tier.Hidden);
+        FullPlacement = new WindowPlacement(G, sized: true, defaultW: 700f, defaultH: 540f, minW: 380f, minH: 300f);
+        X = FullPlacement.X; Y = FullPlacement.Y; W = FullPlacement.W!; H = FullPlacement.H!; Placed = FullPlacement.Placed;
+        MinimapPlacement = new WindowPlacement(G, prefix: "mm_");
+        MmX = MinimapPlacement.X; MmY = MinimapPlacement.Y; MmPlaced = MinimapPlacement.Placed;
         Sidebar = G.Toggle("sidebar", "sidebar", false, Tier.Hidden);
         FullZoom = G.Slider("zoom", "zoom", 0f, 16f, 0.1f, 0f, tier: Tier.Hidden);
     }

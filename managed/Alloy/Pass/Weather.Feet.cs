@@ -86,14 +86,21 @@ internal static unsafe partial class Weather
         {
             wide = MathF.Max(wide, f.Wide);
             span = MathF.Max(span, MathF.Abs(f.Across - across) + f.Wide);
-            if (!f.Down || !s.Open) continue;
+            if (!f.Down) continue;
             Vector2 at = h * f.Along + new Vector2(h.Y, -h.X) * f.Across;
-            pressed |= PressInto(at, h, now, PrintShape.Pad(f.Len, f.Wide));
-            if (!splashed) { ThrowSplash(new Vector3(at, f.Low), now); splashed = true; }
+            Vector3 footPos = new(at, f.Low);
+            int surf = SurfaceAt(s.AreaPtr, footPos, s.Surface);
+            PrintKind kind = ResolvePrintKind(s.Open, surf, AlloyRenderer.FootprintOverrideAt(footPos));
+            if (kind != PrintKind.None)
+            {
+                PrintShape pad = PrintShape.Pad(f.Len, f.Wide);
+                pressed |= PressInto(at, f.Low, h, now, in pad, kind);
+            }
+            if (s.Open && !splashed) { ThrowSplash(footPos, now); splashed = true; }
         }
         if (pressed) _prints++;
         // a four-legged stance hands over its full span, so a wading body ploughs as wide as its widest-set foot
-        StridePoint(s.Id, new Vector2(s.At.X, s.At.Y), now, s.Open, wide, span);
+        StridePoint(s.Id, s.At, now, s.Open, wide, span);
         return true;
     }
 

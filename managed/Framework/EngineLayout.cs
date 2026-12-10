@@ -542,6 +542,10 @@ public static unsafe partial class EngineLayout
     /// <c>??0CGuiStatusBar@@QEAA@XZ</c>), and every load-progress call passes exactly this address to
     /// <c>CGuiStatusBar::SetStatus</c>.</summary>
     public static readonly int LoadscreenStatusBar = Field<CX.Engine.CGuiStatusBar>("CGuiAreaLoadscreen", "statusBar", embedded: true);
+    /// <summary>CGuiAreaLoadscreen -&gt; waiting-for-player flag (int). Set to 1 when <c>HandleServerToPlayerUpdate_WorkRemaining</c>
+    /// finishes loading and cleared to 0 by <c>CGuiAreaLoadscreen::Update</c> once the player creature and its gob exist,
+    /// before removing the status bar and fading out (Linux @0x76ba00 <c>+0x2e8</c>, Windows @0x140837a30 <c>+0x2e0</c>).</summary>
+    public static readonly int LoadscreenWaitingForPlayer = Field<int>("CGuiAreaLoadscreen", "waitingForPlayer");
     /// <summary>CClientExoAppInternal -&gt; CNetLayer*. <c>CClientExoApp::GetNetLayer</c> (Linux nm 0x6361a0, Windows
     /// rva 0x6abfb0, unexported: anchored in docs/windows-symbols.md) is the one-liner <c>*(*(this+8)+0x18)</c> on both builds.</summary>
     public static readonly int InternalNetLayer = Field<CX.Engine.CNetLayer>("CClientExoAppInternal", "netLayer");
@@ -601,6 +605,12 @@ public static unsafe partial class EngineLayout
     /// <c>"OPTIONS_MAIN"</c>) toggles an open panel closed, else news one here and activates it;
     /// <c>HandleOptionsPanelClose</c> nulls it before <c>CGuiPanel::Deactivate</c> deletes it.</summary>
     public static readonly int InGameGuiOptionsPanel = Field<IntPtr>("CGuiInGame", "optionsPanel");
+    /// <summary>CGuiInGame -&gt; the lazily-created <c>CGuiFadePanel*</c> driven by <c>FadeToBlack</c>,
+    /// <c>FadeFromBlack</c>, <c>StopFade</c> and <c>BlackScreen</c> (Cutscene minors 3–6), null until first used.
+    /// <c>CGuiInGame::GetFadePanel</c> (Linux @0x76df50, Windows rva 0x6f7820) caches it at +0xe0 on both builds;
+    /// <c>CGuiFadePanel</c> inherits <c>CGuiPanel</c>, so <see cref="CX.Engine.CGuiPanel.Shown"/> tracks whether the
+    /// full-screen fade quad is active.</summary>
+    public static readonly int InGameGuiFadePanel = Field<CX.Engine.CGuiPanel>("CGuiInGame", "fadePanel");
     /// <summary>CGuiPanel -&gt; state bits: 1 active, 2 hidden (<c>Hide</c>/<c>UnHide</c>), 4 force-hidden (<c>ForceVisible</c>
     /// clears both); the engine's own "shown" test is <c>== 1</c> (<c>Activate</c>'s event choice, <c>Hide</c>'s scene
     /// detach). Exported <c>Hide</c>/<c>UnHide</c>/<c>Activate</c> read it at Linux +0xb8 (@0x687160 / 0x687740 / 0x6878b0),
@@ -1373,6 +1383,8 @@ public static unsafe partial class EngineLayout
     /// the three tables <c>CNWCCreature::PlayFootstep</c> reads (Linux @0x72ff90, Windows rva 0x8057c0), the same
     /// hops on both builds.</summary>
     public static readonly int TwoDimAppearance = Field<IntPtr>("CTwoDimArrays", "appearance");
+    /// <inheritdoc cref="TwoDimAppearance"/>
+    public static readonly int TwoDimSurfaceMat = Field<IntPtr>("CTwoDimArrays", "surfaceMat");
     /// <inheritdoc cref="TwoDimAppearance"/>
     public static readonly int TwoDimFootstepSounds = Field<IntPtr>("CTwoDimArrays", "footstepSounds");
     /// <summary>CNWCObject -&gt; its <c>CNWCArea*</c>, the area <c>PlayFootstep</c> asks <c>GetSurfaceMaterial</c> (+0x30 on

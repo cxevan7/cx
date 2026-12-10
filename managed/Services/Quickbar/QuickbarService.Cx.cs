@@ -38,8 +38,10 @@ public sealed unsafe partial class QuickbarService
         public readonly object[] TipKeys = NewKeys();
         public readonly QuickbarLayout Layout = new();
         public readonly QuickbarKeys Keys = new();
-        public readonly Skin Skin = NewSkin();
-        public readonly Skin TipSkin = NativeChrome.NewSkin();
+        public readonly ThemedSkin Skin = new(
+            new SkinPart("slot", "gui_inv_bkgnd2", 4, 4, 4, 4),
+            new SkinPart("grip", "nui_windowv", 3, 3, 3, 3));
+        public readonly ThemedSkin TipSkin = new();
         /// <summary>Item currently hovered on the CX quickbar (for rich cards), and its slot screen rect.</summary>
         public uint HoveredItem = Inventory.InventoryModel.Invalid;
         public float HoverX, HoverY, HoverW, HoverH;
@@ -78,11 +80,6 @@ public sealed unsafe partial class QuickbarService
     /// <summary>The window art's nine-slice border, drawn 1:1: what a part inside the frame insets by.</summary>
     private const float FrameInset = 3f;
 
-    /// <summary>The bar's skin: the native chrome, then the inventory's cell tile per button and NUI's scrollbar trough
-    /// for the grip.</summary>
-    private static Skin NewSkin() => NativeChrome.NewSkin(
-        new SkinPart("slot", "gui_inv_bkgnd2", 4, 4, 4, 4), new SkinPart("grip", "nui_windowv", 3, 3, 3, 3));
-
     /// <summary>The CX bar owns the quickbar: the master and <c>quickbar.replace</c> on, and its hooks armed. The stock bar
     /// moves off-screen and its keys stand down; the CX bar's keys work even while it is hidden.</summary>
     internal static bool CxActive => _cx.Armed && QuickbarKnobs.Cx;
@@ -91,6 +88,9 @@ public sealed unsafe partial class QuickbarService
     internal static bool CxShowing => CxActive && !QuickbarKnobs.Hidden.V && GameGate.InGame;
 
     internal static void Relayout() => _cx.LayoutDirty = true;
+
+    /// <summary>True while the CX quickbar is being dragged by its grip, so the alignment grid shows.</summary>
+    internal static bool Placing => _cx.Moving;
 
     /// <summary>One slot is being dragged onto another: the engine hit-test gives the bar nothing meanwhile.</summary>
     internal static bool SlotDragging => _cx.SlotDrag;
@@ -195,8 +195,7 @@ public sealed unsafe partial class QuickbarService
         {
             if (!_cx.Moving) return false;
             _cx.Moving = false;
-            QuickbarKnobs.X.Set(l.X); QuickbarKnobs.Y.Set(l.Y);
-            if (!QuickbarKnobs.Placed.V) QuickbarKnobs.Placed.Set(true);
+            QuickbarKnobs.Placement.SavePosition(l.X, l.Y);
             return true;
         }
         if (!CxShowing || button != 1 || !l.GripAt(x, y) || UiHost.HitTest(x, y) != _cx.Window) return false;
@@ -226,6 +225,7 @@ public sealed unsafe partial class QuickbarService
         if (!CxShowing || _cx.Window == null) { Notice.Show(_log, "quickbar: turn on \"Use the CX quickbar\" and be in game to bind its keys"); return; }
         KnobPanelService.Close();
         _cx.Binding = true; _cx.LayoutDirty = true;
+        UiSound.PlayButton();
         UiHost.RequestKeyboard(_cx.Window, true);
     }
 
@@ -233,6 +233,7 @@ public sealed unsafe partial class QuickbarService
     {
         if (!_cx.Binding) return;
         _cx.Binding = false; _cx.LayoutDirty = true;
+        UiSound.PlayClose();
         if (_cx.Window != null) UiHost.RequestKeyboard(_cx.Window, false);
     }
 
@@ -246,12 +247,17 @@ public sealed unsafe partial class QuickbarService
         if (EngineFn.SdlGetMouseState != null) EngineFn.SdlGetMouseState(&mx, &my);
         int b = _cx.Layout.SlotAt(mx, my, 0);
         if (b < 0) return true;
-        if (key == SdlkBackspace || key == SdlkDelete) _cx.Keys.Clear(b);
+        if (key == SdlkBackspace || key == SdlkDelete)
+        {
+            _cx.Keys.Clear(b);
+            UiSound.Play(UiSound.QuickErase);
+        }
         else
         {
             string name = KeyNames.Name((int)key);
             if (name.Length == 0) return true;
             _cx.Keys.Bind(b, (int)key, ModsOf(sdlMods), name);
+            UiSound.Play(UiSound.QuickAdd);
         }
         // Every row first: a row's write re-parses all three from their knobs, so the later rows must already hold the edit.
         string[] rows = new string[QuickbarLayout.Sets];
@@ -268,6 +274,7 @@ public sealed unsafe partial class QuickbarService
     internal static void ResetKeys()
     {
         for (int set = 0; set < QuickbarLayout.Sets; set++) QuickbarKnobs.Keys[set].Set(QuickbarKnobs.DefaultKeys[set]);
+        UiSound.Play(UiSound.QuickErase);
     }
 
     /// <summary>The bar's keys as a tier-2 chord consumer: the framework has already withheld a typing, modal or unfocused
@@ -322,19 +329,26 @@ public sealed unsafe partial class QuickbarService
 
         QuickbarLayout l = _cx.Layout;
         GlyphAtlas text = _cx.Text!;
-        Skin? skin = null;
-        if (Theme.IsNative && _cx.Skin.Arm(_log, "")) { _cx.Skin.Begin(); skin = _cx.Skin; }
+        Skin? skin = _cx.Skin.Begin(_log, "");
         VertexBatch under = _cx.Under ??= new VertexBatch(text.SolidU, text.SolidV), over = _cx.Over ??= new VertexBatch(text.SolidU, text.SolidV);
         under.Reset(text.SolidU, text.SolidV); over.Reset(text.SolidU, text.SolidV);
         under.Outline = over.Outline = TextStyle.HaloOf(QuickbarKnobs.Text.Outline.V, _cx.TextPx);
 
         float s = l.S;
-        if (skin != null) skin.Draw(NativeChrome.Frame, l.X, l.Y, l.X + l.W, l.Y + l.H);
-        else { FillRgba(under, l.X, l.Y, l.X + l.W, l.Y + l.H, Theme.Rgba(Role.PanelBg, 0xe6)); OutlineRgba(under, l.X, l.Y, l.X + l.W, l.Y + l.H, Theme.Rgba(Role.Border)); }
+        float bgAlpha = QuickbarKnobs.Opacity.V;
+        uint bgTint = NativeChrome.White(bgAlpha);
+        DropShadow(under, l.X, l.Y, l.X + l.W, l.Y + l.H, bgAlpha);
+        if (skin != null) skin.Draw(NativeChrome.Frame, l.X, l.Y, l.X + l.W, l.Y + l.H, bgTint);
+        else
+        {
+            Fill(under, l.X, l.Y, l.X + l.W, l.Y + l.H, PanelBg, bgAlpha);
+            OutlineRgba(under, l.X, l.Y, l.X + l.W, l.Y + l.H, Theme.Rgba(Role.Border));
+            Bevel(under, l.X, l.Y, l.X + l.W, l.Y + l.H, raised: true, bgAlpha);
+        }
         if (l.Grip > 0f)
         {
             float gx1 = l.X + (QuickbarLayout.PadPx + l.Grip) * s, gcx = (l.X + gx1) / 2f;
-            skin?.Draw(KGrip, l.X + FrameInset, l.Y + FrameInset, gx1 - 1f * s, l.Y + l.H - FrameInset);
+            skin?.Draw(KGrip, l.X + FrameInset, l.Y + FrameInset, gx1 - 1f * s, l.Y + l.H - FrameInset, bgTint);
             for (float gy = l.Y + l.H / 2f - 6f * s; gy <= l.Y + l.H / 2f + 6f * s; gy += 4f * s) Fill(over, gcx - s, gy, gcx + s, gy + 2f * s, Tx2);
         }
 
@@ -349,8 +363,13 @@ public sealed unsafe partial class QuickbarService
         {
             int b = l.ButtonOf(i, _cx.Held);
             l.SlotRect(i, out float x0, out float y0, out float x1, out float y1);
-            if (skin != null) skin.Draw(KSlot, x0, y0, x1, y1);
-            else { FillRgba(under, x0, y0, x1, y1, Theme.Rgba(Role.ListBg)); OutlineRgba(under, x0, y0, x1, y1, Theme.Rgba(Role.Frame)); }
+            if (skin != null) skin.Draw(KSlot, x0, y0, x1, y1, bgTint);
+            else
+            {
+                Fill(under, x0, y0, x1, y1, ListBg, bgAlpha);
+                OutlineRgba(under, x0, y0, x1, y1, Theme.Rgba(Role.Frame));
+                Bevel(under, x0, y0, x1, y1, raised: false, bgAlpha);
+            }
             QuickSlot q = QuickbarNative.Read(panel, b);
             float labelClipX = x1 - 1f * s;
             if (q.Type != 0)
@@ -398,7 +417,7 @@ public sealed unsafe partial class QuickbarService
             l.SlotRect(i, out float x0, out float y0, out float x1, out float y1);
             float alpha = q.Disabled || (_cx.SlotDrag && l.ButtonOf(i, _cx.Held) == _cx.SlotFrom) ? GhostAlpha : 1f, inset = 2f * s;
             if (q.Type == QuickbarNative.TypeItem) DrawItemSlot(q, x0 + inset, y0 + inset, x1 - inset, y1 - inset, alpha);
-            else TextRig.DrawIcon(q.Icon, x0 + inset, y0 + inset, x1 - x0 - 2f * inset, y1 - y0 - 2f * inset, alpha);
+            else DrawSquareIcon(q.Icon, x0 + inset, y0 + inset, x1 - inset, y1 - inset, alpha);
         }
         TextRig.DrawBatch(over.AsSpan(), over.VertexCount);
         DrawEngineDrag(mx, my);
@@ -436,8 +455,11 @@ public sealed unsafe partial class QuickbarService
             if (_cx.SlotDrag)
             {
                 int to = _cx.Layout.Contains(mx, my) && UiHost.HitTest(mx, my) == _cx.Window ? _cx.Layout.SlotAt(mx, my, _cx.Held) : -1;
-                if (to >= 0 && to != _cx.SlotFrom && !QuickbarNative.Swap(_cx.SlotFrom, to, _log))
-                    Notice.Show(_log, "quickbar: command-line and DM buttons cannot be moved by dragging");
+                if (to >= 0 && to != _cx.SlotFrom)
+                {
+                    if (QuickbarNative.Swap(_cx.SlotFrom, to, _log)) UiSound.Play(UiSound.QuickAdd);
+                    else { UiSound.PlayError(); Notice.Show(_log, "quickbar: command-line and DM buttons cannot be moved by dragging"); }
+                }
                 _cx.TipButton = -1;
             }
             _cx.SlotDrag = _cx.WasDown = false; _cx.SlotFrom = -1;
@@ -461,8 +483,7 @@ public sealed unsafe partial class QuickbarService
         if (_cx.HoveredItem != Inventory.InventoryModel.Invalid && Cards.CardService.CoversItem(_cx.HoveredItem)) { _cx.Tip.Cut(); return; }
         GlyphAtlas? text = _cx.Text;
         if (text == null || _cx.Tip.Alpha <= 0f) return;
-        Skin? skin = null;
-        if (Theme.IsNative && _cx.TipSkin.Arm(_log, "")) { _cx.TipSkin.Begin(); skin = _cx.TipSkin; }
+        Skin? skin = _cx.TipSkin.Begin(_log, "");
         VertexBatch b = _cx.TipBatch ??= new VertexBatch(text.SolidU, text.SolidV);
         b.Reset(text.SolidU, text.SolidV);
         _cx.Tip.Draw(b, text, text.Ascent, C(PanelBg, 0xe6 / 255f), Hi, _cx.Vw, _cx.Vh, skin,
@@ -476,9 +497,9 @@ public sealed unsafe partial class QuickbarService
         int mx = -1, my = -1;
         if (EngineFn.SdlGetMouseState != null) EngineFn.SdlGetMouseState(&mx, &my);
         QuickSlot q = QuickbarNative.Read(QuickbarNative.Panel(), _cx.SlotFrom);
-        float half = QuickbarLayout.CellPx * _cx.Layout.S / 2f;
-        if (q.Type == QuickbarNative.TypeItem) DrawItemSlot(q, mx - half, my - half, mx + half, my + half, 1f);
-        else TextRig.DrawIcon(q.Icon, mx - half, my - half, 2f * half, 2f * half, 1f);
+        float halfW = _cx.Layout.CellW / 2f, halfH = _cx.Layout.Cell / 2f;
+        if (q.Type == QuickbarNative.TypeItem) DrawItemSlot(q, mx - halfW, my - halfH, mx + halfW, my + halfH, 1f);
+        else DrawSquareIcon(q.Icon, mx - halfW, my - halfH, mx + halfW, my + halfH, 1f);
     }
 
     /// <summary>The engine's dragged icon again, over the bar: the engine draws it in its GUI scene, under every CX window.
@@ -521,23 +542,30 @@ public sealed unsafe partial class QuickbarService
         return Spellbook.MetaMagicDef.ShortLetter(meta);
     }
 
-    /// <summary>Vertical draw bands for a paired item slot: weapon+shield stays centred, while two horizontally rotated
-    /// weapons split slightly so the upper blade does not obscure the lower one.</summary>
-    internal static void DualSlotBands(float y0, float y1, bool rot1, bool rot2,
+    /// <summary>Vertical draw bands for a paired item slot: an unrotated offhand (shields, daggers) fits the centred 2:1
+    /// band matching vanilla's quickbar proportions over the mainhand, while two horizontally rotated weapons split slightly
+    /// so the upper blade does not obscure the lower one.</summary>
+    internal static void DualSlotBands(float y0, float y1, float bw, bool rot1, bool rot2,
                                        out float a0, out float a1, out float b0, out float b1)
-        => RustHost.QuickbarDualSlotBands(y0, y1, rot1, rot2, out a0, out a1, out b0, out b1);
+        => RustHost.QuickbarDualSlotBands(y0, y1, bw, rot1, rot2, out a0, out a1, out b0, out b1);
+
+    private static void DrawSquareIcon(string icon, float x0, float y0, float x1, float y1, float alpha)
+    {
+        float side = Math.Min(x1 - x0, y1 - y0);
+        TextRig.DrawIcon(icon, (x0 + x1 - side) / 2f, (y0 + y1 - side) / 2f, side, side, alpha);
+    }
 
     private static void DrawItemSlot(in QuickSlot q, float x0, float y0, float x1, float y1, float alpha)
     {
         bool rot1 = RadialIcons.CanRotate((IntPtr)q.Item);
         if (!QuickbarNative.HasItem(q.Item2))
         {
-            if (!string.IsNullOrEmpty(q.Icon)) TextRig.DrawIcon(q.Icon, x0, y0, x1 - x0, y1 - y0, alpha);
+            if (!string.IsNullOrEmpty(q.Icon)) DrawSquareIcon(q.Icon, x0, y0, x1, y1, alpha);
             DrawItem(q.Item, x0, y0, x1, y1, alpha, rot1);
             return;
         }
         bool rot2 = RadialIcons.CanRotate((IntPtr)q.Item2);
-        DualSlotBands(y0, y1, rot1, rot2, out float a0, out float a1, out float b0, out float b1);
+        DualSlotBands(y0, y1, x1 - x0, rot1, rot2, out float a0, out float a1, out float b0, out float b1);
         DrawItem(q.Item, x0, a0, x1, a1, alpha, rot1);
         DrawItem(q.Item2, x0, b0, x1, b1, alpha, rot2);
     }
@@ -572,7 +600,8 @@ public sealed unsafe partial class QuickbarService
         l.Layout(Metrics.Scale * QuickbarKnobs.Size.V, _cx.Binding ? QuickbarLayout.Sets : QuickbarKnobs.Rows.V,
                  QuickbarKnobs.Arrange.V == QuickbarKnobs.SideBySide, grip: !QuickbarKnobs.Locked.V,
                  QuickbarKnobs.GapX.V, QuickbarKnobs.GapY.V,
-                 maxW: vw > 0 ? vw - 8f : 0f, maxH: vh > 0 ? vh - 8f : 0f);
+                 maxW: vw > 0 ? vw - 8f : 0f, maxH: vh > 0 ? vh - 8f : 0f,
+                 cellWidth: QuickbarKnobs.CellWidth.V);
         if (!QuickbarKnobs.Placed.V) { l.X = (vw - l.W) / 2f; l.Y = vh - l.H; }
         else { l.X = QuickbarKnobs.X.V; l.Y = QuickbarKnobs.Y.V; }
         l.X = Window.ClampAxis(l.X, l.W, vw); l.Y = Window.ClampAxis(l.Y, l.H, vh);

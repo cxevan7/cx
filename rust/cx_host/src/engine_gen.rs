@@ -101,6 +101,10 @@ pub enum LayoutId {
     ObjItemPlated,
     PlaceableName,
     PlaceableNameLen,
+    PlaceableStaticObjectIndex,
+    AiMasterObjects,
+    AiMasterCount,
+    AiMasterCursor,
     CreatureArea,
     AreaId,
     AreaResRef,
@@ -668,6 +672,7 @@ pub enum LayoutId {
     InternalPlayerCreatureId,
     InternalLoadscreen,
     LoadscreenStatusBar,
+    LoadscreenWaitingForPlayer,
     InternalNetLayer,
     ModuleHour,
     ModuleMinutesPerHour,
@@ -685,6 +690,7 @@ pub enum LayoutId {
     InGameGuiDialog,
     InGameGuiChatWindow,
     InGameGuiOptionsPanel,
+    InGameGuiFadePanel,
     GuiPanelState,
     GuiManVpW,
     GuiManVpH,
@@ -907,6 +913,7 @@ pub enum LayoutId {
     RulesTwoDimArrays,
     TwoDimPlaceables,
     TwoDimAppearance,
+    TwoDimSurfaceMat,
     TwoDimFootstepSounds,
     ObjAreaPtr,
     ObjFootstepSkip,
@@ -1052,7 +1059,7 @@ pub enum LayoutId {
     MdlcModelAnimScale,
 }
 
-pub const LAYOUT_META: [LayoutMeta; 1024] = [
+pub const LAYOUT_META: [LayoutMeta; 1031] = [
     LayoutMeta { row: "ModulePredictYawImpulse", class_name: "CNWCModule", field_name: "predictYawImpulse", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ModulePredictPitchImpulse", class_name: "CNWCModule", field_name: "predictPitchImpulse", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "RtModuleMinutesPerHour", class_name: "ShaderExposedRuntimeData", field_name: "moduleMinutesPerHour", probe: ProbeKind::None, embedded: false, count: 0 },
@@ -1128,6 +1135,10 @@ pub const LAYOUT_META: [LayoutMeta; 1024] = [
     LayoutMeta { row: "ObjItemPlated", class_name: "CNWCObject", field_name: "itemPlated", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "PlaceableName", class_name: "CNWCPlaceable", field_name: "name", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "PlaceableNameLen", class_name: "CNWCPlaceable", field_name: "nameLen", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "PlaceableStaticObjectIndex", class_name: "CNWCPlaceable", field_name: "staticObjectIndex", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "AiMasterObjects", class_name: "CClientAIMaster", field_name: "aiObjects", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "AiMasterCount", class_name: "CClientAIMaster", field_name: "aiCount", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "AiMasterCursor", class_name: "CClientAIMaster", field_name: "aiCursor", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "CreatureArea", class_name: "CNWCCreature", field_name: "area", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "AreaId", class_name: "CNWCArea", field_name: "id", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "AreaResRef", class_name: "CNWCArea", field_name: "resref", probe: ProbeKind::None, embedded: false, count: 16 },
@@ -1695,6 +1706,7 @@ pub const LAYOUT_META: [LayoutMeta; 1024] = [
     LayoutMeta { row: "InternalPlayerCreatureId", class_name: "CClientExoAppInternal", field_name: "playerCreatureId", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "InternalLoadscreen", class_name: "CClientExoAppInternal", field_name: "loadscreen", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "LoadscreenStatusBar", class_name: "CGuiAreaLoadscreen", field_name: "statusBar", probe: ProbeKind::None, embedded: true, count: 0 },
+    LayoutMeta { row: "LoadscreenWaitingForPlayer", class_name: "CGuiAreaLoadscreen", field_name: "waitingForPlayer", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "InternalNetLayer", class_name: "CClientExoAppInternal", field_name: "netLayer", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ModuleHour", class_name: "CNWCModule", field_name: "hour", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ModuleMinutesPerHour", class_name: "CNWCModule", field_name: "minutesPerHour", probe: ProbeKind::None, embedded: false, count: 0 },
@@ -1712,6 +1724,7 @@ pub const LAYOUT_META: [LayoutMeta; 1024] = [
     LayoutMeta { row: "InGameGuiDialog", class_name: "CGuiInGame", field_name: "dialog", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "InGameGuiChatWindow", class_name: "CGuiInGame", field_name: "chatWindow", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "InGameGuiOptionsPanel", class_name: "CGuiInGame", field_name: "optionsPanel", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "InGameGuiFadePanel", class_name: "CGuiInGame", field_name: "fadePanel", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "GuiPanelState", class_name: "CGuiPanel", field_name: "state", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "GuiManVpW", class_name: "CGuiMan", field_name: "vpWidth", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "GuiManVpH", class_name: "CGuiMan", field_name: "vpHeight", probe: ProbeKind::None, embedded: false, count: 0 },
@@ -1934,6 +1947,7 @@ pub const LAYOUT_META: [LayoutMeta; 1024] = [
     LayoutMeta { row: "RulesTwoDimArrays", class_name: "CNWRules", field_name: "twoDimArrays", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "TwoDimPlaceables", class_name: "CTwoDimArrays", field_name: "placeables", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "TwoDimAppearance", class_name: "CTwoDimArrays", field_name: "appearance", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "TwoDimSurfaceMat", class_name: "CTwoDimArrays", field_name: "surfaceMat", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "TwoDimFootstepSounds", class_name: "CTwoDimArrays", field_name: "footstepSounds", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ObjAreaPtr", class_name: "CNWCObject", field_name: "areaPtr", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ObjFootstepSkip", class_name: "CNWCObject", field_name: "footstepSkip", probe: ProbeKind::None, embedded: false, count: 0 },
@@ -2080,7 +2094,7 @@ pub const LAYOUT_META: [LayoutMeta; 1024] = [
 ];
 
 impl LayoutId {
-    pub const COUNT: usize = 1024;
+    pub const COUNT: usize = 1031;
     #[inline]
     pub const fn meta(self) -> &'static LayoutMeta {
         &LAYOUT_META[self as usize]
@@ -2162,6 +2176,10 @@ impl LayoutId {
             "ObjItemPlated" => Some(Self::ObjItemPlated),
             "PlaceableName" => Some(Self::PlaceableName),
             "PlaceableNameLen" => Some(Self::PlaceableNameLen),
+            "PlaceableStaticObjectIndex" => Some(Self::PlaceableStaticObjectIndex),
+            "AiMasterObjects" => Some(Self::AiMasterObjects),
+            "AiMasterCount" => Some(Self::AiMasterCount),
+            "AiMasterCursor" => Some(Self::AiMasterCursor),
             "CreatureArea" => Some(Self::CreatureArea),
             "AreaId" => Some(Self::AreaId),
             "AreaResRef" => Some(Self::AreaResRef),
@@ -2729,6 +2747,7 @@ impl LayoutId {
             "InternalPlayerCreatureId" => Some(Self::InternalPlayerCreatureId),
             "InternalLoadscreen" => Some(Self::InternalLoadscreen),
             "LoadscreenStatusBar" => Some(Self::LoadscreenStatusBar),
+            "LoadscreenWaitingForPlayer" => Some(Self::LoadscreenWaitingForPlayer),
             "InternalNetLayer" => Some(Self::InternalNetLayer),
             "ModuleHour" => Some(Self::ModuleHour),
             "ModuleMinutesPerHour" => Some(Self::ModuleMinutesPerHour),
@@ -2746,6 +2765,7 @@ impl LayoutId {
             "InGameGuiDialog" => Some(Self::InGameGuiDialog),
             "InGameGuiChatWindow" => Some(Self::InGameGuiChatWindow),
             "InGameGuiOptionsPanel" => Some(Self::InGameGuiOptionsPanel),
+            "InGameGuiFadePanel" => Some(Self::InGameGuiFadePanel),
             "GuiPanelState" => Some(Self::GuiPanelState),
             "GuiManVpW" => Some(Self::GuiManVpW),
             "GuiManVpH" => Some(Self::GuiManVpH),
@@ -2968,6 +2988,7 @@ impl LayoutId {
             "RulesTwoDimArrays" => Some(Self::RulesTwoDimArrays),
             "TwoDimPlaceables" => Some(Self::TwoDimPlaceables),
             "TwoDimAppearance" => Some(Self::TwoDimAppearance),
+            "TwoDimSurfaceMat" => Some(Self::TwoDimSurfaceMat),
             "TwoDimFootstepSounds" => Some(Self::TwoDimFootstepSounds),
             "ObjAreaPtr" => Some(Self::ObjAreaPtr),
             "ObjFootstepSkip" => Some(Self::ObjFootstepSkip),
@@ -3180,6 +3201,7 @@ pub enum SymId {
     SendAreaLoaded,
     AreaSetTile,
     StartLoadBar,
+    LoadscreenUpdate,
     AppendToMsgBuffer,
     AppendToChatBuffer,
     ChatWindowSetFilter,
@@ -3481,6 +3503,10 @@ pub enum SymId {
     CreatureSetWayPoints,
     ObjSetAnimation,
     HandleServerToPlayerCreatureUpdate_Update,
+    ObjFadeObject,
+    PlaceableUpdateWalkMesh,
+    AreaRemoveStaticObject,
+    AiMasterNoCreaturesOnLine,
     ClearLineOfSightOneWay,
     SdlSetRelativeMouseMode,
     SdlWarpMouseInWindow,
@@ -3836,7 +3862,7 @@ pub enum SymId {
     ListAddCAurPart,
 }
 
-pub const SYM_META: [SymMeta; 698] = [
+pub const SYM_META: [SymMeta; 703] = [
     SymMeta { const_name: "HandleWMKeyDown", linux_name: "_Z22HandleWMKeyDownMessagejj", win: WinSpec::Nm("?HandleWMKeyDownMessage@@YAHII@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "WinMessageHandler", linux_name: "_Z17WinMessageHandlerP9SDL_Event", win: WinSpec::Nm("?WinMessageHandler@@YAHPEATSDL_Event@@@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SwapBuffers", linux_name: "_ZN8GLRender11SwapBuffersEP10SDL_Window", win: WinSpec::Nm("?SwapBuffers@GLRender@@CAXPEAUSDL_Window@@@Z"), linux_anchored: false, unique_key: true },
@@ -3881,6 +3907,7 @@ pub const SYM_META: [SymMeta; 698] = [
     SymMeta { const_name: "SendAreaLoaded", linux_name: "_ZN11CNWCMessage33SendPlayerToServerArea_AreaLoadedEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "AreaSetTile", linux_name: "_ZN8CNWCArea7SetTileEP8CNWCTileiii", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "StartLoadBar", linux_name: "_ZN13CClientExoApp12StartLoadBarEiPKci", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "LoadscreenUpdate", linux_name: "_ZN18CGuiAreaLoadscreen6UpdateEf", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "AppendToMsgBuffer", linux_name: "_ZN10CGuiInGame17AppendToMsgBufferE10CExoStringjji7CResRef", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "AppendToChatBuffer", linux_name: "_ZN20CGuiInGameChatWindow18AppendToChatBufferE10CExoStringjji7CResRef", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "ChatWindowSetFilter", linux_name: "_ZN20CGuiInGameChatWindow9SetFilterEjPP17CGuiInGameMessagej", win: WinSpec::At, linux_anchored: false, unique_key: true },
@@ -4182,6 +4209,10 @@ pub const SYM_META: [SymMeta; 698] = [
     SymMeta { const_name: "CreatureSetWayPoints", linux_name: "_ZN12CNWCCreature12SetWayPointsEtP6Vector", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "ObjSetAnimation", linux_name: "_ZN10CNWCObject12SetAnimationEt", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "HandleServerToPlayerCreatureUpdate_Update", linux_name: "_ZN11CNWCMessage41HandleServerToPlayerCreatureUpdate_UpdateEjj", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "ObjFadeObject", linux_name: "_ZN10CNWCObject10FadeObjectEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "PlaceableUpdateWalkMesh", linux_name: "_ZN13CNWCPlaceable14UpdateWalkMeshEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "AreaRemoveStaticObject", linux_name: "_ZN7CNWArea18RemoveStaticObjectEi", win: WinSpec::Nm("?RemoveStaticObject@CNWArea@@QEAAXH@Z"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "AiMasterNoCreaturesOnLine", linux_name: "_ZN15CClientAIMaster17NoCreaturesOnLineEffffjf", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "ClearLineOfSightOneWay", linux_name: "_ZN8CNWCArea22ClearLineOfSightOneWayE6VectorS0_PS0_", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SdlSetRelativeMouseMode", linux_name: "SDL_SetRelativeMouseMode", win: WinSpec::Nm("SDL_SetRelativeMouseMode"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SdlWarpMouseInWindow", linux_name: "SDL_WarpMouseInWindow", win: WinSpec::Nm("SDL_WarpMouseInWindow"), linux_anchored: false, unique_key: true },
@@ -4538,7 +4569,7 @@ pub const SYM_META: [SymMeta; 698] = [
 ];
 
 impl SymId {
-    pub const COUNT: usize = 698;
+    pub const COUNT: usize = 703;
     #[inline]
     pub const fn meta(self) -> &'static SymMeta {
         &SYM_META[self as usize]
@@ -4589,6 +4620,7 @@ impl SymId {
             "_ZN11CNWCMessage33SendPlayerToServerArea_AreaLoadedEv" => Some(Self::SendAreaLoaded),
             "_ZN8CNWCArea7SetTileEP8CNWCTileiii" => Some(Self::AreaSetTile),
             "_ZN13CClientExoApp12StartLoadBarEiPKci" => Some(Self::StartLoadBar),
+            "_ZN18CGuiAreaLoadscreen6UpdateEf" => Some(Self::LoadscreenUpdate),
             "_ZN10CGuiInGame17AppendToMsgBufferE10CExoStringjji7CResRef" => Some(Self::AppendToMsgBuffer),
             "_ZN20CGuiInGameChatWindow18AppendToChatBufferE10CExoStringjji7CResRef" => Some(Self::AppendToChatBuffer),
             "_ZN20CGuiInGameChatWindow9SetFilterEjPP17CGuiInGameMessagej" => Some(Self::ChatWindowSetFilter),
@@ -4890,6 +4922,10 @@ impl SymId {
             "_ZN12CNWCCreature12SetWayPointsEtP6Vector" => Some(Self::CreatureSetWayPoints),
             "_ZN10CNWCObject12SetAnimationEt" => Some(Self::ObjSetAnimation),
             "_ZN11CNWCMessage41HandleServerToPlayerCreatureUpdate_UpdateEjj" => Some(Self::HandleServerToPlayerCreatureUpdate_Update),
+            "_ZN10CNWCObject10FadeObjectEv" => Some(Self::ObjFadeObject),
+            "_ZN13CNWCPlaceable14UpdateWalkMeshEv" => Some(Self::PlaceableUpdateWalkMesh),
+            "_ZN7CNWArea18RemoveStaticObjectEi" => Some(Self::AreaRemoveStaticObject),
+            "_ZN15CClientAIMaster17NoCreaturesOnLineEffffjf" => Some(Self::AiMasterNoCreaturesOnLine),
             "_ZN8CNWCArea22ClearLineOfSightOneWayE6VectorS0_PS0_" => Some(Self::ClearLineOfSightOneWay),
             "SDL_SetRelativeMouseMode" => Some(Self::SdlSetRelativeMouseMode),
             "SDL_WarpMouseInWindow" => Some(Self::SdlWarpMouseInWindow),
@@ -5290,6 +5326,7 @@ impl SymId {
             "SendAreaLoaded" => Some(Self::SendAreaLoaded),
             "AreaSetTile" => Some(Self::AreaSetTile),
             "StartLoadBar" => Some(Self::StartLoadBar),
+            "LoadscreenUpdate" => Some(Self::LoadscreenUpdate),
             "AppendToMsgBuffer" => Some(Self::AppendToMsgBuffer),
             "AppendToChatBuffer" => Some(Self::AppendToChatBuffer),
             "ChatWindowSetFilter" => Some(Self::ChatWindowSetFilter),
@@ -5591,6 +5628,10 @@ impl SymId {
             "CreatureSetWayPoints" => Some(Self::CreatureSetWayPoints),
             "ObjSetAnimation" => Some(Self::ObjSetAnimation),
             "HandleServerToPlayerCreatureUpdate_Update" => Some(Self::HandleServerToPlayerCreatureUpdate_Update),
+            "ObjFadeObject" => Some(Self::ObjFadeObject),
+            "PlaceableUpdateWalkMesh" => Some(Self::PlaceableUpdateWalkMesh),
+            "AreaRemoveStaticObject" => Some(Self::AreaRemoveStaticObject),
+            "AiMasterNoCreaturesOnLine" => Some(Self::AiMasterNoCreaturesOnLine),
             "ClearLineOfSightOneWay" => Some(Self::ClearLineOfSightOneWay),
             "SdlSetRelativeMouseMode" => Some(Self::SdlSetRelativeMouseMode),
             "SdlWarpMouseInWindow" => Some(Self::SdlWarpMouseInWindow),
@@ -7822,6 +7863,58 @@ pub mod views {
 
     #[repr(transparent)]
     #[derive(Copy, Clone)]
+    pub struct CClientAIMaster {
+        pub ptr: isize,
+    }
+    impl CClientAIMaster {
+        #[inline]
+        pub const fn new(ptr: isize) -> Self { Self { ptr } }
+        #[inline]
+        pub const fn is_null(self) -> bool { self.ptr == 0 }
+        #[inline]
+        pub unsafe fn ai_objects(&self) -> isize {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::AiMasterObjects)) as *const isize) }
+        }
+        #[inline]
+        pub fn ai_objects_ptr(&self) -> *mut isize {
+            (self.ptr + crate::builds::offset(super::LayoutId::AiMasterObjects)) as *mut isize
+        }
+        #[inline]
+        pub unsafe fn set_ai_objects(&self, val: isize) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::AiMasterObjects)) as *mut isize, val) };
+        }
+        #[inline]
+        pub unsafe fn ai_count(&self) -> i32 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::AiMasterCount)) as *const i32) }
+        }
+        #[inline]
+        pub fn ai_count_ptr(&self) -> *mut i32 {
+            (self.ptr + crate::builds::offset(super::LayoutId::AiMasterCount)) as *mut i32
+        }
+        #[inline]
+        pub unsafe fn set_ai_count(&self, val: i32) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::AiMasterCount)) as *mut i32, val) };
+        }
+        #[inline]
+        pub unsafe fn ai_cursor(&self) -> i32 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::AiMasterCursor)) as *const i32) }
+        }
+        #[inline]
+        pub fn ai_cursor_ptr(&self) -> *mut i32 {
+            (self.ptr + crate::builds::offset(super::LayoutId::AiMasterCursor)) as *mut i32
+        }
+        #[inline]
+        pub unsafe fn set_ai_cursor(&self, val: i32) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::AiMasterCursor)) as *mut i32, val) };
+        }
+        #[inline]
+        pub unsafe fn ai_master_no_creatures_on_line(&self, x1: f32, y1: f32, x2: f32, y2: f32, exclude_oid: u32, radius: f32) -> Option<i32> {
+            super::fns::ai_master_no_creatures_on_line().map(|f| unsafe { f(self.ptr, x1, y1, x2, y2, exclude_oid, radius) })
+        }
+    }
+
+    #[repr(transparent)]
+    #[derive(Copy, Clone)]
     pub struct CClientExoApp {
         pub ptr: isize,
     }
@@ -9167,6 +9260,22 @@ pub mod views {
         pub fn status_bar(&self) -> CGuiStatusBar {
             CGuiStatusBar::new(self.ptr + crate::builds::offset(super::LayoutId::LoadscreenStatusBar))
         }
+        #[inline]
+        pub unsafe fn waiting_for_player(&self) -> i32 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::LoadscreenWaitingForPlayer)) as *const i32) }
+        }
+        #[inline]
+        pub fn waiting_for_player_ptr(&self) -> *mut i32 {
+            (self.ptr + crate::builds::offset(super::LayoutId::LoadscreenWaitingForPlayer)) as *mut i32
+        }
+        #[inline]
+        pub unsafe fn set_waiting_for_player(&self, val: i32) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::LoadscreenWaitingForPlayer)) as *mut i32, val) };
+        }
+        #[inline]
+        pub unsafe fn loadscreen_update(&self, dt: f32) -> Option<i32> {
+            super::fns::loadscreen_update().map(|f| unsafe { f(self.ptr, dt) })
+        }
     }
 
     #[repr(transparent)]
@@ -9541,6 +9650,15 @@ pub mod views {
         #[inline]
         pub unsafe fn set_options_panel(&self, val: isize) {
             unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::InGameGuiOptionsPanel)) as *mut isize, val) };
+        }
+        #[inline]
+        pub unsafe fn fade_panel(&self) -> CGuiPanel {
+            let p = unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::InGameGuiFadePanel)) as *const isize) };
+            CGuiPanel::new(p)
+        }
+        #[inline]
+        pub unsafe fn set_fade_panel(&self, val_ptr: isize) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::InGameGuiFadePanel)) as *mut isize, val_ptr) };
         }
         #[inline]
         pub unsafe fn action_queue_panel(&self) -> CPanelActionQueue {
@@ -11266,6 +11384,10 @@ pub mod views {
         #[inline]
         pub unsafe fn area_no_non_walk_polys_in_doors(&self, x1: f32, y1: f32, x2: f32, y2: f32, z_min: f32, z_max: f32, radius: f32, caller_oid: u32, blocking_oid: *mut u32, check_open: i32, exclude_list: isize, transparent: i32) -> Option<i32> {
             super::fns::area_no_non_walk_polys_in_doors().map(|f| unsafe { f(self.ptr, x1, y1, x2, y2, z_min, z_max, radius, caller_oid, blocking_oid, check_open, exclude_list, transparent) })
+        }
+        #[inline]
+        pub unsafe fn area_remove_static_object(&self, index: i32) {
+            if let Some(f) = super::fns::area_remove_static_object() { unsafe { f(self.ptr, index) } }
         }
         #[inline]
         pub unsafe fn clear_line_of_sight_one_way(&self, from: crate::abi::VectorArg, to: crate::abi::VectorArg, hit: *mut crate::abi::Vec3) -> Option<i32> {
@@ -13086,6 +13208,10 @@ pub mod views {
         pub unsafe fn obj_set_animation(&self, anim: u16) -> Option<i32> {
             super::fns::obj_set_animation().map(|f| unsafe { f(self.ptr, anim) })
         }
+        #[inline]
+        pub unsafe fn obj_fade_object(&self) -> Option<i32> {
+            super::fns::obj_fade_object().map(|f| unsafe { f(self.ptr) })
+        }
     }
 
     #[repr(transparent)]
@@ -13121,6 +13247,18 @@ pub mod views {
         #[inline]
         pub unsafe fn set_name_len(&self, val: u32) {
             unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::PlaceableNameLen)) as *mut u32, val) };
+        }
+        #[inline]
+        pub unsafe fn static_object_index(&self) -> i32 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::PlaceableStaticObjectIndex)) as *const i32) }
+        }
+        #[inline]
+        pub fn static_object_index_ptr(&self) -> *mut i32 {
+            (self.ptr + crate::builds::offset(super::LayoutId::PlaceableStaticObjectIndex)) as *mut i32
+        }
+        #[inline]
+        pub unsafe fn set_static_object_index(&self, val: i32) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::PlaceableStaticObjectIndex)) as *mut i32, val) };
         }
         #[inline]
         pub unsafe fn body_bag(&self) -> i32 {
@@ -13173,6 +13311,10 @@ pub mod views {
         #[inline]
         pub unsafe fn placeable_show_feedback_bubble_text(&self) {
             if let Some(f) = super::fns::placeable_show_feedback_bubble_text() { unsafe { f(self.ptr) } }
+        }
+        #[inline]
+        pub unsafe fn placeable_update_walk_mesh(&self) {
+            if let Some(f) = super::fns::placeable_update_walk_mesh() { unsafe { f(self.ptr) } }
         }
     }
 
@@ -15387,6 +15529,18 @@ pub mod views {
         #[inline]
         pub unsafe fn set_appearance(&self, val: isize) {
             unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::TwoDimAppearance)) as *mut isize, val) };
+        }
+        #[inline]
+        pub unsafe fn surface_mat(&self) -> isize {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::TwoDimSurfaceMat)) as *const isize) }
+        }
+        #[inline]
+        pub fn surface_mat_ptr(&self) -> *mut isize {
+            (self.ptr + crate::builds::offset(super::LayoutId::TwoDimSurfaceMat)) as *mut isize
+        }
+        #[inline]
+        pub unsafe fn set_surface_mat(&self, val: isize) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::TwoDimSurfaceMat)) as *mut isize, val) };
         }
         #[inline]
         pub unsafe fn footstep_sounds(&self) -> isize {
@@ -20329,6 +20483,12 @@ pub mod fns {
         let p = crate::symbols::resolve_sym(super::SymId::StartLoadBar);
         if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), StartLoadBarFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
     }
+    pub type LoadscreenUpdateFn = unsafe extern "C" fn(isize, f32) -> i32;
+    #[inline]
+    pub fn loadscreen_update() -> Option<LoadscreenUpdateFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::LoadscreenUpdate);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), LoadscreenUpdateFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
     pub type AppendToChatBufferFn = unsafe extern "C" fn(isize, isize) -> i64;
     #[inline]
     pub fn append_to_chat_buffer() -> Option<AppendToChatBufferFn> {
@@ -21692,6 +21852,30 @@ pub mod fns {
     pub fn handle_server_to_player_creature_update_update() -> Option<HandleServerToPlayerCreatureUpdate_UpdateFn> {
         let p = crate::symbols::resolve_sym(super::SymId::HandleServerToPlayerCreatureUpdate_Update);
         if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), HandleServerToPlayerCreatureUpdate_UpdateFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type ObjFadeObjectFn = unsafe extern "C" fn(isize) -> i32;
+    #[inline]
+    pub fn obj_fade_object() -> Option<ObjFadeObjectFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::ObjFadeObject);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), ObjFadeObjectFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type PlaceableUpdateWalkMeshFn = unsafe extern "C" fn(isize) -> ();
+    #[inline]
+    pub fn placeable_update_walk_mesh() -> Option<PlaceableUpdateWalkMeshFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::PlaceableUpdateWalkMesh);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), PlaceableUpdateWalkMeshFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type AreaRemoveStaticObjectFn = unsafe extern "C" fn(isize, i32) -> ();
+    #[inline]
+    pub fn area_remove_static_object() -> Option<AreaRemoveStaticObjectFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::AreaRemoveStaticObject);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), AreaRemoveStaticObjectFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type AiMasterNoCreaturesOnLineFn = unsafe extern "C" fn(isize, f32, f32, f32, f32, u32, f32) -> i32;
+    #[inline]
+    pub fn ai_master_no_creatures_on_line() -> Option<AiMasterNoCreaturesOnLineFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::AiMasterNoCreaturesOnLine);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), AiMasterNoCreaturesOnLineFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
     }
     pub type ClearLineOfSightOneWayFn = unsafe extern "C" fn(isize, crate::abi::VectorArg, crate::abi::VectorArg, *mut crate::abi::Vec3) -> i32;
     #[inline]
@@ -23693,6 +23877,13 @@ impl crate::hooks::HookManager {
     pub unsafe fn chain_start_load_bar(&mut self, handler: fns::StartLoadBarFn, priority: i32) -> *mut fns::StartLoadBarFn {
         self.chain_sym(SymId::StartLoadBar, handler as *const () as usize as isize, priority) as *mut fns::StartLoadBarFn
     }
+    pub unsafe fn install_loadscreen_update(&mut self, handler: fns::LoadscreenUpdateFn) -> Option<fns::LoadscreenUpdateFn> {
+        let t = self.install_sym(SymId::LoadscreenUpdate, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::LoadscreenUpdateFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_loadscreen_update(&mut self, handler: fns::LoadscreenUpdateFn, priority: i32) -> *mut fns::LoadscreenUpdateFn {
+        self.chain_sym(SymId::LoadscreenUpdate, handler as *const () as usize as isize, priority) as *mut fns::LoadscreenUpdateFn
+    }
     pub unsafe fn install_append_to_chat_buffer(&mut self, handler: fns::AppendToChatBufferFn) -> Option<fns::AppendToChatBufferFn> {
         let t = self.install_sym(SymId::AppendToChatBuffer, handler as *const () as usize as isize);
         if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::AppendToChatBufferFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
@@ -25274,6 +25465,34 @@ impl crate::hooks::HookManager {
     }
     pub unsafe fn chain_handle_server_to_player_creature_update_update(&mut self, handler: fns::HandleServerToPlayerCreatureUpdate_UpdateFn, priority: i32) -> *mut fns::HandleServerToPlayerCreatureUpdate_UpdateFn {
         self.chain_sym(SymId::HandleServerToPlayerCreatureUpdate_Update, handler as *const () as usize as isize, priority) as *mut fns::HandleServerToPlayerCreatureUpdate_UpdateFn
+    }
+    pub unsafe fn install_obj_fade_object(&mut self, handler: fns::ObjFadeObjectFn) -> Option<fns::ObjFadeObjectFn> {
+        let t = self.install_sym(SymId::ObjFadeObject, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::ObjFadeObjectFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_obj_fade_object(&mut self, handler: fns::ObjFadeObjectFn, priority: i32) -> *mut fns::ObjFadeObjectFn {
+        self.chain_sym(SymId::ObjFadeObject, handler as *const () as usize as isize, priority) as *mut fns::ObjFadeObjectFn
+    }
+    pub unsafe fn install_placeable_update_walk_mesh(&mut self, handler: fns::PlaceableUpdateWalkMeshFn) -> Option<fns::PlaceableUpdateWalkMeshFn> {
+        let t = self.install_sym(SymId::PlaceableUpdateWalkMesh, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::PlaceableUpdateWalkMeshFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_placeable_update_walk_mesh(&mut self, handler: fns::PlaceableUpdateWalkMeshFn, priority: i32) -> *mut fns::PlaceableUpdateWalkMeshFn {
+        self.chain_sym(SymId::PlaceableUpdateWalkMesh, handler as *const () as usize as isize, priority) as *mut fns::PlaceableUpdateWalkMeshFn
+    }
+    pub unsafe fn install_area_remove_static_object(&mut self, handler: fns::AreaRemoveStaticObjectFn) -> Option<fns::AreaRemoveStaticObjectFn> {
+        let t = self.install_sym(SymId::AreaRemoveStaticObject, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::AreaRemoveStaticObjectFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_area_remove_static_object(&mut self, handler: fns::AreaRemoveStaticObjectFn, priority: i32) -> *mut fns::AreaRemoveStaticObjectFn {
+        self.chain_sym(SymId::AreaRemoveStaticObject, handler as *const () as usize as isize, priority) as *mut fns::AreaRemoveStaticObjectFn
+    }
+    pub unsafe fn install_ai_master_no_creatures_on_line(&mut self, handler: fns::AiMasterNoCreaturesOnLineFn) -> Option<fns::AiMasterNoCreaturesOnLineFn> {
+        let t = self.install_sym(SymId::AiMasterNoCreaturesOnLine, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::AiMasterNoCreaturesOnLineFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_ai_master_no_creatures_on_line(&mut self, handler: fns::AiMasterNoCreaturesOnLineFn, priority: i32) -> *mut fns::AiMasterNoCreaturesOnLineFn {
+        self.chain_sym(SymId::AiMasterNoCreaturesOnLine, handler as *const () as usize as isize, priority) as *mut fns::AiMasterNoCreaturesOnLineFn
     }
     pub unsafe fn install_clear_line_of_sight_one_way(&mut self, handler: fns::ClearLineOfSightOneWayFn) -> Option<fns::ClearLineOfSightOneWayFn> {
         let t = self.install_sym(SymId::ClearLineOfSightOneWay, handler as *const () as usize as isize);

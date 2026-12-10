@@ -57,7 +57,7 @@ public sealed unsafe partial class AlloyRenderer
         public bool TexBound;
         public LitLoc L;
         public FeatLoc F;
-        public int Vp = -1, Tex = -1, Viz = -1, Tint = -1, SkyFog = -1, Oit = -1, OitDim = -1, DisplayBlend = -1, LmMoverOff = -1, Capture = -1;
+        public int Vp = -1, Tex = -1, Viz = -1, Tint = -1, SkyFog = -1, Oit = -1, OitDim = -1, DisplayBlend = -1, LmMoverOff = -1, Capture = -1, CastDither = -1;
         /// <summary>The sky wrapper's terms: inverse view, globalColor, unit mask, noise bound, and <c>.mtr</c> param lanes.</summary>
         public int ViewInv = -1, Global = -1, SkyTexMask = -1, SkyNoiseBound = -1;
         public ContentStage.Param[] SkyParams = [];
@@ -275,11 +275,13 @@ public sealed unsafe partial class AlloyRenderer
         /// <summary>Render passes flushed over <see cref="Depth"/> on this device: the count the air's place in the frame is read against.</summary>
         public int WorldPasses;
         public int W, H;
-        public BufferId Records, Slots, BonesA, BonesB, TexH, Arena, ZeroUbo, ZeroSsbo, Plt;
+        public BufferId Records, Slots, BonesA, BonesB, TexH, Arena, ZeroUbo, ZeroSsbo, Plt, Impulses;
         public long RecCap, SlotCap, BoneCapA, BoneCapB, TexHCap, PltCap;
         public int BonesParity, BoneSeedAllFrames = 2;
         /// <summary>Frame clock latched once at the head of <see cref="VkRecordFrame"/>, shared by every program's <c>uNow</c>.</summary>
         public float FrameNow;
+        /// <summary>Inverse view-projection of the main view regardless of whether a sky dome drew (used by resolve air-rip in interiors).</summary>
+        public Matrix4x4 MainInvVp;
         /// <summary>The PLT rows' and master palette's send counts last mirrored; -1 = never.</summary>
         public long PltSends = -1, PaletteSends = -1;
         public ImageId Palette;
@@ -465,6 +467,12 @@ public sealed unsafe partial class AlloyRenderer
         s.ZeroUbo = vk.CreateBuffer(new BufferDesc(ZeroUboBytes, BufferUse.Uniform, MemoryKind.Device, "vk zero block"));
         s.ZeroSsbo = vk.CreateBuffer(new BufferDesc(ZeroSsboBytes, BufferUse.Storage, MemoryKind.Device, "vk zero storage"));
         s.Arena = vk.CreateBuffer(new BufferDesc(ArenaCap, BufferUse.Uniform, MemoryKind.Upload, "vk uniform arena"));
+        s.Impulses = vk.CreateBuffer(new BufferDesc(Std140.BlockBytes<ImpulseBlock>(), BufferUse.Uniform, MemoryKind.Upload, "vk world impulses"));
+        if (!s.Impulses.IsNull)
+        {
+            ImpulseBlock emptyImp = default;
+            vk.Upload(s.Impulses, 0, MemoryMarshal.AsBytes(new ReadOnlySpan<ImpulseBlock>(in emptyImp)));
+        }
         s.Linear = vk.CreateSampler(new SamplerDesc(Filter.Linear, Filter.Linear, MipMode.None, Wrap.Clamp));
         s.Shadow = vk.CreateSampler(new SamplerDesc(Filter.Linear, Filter.Linear, MipMode.None, Wrap.Clamp, GlDepth.NearerOrEqual));
         s.Raw = vk.CreateSampler(new SamplerDesc(Filter.Nearest, Filter.Nearest, MipMode.None, Wrap.Clamp));
@@ -483,7 +491,7 @@ public sealed unsafe partial class AlloyRenderer
         s.SsrRecW = PackedColour.Or16F(vk, SsrAttach, SsrRecWLabel, log, SsrRecUnneeded);
         s.Side = new CommandList("vulkan colour pass", 1 << 20, log);
         s.Async = new CommandList("vulkan async", 64 << 10, log) { Async = true };
-        if (s.ZeroUbo.IsNull || s.ZeroSsbo.IsNull || s.Arena.IsNull || s.Tex2D.IsNull || s.TexU2D.IsNull || s.Tex2DArray.IsNull
+        if (s.ZeroUbo.IsNull || s.ZeroSsbo.IsNull || s.Arena.IsNull || s.Impulses.IsNull || s.Tex2D.IsNull || s.TexU2D.IsNull || s.Tex2DArray.IsNull
             || s.Tex3D.IsNull || s.TexCube.IsNull || s.TexCubeArray.IsNull || s.Depth2DArray.IsNull || s.DepthCubeArray.IsNull
             || s.DecalLayer.IsNull || s.DecalSurf.IsNull || s.Linear.IsNull || s.Shadow.IsNull || s.Raw.IsNull)
         {
@@ -710,8 +718,11 @@ public sealed unsafe partial class AlloyRenderer
     /// <summary>Content pair <paramref name="feat"/>'s <paramref name="v"/> program on this device, built the first time a
     /// batch asks and rebuilt when GL rebuilds the pair; null when GL has no such program or Vulkan refused it (logged
     /// once per build: its parts then draw the plain lit or depth program, as GL's do when a pair is not run).</summary>
-    private static VkProg? VkContent(int feat, ContentVariant v)
+    private static VkProg? VkContent(int feat, ContentVariant v) => VkContent(feat, v, out _);
+
+    private static VkProg? VkContent(int feat, ContentVariant v, out bool compiling)
     {
+        compiling = false;
         VkColourState s = _vkc;
         int key = VkContentKey(feat, v), epoch = ContentPrograms.Epoch(feat);
         if (s.Content.TryGetValue(key, out VkProg? p) && (p == null ? s.ContentFailed.GetValueOrDefault(key) == epoch : p.Epoch == epoch))
@@ -719,7 +730,10 @@ public sealed unsafe partial class AlloyRenderer
         if (_log == null || s.Dev == null) return null;
         bool sync = s.Dev.UnderHold;
         if (!VkContentCompile.TryGetOrQueue(feat, (int)v, sync, out VkContentCompile.CompiledContent? c, _log))
+        {
+            compiling = true;
             return null;   // compiling asynchronously on cx-shaders; do NOT cache failure so next frame retries
+        }
         if (c == null) p = null;
         else if (!c.Ok)
         {
@@ -744,7 +758,12 @@ public sealed unsafe partial class AlloyRenderer
             }
             else
             {
-                LooseBlock.Resolve(p.Names, () => { p.L = Programs.LitLocs(); p.LmMoverOff = LooseBlock.Loc("uLmMoverOff"); });
+                LooseBlock.Resolve(p.Names, () =>
+                {
+                    p.L = Programs.LitLocs();
+                    p.LmMoverOff = LooseBlock.Loc("uLmMoverOff");
+                    p.CastDither = LooseBlock.Loc("uCastDither");
+                });
                 if (c.NativeVs >= 0 || c.NativeFs >= 0) VkStageAttach(p, c.NativeVs, c.NativeFs);
                 p.Plan = VkBindPlan.Build(p.Opaques);
             }
@@ -759,6 +778,118 @@ public sealed unsafe partial class AlloyRenderer
         return p;
     }
 
+    /// <summary>Prepare content pair <paramref name="feat"/>'s layered caster twin for this shadow flush, staging its
+    /// loose block and <c>CxEngine</c> UBO outside any render pass. False when still compiling or unavailable.</summary>
+    internal static bool VkContentCasterPrepare(CommandList cl, int feat, int dither, int mapSize,
+                                                out ShaderId vs, out ShaderId fs, out int epoch, out string label,
+                                                out int looseAt, out int engAt, out bool compiling)
+    {
+        vs = default; fs = default; epoch = 0; label = ""; looseAt = -1; engAt = -1;
+        VkProg? p = VkContent(feat, ContentVariant.CasterLayer, out compiling);
+        if (p == null) return false;
+        if (p.ReadsEngine)
+        {
+            engAt = VkStageEngine(cl, out _, out _);
+            if (engAt < 0) return false;
+        }
+        if (p.Block.Length > 0)
+        {
+            Array.Clear(p.Block);
+            int* vp = stackalloc int[4];
+            vp[0] = 0; vp[1] = 0; vp[2] = mapSize; vp[3] = mapSize;
+            LooseBlock.Capture(p.Members, p.Block);
+            try
+            {
+                UploadFeatureTerms(p.L.Feat, vp);
+                LooseBlock.Set(p.L.Feat.LodBias, 0f);
+                LooseBlock.Set(p.L.Feat.Now, VkFrameNow);
+                LooseBlock.Set(p.CastDither, dither);
+                VkStageFrame(p);
+            }
+            finally { LooseBlock.EndCapture(); }
+            looseAt = VkStageUniforms(cl, p.Block, out _, out _);
+            if (looseAt < 0) return false;
+        }
+        vs = p.Vs; fs = p.Fs; epoch = p.Epoch; label = p.Label;
+        return true;
+    }
+
+    /// <summary>Bind set 0 for a prepared content caster twin inside the shadow render pass, routing scene/shadow
+    /// samplers to type-matched stand-ins so the active depth target is never read while written.</summary>
+    internal static void VkBindContentCaster(CommandList cl, int feat, int looseAt, int engAt, BufferId viewTbl)
+    {
+        VkColourState s = _vkc;
+        if (!s.Content.TryGetValue(VkContentKey(feat, ContentVariant.CasterLayer), out VkProg? p) || p == null) return;
+        VkBindTally.Count(VkBindBy.Casters);
+        VkBindPlan plan = p.Plan ??= VkBindPlan.Build(p.Opaques);
+        Span<BufferBinding> ubo = stackalloc BufferBinding[(int)UboSlots.Budget];
+        Span<BufferBinding> ssbo = stackalloc BufferBinding[(int)SsboSlots.Budget];
+        Span<ImageBinding> sampled = stackalloc ImageBinding[(int)VkBackend.SampledSlots];
+        Span<ImageBinding> images = stackalloc ImageBinding[(int)VkBackend.ImageSlots];
+        int nu = 0, ns = 0, nt = 0, ni = 0;
+
+        VkUboEntry[] ubos = plan.Ubos;
+        for (int i = 0; i < ubos.Length; i++)
+        {
+            ref readonly VkUboEntry e = ref ubos[i];
+            ubo[nu++] = e.Kind switch
+            {
+                VkUboKind.Loose when looseAt >= 0 => new BufferBinding(e.Binding, s.Arena, looseAt, p.Block.Length),
+                VkUboKind.Engine when engAt >= 0 => new BufferBinding(e.Binding, s.Arena, engAt, EngineBytes),
+                VkUboKind.Impulses when !s.Impulses.IsNull => new BufferBinding(e.Binding, s.Impulses),
+                _ => new BufferBinding(e.Binding, s.ZeroUbo),
+            };
+        }
+
+        VkSsboEntry[] ssbos = plan.Ssbos;
+        for (int i = 0; i < ssbos.Length; i++)
+        {
+            ref readonly VkSsboEntry e = ref ssbos[i];
+            if (e.Binding == SsboSlots.ViewTbl) { ssbo[ns++] = new BufferBinding(e.Binding, viewTbl); continue; }
+            if (e.Kind == VkSsboKind.Content && !s.ContentRows.IsNull)
+            {
+                ssbo[ns++] = new BufferBinding(e.Binding, s.ContentRows, 0, s.ContentSentN);
+                continue;
+            }
+            BufferId buf = e.Kind switch
+            {
+                VkSsboKind.Draw => s.Records,
+                VkSsboKind.Bones => VkBones,
+                VkSsboKind.TexH => s.TexH,
+                VkSsboKind.Plt when !s.Plt.IsNull => s.Plt,
+                _ => s.ZeroSsbo,
+            };
+            ssbo[ns++] = new BufferBinding(e.Binding, buf);
+        }
+
+        bool hasStage = p.StageBinds.Length > 0;
+        VkStorageImageEntry[] imgs = plan.Images;
+        for (int i = 0; i < imgs.Length; i++)
+        {
+            ref readonly VkStorageImageEntry e = ref imgs[i];
+            images[ni++] = hasStage && StageResources.VkImageFor(p.StageBinds, e.Binding, true) is { } stImg
+                         ? stImg : new ImageBinding(e.Binding, VkDecalImage(e.IsDecalSurf, s), default, 0);
+        }
+
+        VkSampledEntry[] samp = plan.Sampled;
+        for (int i = 0; i < samp.Length; i++)
+        {
+            ref readonly VkSampledEntry e = ref samp[i];
+            if (hasStage && StageResources.VkImageFor(p.StageBinds, e.Binding, false) is { } stImg)
+                sampled[nt++] = stImg;
+            else if (e.Kind == VkSampledKind.PltPal && !s.Palette.IsNull)
+                sampled[nt++] = new ImageBinding(e.Binding, s.Palette);
+            else if (e.Kind == VkSampledKind.TexUnitNoise && FrameSnapshot.Noise != 0
+                     && !VkTextures.Image(FrameSnapshot.Noise).IsNull)
+                sampled[nt++] = new ImageBinding(e.Binding, VkTextures.Image(FrameSnapshot.Noise),
+                                                 VkTextures.SamplerId(FrameSnapshot.Noise));
+            else
+                sampled[nt++] = VkStandInOf(e.StandIn, e.Binding, s);
+        }
+
+        cl.BindSet(0, new BindSet(ubo[..nu], ssbo[..ns], sampled[..nt], images[..ni]));
+    }
+
     /// <summary>One program: translated, compiled once to SPIR-V for both its module and its reflection, its loose
     /// block laid out, and its location tables resolved against that layout -- the lit table when
     /// <paramref name="lit"/>.</summary>
@@ -768,7 +899,8 @@ public sealed unsafe partial class AlloyRenderer
         byte[]? vs = VulkanToolchain.Compile(VkBackend.Translate(t.Vs), $"vk {label} vs", ShaderKind.VertexShader, out string ve);
         byte[]? fs = VulkanToolchain.Compile(VkBackend.Translate(t.Fs), $"vk {label} fs", ShaderKind.FragmentShader, out string fe);
         if (vs == null || fs == null) { log.Always($"AlloyRenderer: the Vulkan {label} program did not compile -- {(vs == null ? ve : fe)}"); return null; }
-        var p = new VkProg { Lit = lit, Label = label, Opaques = t.Opaques.ToArray(), Refl = t.Fs.Contains("oReflN", StringComparison.Ordinal),
+        var p = new VkProg { Lit = lit, Label = label, Opaques = t.Opaques.ToArray(),
+                          Refl = t.Fs.Contains("oReflN", StringComparison.Ordinal) && !t.Fs.Contains("#define CX_BLENDED_LIT", StringComparison.Ordinal),
                           React = t.Fs.Contains("fragReact", StringComparison.Ordinal) };
         p.ReadsEngine = Array.Exists(p.Opaques, o => o.Set == 0 && o.Kind == VkBindKind.UniformBlock && o.Binding == UboSlots.Engine);
         p.ReadsPass = Array.Exists(p.Opaques, o => o.Set == 0 && o.Kind == VkBindKind.UniformBlock && o.Binding == UboSlots.Pass);
@@ -1089,7 +1221,7 @@ public sealed unsafe partial class AlloyRenderer
         FrameTap.TakeVk(vk, s.Hdr, s.W, s.H);
     }
 
-    private enum VkUboKind : byte { Zero, Loose, Pass, Engine, ProbeSh }
+    private enum VkUboKind : byte { Zero, Loose, Pass, Engine, ProbeSh, Impulses }
     private enum VkSsboKind : byte { Zero, Lights, ClusterCount, ClusterIdx, Movers, Content, Draw, DrawIdx, Bones, TexH, Plt, Chart }
     private enum VkStandInKind : byte { Tex2D, TexU2D, Tex2DArray, Depth2DArrayShadow, TexCube, DepthCubeArray, DepthCubeArrayShadow, Tex3D }
     private enum VkSampledKind : byte
@@ -1168,6 +1300,7 @@ public sealed unsafe partial class AlloyRenderer
              : b == UboSlots.Loose ? VkUboKind.Loose
              : b == UboSlots.Pass ? VkUboKind.Pass
              : b == UboSlots.Engine ? VkUboKind.Engine
+             : b == UboSlots.Impulses ? VkUboKind.Impulses
              : VkUboKind.Zero;
 
         private static VkSsboKind ResolveSsbo(uint b) => b switch
@@ -1271,6 +1404,9 @@ public sealed unsafe partial class AlloyRenderer
                     int eng = VkEngine();
                     ubo[nu++] = eng >= 0 ? new BufferBinding(e.Binding, s.Arena, eng, EngineBytes)
                                          : new BufferBinding(e.Binding, s.ZeroUbo);
+                    break;
+                case VkUboKind.Impulses:
+                    ubo[nu++] = new BufferBinding(e.Binding, !s.Impulses.IsNull ? s.Impulses : s.ZeroUbo);
                     break;
                 default:
                     ubo[nu++] = new BufferBinding(e.Binding, s.ZeroUbo);

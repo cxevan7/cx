@@ -1258,7 +1258,7 @@ public sealed unsafe partial class AlloyRenderer
             else
             {
                 DrainStageDeps();
-                if (parallel) { Renderer.Threads.V = 0; _log?.Info("AlloyRenderer: /alloy threads stood down by a StagePool fault; the frame re-staged serially (set /alloy threads again to re-arm)"); }
+                if (parallel) { Renderer.Threads.SetTransient(0); _log?.Info("AlloyRenderer: /alloy threads stood down by a StagePool fault; the frame re-staged serially (set /alloy threads again to re-arm)"); }
                 for (int k = 0; k < routed; k++) _pkVerdict[k] = StagePart(k, slotTid, lightingOn, ref _stageCounters[0], main: true);
             }
         }
@@ -1354,10 +1354,11 @@ public sealed unsafe partial class AlloyRenderer
         // #242: the record this draw reads lives at the OWNERSHIP slot and outlives the frame; the draw
         // order does not, so the draw carries the slot rather than the record.
         _dSlot[n] = i;
+        bool forwardHost = Issue.ForwardOnlyHost(lit, feat);
         bool blendedHost = Issue.BlendedAlphaHost(lit, feat);
         if (row.Moved && MoverJoins(cls, ShaderFeatures.OutOfPrepass(feat) || (blendedHost && ContentPrograms.OwnDepth(feat)),
                                     ContentPrograms.MayMove(feat),
-                                    Issue.HostedBody(lit, feat) || blendedHost,
+                                    Issue.HostedBody(lit, feat) || forwardHost || blendedHost,
                                     _blendDepth && _prepassFeat && lit && !ContentPrograms.OwnDepth(feat)))
             NoteMoverDraw(n, row.Posed, row.Dangly, MoverDepthOf(cls, ContentPrograms.Cuts(feat)));
         CullPass.Pack(ref _dSrc[n], idxCount, _dOff[n], _dBase[n], i, cur.Groups - 1, _gStart[cur.Groups - 1]);

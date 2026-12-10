@@ -66,6 +66,7 @@ public sealed unsafe partial class AlloyRenderer
     {
         VkWxSurfState s = _vkWxs;
         if (s.Dev != vk) { _vkWxs = s = new VkWxSurfState { Dev = vk }; Weather.VkReset(); }
+        if (Weather.TracksActiveVk) VkWxTrack(vk, s);
         if (!Weather.SurfacesVk || !VkWxsEnsure(vk, s, log)) return;
         VkWxFollow(vk, s);
         int bake = Weather.CoverToFilterVk(out int mapSize, out int layer);
@@ -73,7 +74,6 @@ public sealed unsafe partial class AlloyRenderer
         VkWxMap(vk, cl, s, bake >= 0, log);
         if (Weather.ShelterStaleVk) VkWxShelter(vk, cl, s, Weather.ShelterSizeVk(s.CoverSize));
         VkWxTiles(vk, cl, s);
-        VkWxTrack(vk, s);
         if (!s.Live && bake >= 0)
         {
             s.Live = true;

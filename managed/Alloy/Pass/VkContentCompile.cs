@@ -76,6 +76,15 @@ internal static class VkContentCompile
     internal static void Prequeue(int feat, ContentVariant variant, ExtenderLog? log = null)
         => TryGetOrQueue(feat, (int)variant, sync: false, out _, log);
 
+    /// <summary>True when <paramref name="feat"/> / <paramref name="variant"/> has settled in the compile cache for
+    /// its current epoch (succeeded or refused), without queueing new work.</summary>
+    internal static bool IsSettled(int feat, ContentVariant variant)
+    {
+        CompileState s = _s;
+        int epoch = ContentPrograms.Epoch(feat);
+        return s.Cache.TryGetValue((feat, (int)variant), out CompiledContent? cached) && cached.Epoch == epoch;
+    }
+
     /// <summary>Look up compiled CPU artifacts for content pair <paramref name="feat"/> / <paramref name="variant"/>, or
     /// queue background compilation on <c>cx-shaders</c>. Returns true once settled (<paramref name="ready"/> non-null on
     /// build/refusal, or null when GL does not carry that variant); returns false when async compilation is in flight.</summary>
@@ -258,7 +267,7 @@ internal static class VkContentCompile
             Feat = feat, Variant = cv, Epoch = epoch, Label = label, NativeVs = na, NativeFs = nb,
             VsSpirv = vs, FsSpirv = fs, Text = t,
             Members = members, BlockBytes = blockBytes, Names = names, Opaques = opaques,
-            Refl = t.Fs.Contains("oReflN", StringComparison.Ordinal),
+            Refl = cv == ContentVariant.Deferred && t.Fs.Contains("oReflN", StringComparison.Ordinal),
             React = t.Fs.Contains("fragReact", StringComparison.Ordinal),
             ReadsEngine = Array.Exists(opaques, o => o.Set == 0 && o.Kind == VkBindKind.UniformBlock && o.Binding == UboSlots.Engine),
             ReadsPass = Array.Exists(opaques, o => o.Set == 0 && o.Kind == VkBindKind.UniformBlock && o.Binding == UboSlots.Pass),
