@@ -55,6 +55,9 @@ typedef struct CxWaterService
      * or 0 when there is no map yet; copies nothing when cap < side*side, and with a null buffer only says the side.
      * Cold: call when the serial moves. */
     int32_t (*surface_cover)(float* z, uint8_t* key, int32_t cap, float* origin);
+    /* v2: where falling water (a waterfall's sheet or splash) lands in a pool, four floats each: x, y, the pool's
+     * surface height there, strength 0..1. Returns the count copied (at most cap); they change with the serial. */
+    int32_t (*surface_falls)(float* xyzw, int32_t cap);
 } CxWaterService;
 
 #endif

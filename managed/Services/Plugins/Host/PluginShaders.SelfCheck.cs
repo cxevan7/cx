@@ -42,14 +42,14 @@ internal static unsafe class PluginShadersSelfCheck
         new("meshsmooth", [], []),
         new("snow", [], [], Pass: ("snowlayer", "snow_vs", "snow_fs", "uSnowGround")),
         new("transitions", [], []),
-        new("wake", ["wake", "wakelook", "wakez", "wakesea"], [("wake", "wake_slot"), ("wakelit", "wake_paint"), ("wavez", "wake_z")], Compute: ("wake", "wake_cs", "wake")),
+        new("wake", ["wake", "wakelook", "wakez", "wakesea", "wakefa", "wakefb"], [("wake", "wake_slot"), ("wakelit", "wake_paint"), ("wavez", "wake_z")], Compute: ("wake", "wake_cs", "wake")),
     ];
 
     /// <summary>The embedded stages that reach a slot and are not themselves a library of another stage, each built
     /// below; a new one fails <see cref="Coverage"/> until it is.</summary>
     private static readonly string[] Stages =
     [
-        "cx_own_vs", "cx_ownlit_vs", "cx_ownlit_fs", "cx_depth_v", "cx_depthkey_v", "cx_motion_v", "cx_water_fs", "cx_grass_fs",
+        "cx_own_vs", "cx_ownlit_vs", "cx_ownlit_fs", "cx_depth_v", "cx_depthkey_v", "cx_motion_v", "cx_water_fs", "cx_water_gvs", "cx_grass_fs",
         "cx_gblade_fs", "cx_cast_vs", "cx_castmask_v", "cx_castlayer_v", "cx_castlaymask_v", "cx_airdust_cs", "cx_airpart_f",
         "cx_airribbon_f", "cx_bake_f", "cx_part_f", "cx_resolve_fs", "cx_ssrhist_f",
     ];

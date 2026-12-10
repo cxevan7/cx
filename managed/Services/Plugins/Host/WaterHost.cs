@@ -25,6 +25,7 @@ internal unsafe struct CxWaterTable
     public delegate* unmanaged[Cdecl]<int, float, float, float, int, void> SetSurface;
     public delegate* unmanaged[Cdecl]<long> SurfaceSerial;
     public delegate* unmanaged[Cdecl]<float*, byte*, int, float*, int> SurfaceCover;
+    public delegate* unmanaged[Cdecl]<float*, int, int> SurfaceFalls;
 }
 
 /// <summary>The <c>cx.water</c> service: the weather the area's standing water answers to, once per surface
@@ -92,6 +93,7 @@ internal sealed unsafe class WaterHost : IPluginHostService
         t->SetSurface = &HSetSurface;
         t->SurfaceSerial = &HSurfaceSerial;
         t->SurfaceCover = &HSurfaceCover;
+        t->SurfaceFalls = &HSurfaceFalls;
         _s.Table = t;
         return t;
     }
@@ -135,11 +137,24 @@ internal sealed unsafe class WaterHost : IPluginHostService
     private static long HSurfaceSerial() => CX.Alloy.WaterSurface.Serial;
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int HSurfaceFalls(float* xyzw, int cap)
+    {
+        if (xyzw == null || cap <= 0) return 0;
+        var into = (System.Numerics.Vector4*)xyzw;
+        int n = Math.Min(cap, CX.Alloy.WaterSurface.FallCount);
+        for (int i = 0; i < n; i++) into[i] = CX.Alloy.WaterSurface.FallAt(i);
+        return n;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static int HSurfaceCover(float* z, byte* key, int cap, float* origin)
     {
-        if (z == null || key == null || origin == null || cap <= 0) return CX.Alloy.WaterSurface.Ready ? CX.Alloy.WaterSurface.Side : 0;
-        int side = CX.Alloy.WaterSurface.CopyCover(new Span<float>(z, cap), new Span<byte>(key, cap), out float ox, out float oy, out float tpm);
-        origin[0] = ox; origin[1] = oy; origin[2] = tpm;
+        if (!CX.Alloy.WaterSurface.Ready) return 0;
+        int side = CX.Alloy.WaterSurface.Side;
+        if (z == null || key == null || origin == null || cap <= 0) return side;
+        origin[0] = CX.Alloy.WaterSurface.OriginX; origin[1] = CX.Alloy.WaterSurface.OriginY; origin[2] = CX.Alloy.WaterSurface.TexelsPerM;
+        if (cap < side * side) return side;
+        for (int i = 0; i < side * side; i++) z[i] = CX.Alloy.WaterSurface.CoverZ(i, out key[i]);
         return side;
     }
 

@@ -18,6 +18,11 @@ Saved as `plugin_wake.<key>`, on the plugin's page under Graphics > Plugins. The
 | `sea` | Wind waves | S | 0–2 step 0.05 · 1 | A |
 | `caps` | Whitecaps | S | 0–1 step 0.05 · 0.6 | A |
 | `shore` | Shore break | S | 0–2 step 0.05 · 1 | A |
+| `falls` | Waterfall splashes | T | **on** | A |
+
+`falls` reads cx.water v2's `surface_falls`, where CX's surface map finds falling water landing in a pool. Each fall
+within 45 m pounds the field as a source on two out-of-step beats (2.3 and 3.7 Hz, mean zero), and the nearest two
+froth (params `wakefa`, `wakefb`: xy, radius 1–3 m, strength).
 
 `surface` asks cx.water v2 for CX's moving grid over the 64 m around the focus, snapped to whole cells. CX's own
 `alloy.watergrid` setting caps it: off draws none, low detail coarsens a 25 cm ask to 50 cm over the same 64 m.

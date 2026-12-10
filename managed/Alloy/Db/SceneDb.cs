@@ -1131,4 +1131,7 @@ public enum ObjFlag : ushort
     /// <c>_Edge.2da</c> or replayed outward by <see cref="AreaBorder"/>). Playable tiles and static placeables
     /// leave this clear.</summary>
     Border = 1 << 9,
+    /// <summary>A placeable's object (<see cref="CX.Framework.EngineLayout.GobKindPlaceable"/>), set where the game
+    /// names the kind, as <see cref="Creature"/> is: its emitters are a waterfall's splash.</summary>
+    Placeable = 1 << 10,
 }

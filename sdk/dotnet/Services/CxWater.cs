@@ -31,4 +31,6 @@ public unsafe struct CxWaterService
     public delegate* unmanaged[Cdecl]<long> SurfaceSerial;
     /// <summary>v2: a copy of the water surface map (z, key), origin = x, y, texels a metre; returns the side.</summary>
     public delegate* unmanaged[Cdecl]<float*, byte*, int, float*, int> SurfaceCover;
+    /// <summary>v2: where falling water lands in a pool: x, y, the surface height, strength 0..1; returns the count.</summary>
+    public delegate* unmanaged[Cdecl]<float*, int, int> SurfaceFalls;
 }

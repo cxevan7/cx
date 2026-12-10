@@ -43,6 +43,49 @@ internal static class WaterSurface
     /// <summary>Ticks between looks at the scene: a part's class is known only once its textures land.</summary>
     private const int LookEvery = 30;
 
+    /// <summary>Most falls the map lists, the widest kept.</summary>
+    internal const int MaxFalls = 16;
+
+    /// <summary>Highest a falling sheet's foot may hang over the pool surface, metres.</summary>
+    internal const float FallAboveM = 2f;
+
+    /// <summary>Farthest a foot may land from a water texel, metres.</summary>
+    internal const float FallReachM = 1f;
+
+    /// <summary>Falls whose feet come nearer than this are one fall, metres.</summary>
+    internal const float FallMergeM = 2f;
+
+    /// <summary>A sheet this wide splashes at full strength, metres.</summary>
+    internal const float FallFullM = 3f;
+
+    /// <summary>A narrower foot is a sliver, not a sheet, metres.</summary>
+    internal const float FallMinM = 0.25f;
+
+    /// <summary>Vertices this close above a triangle's lowest are on its foot, metres.</summary>
+    internal const float FootTolM = 0.1f;
+
+    /// <summary>How high over the pool, and how far into it, a splash emitter may sit, metres.</summary>
+    internal const float SplashAboveM = 1.5f, SplashBelowM = 0.5f;
+
+    /// <summary>The width a splash emitter stands for: it has no sheet to measure, so a middling splash.</summary>
+    internal const float SplashWidthM = 1.5f;
+
+    /// <summary>A falling sheet's foot: the xy segment its lowest vertices span, their height, the sheet's top and
+    /// the width it splashes with.</summary>
+    internal struct FallFoot
+    {
+        public Vector2 A, B;
+        public float Z, Top, Width;
+    }
+
+    /// <summary>One fall being gathered: its foot's xy extent, width and landing texel (centre xy, surface z).</summary>
+    internal struct Fall
+    {
+        public Vector2 A, B;
+        public float Width;
+        public Vector3 Land;
+    }
+
     private sealed class WaterSurfaceState
     {
         public uint Scene;
@@ -60,6 +103,11 @@ internal static class WaterSurface
         public Vector4[] Packed = [];
         public readonly List<TexId> Keys = [];
         public readonly List<(int Part, int Cx, int Cy)> Owners = [];
+        /// <summary>The water parts' steep feet, held until the map's keys are whole.</summary>
+        public readonly List<FallFoot> Feet = [];
+        public readonly List<Fall> Gather = [];
+        public readonly Vector4[] Falls = new Vector4[MaxFalls];
+        public int FallCount;
     }
 
     /// <summary>The map's Vulkan image on one device, replaced whole with the device.</summary>
@@ -136,6 +184,35 @@ internal static class WaterSurface
         return s.Side;
     }
 
+    /// <summary>Copy the falls: x, y = landing point (world m), z = the pool surface height there, w = strength
+    /// 0..1 (from the falling sheet's width, 1 at <see cref="FallFullM"/> or wider). Returns the count. Allocates nothing.</summary>
+    /// <summary>Texel (x, y)'s place in a row-major map <paramref name="side"/> wide.</summary>
+    private static int TexelIndex(int x, int y, int side) => y * side + x;
+
+    /// <summary>The falls this map holds, for <see cref="FallAt"/>.</summary>
+    internal static int FallCount => _s.Ready ? _s.FallCount : 0;
+
+    /// <summary>Fall <paramref name="i"/> (below <see cref="FallCount"/>), as <see cref="CopyFalls"/> lays it.</summary>
+    internal static Vector4 FallAt(int i) => _s.Falls[i];
+
+    /// <summary>Texel <paramref name="i"/> of the map as <see cref="CopyCover"/> lays it: the surface height (NaN where
+    /// no water) and the key. <paramref name="i"/> below Side*Side of a ready map.</summary>
+    internal static float CoverZ(int i, out byte key)
+    {
+        int k = _s.Key[i];
+        key = (byte)k;
+        return k > 0 ? _s.Z[i] : float.NaN;
+    }
+
+    internal static int CopyFalls(Span<Vector4> into)
+    {
+        WaterSurfaceState s = _s;
+        if (!s.Ready) return 0;
+        int n = Math.Min(s.FallCount, into.Length);
+        s.Falls.AsSpan(0, n).CopyTo(into);
+        return n;
+    }
+
     /// <summary>Once a frame before the water pass: every <see cref="LookEvery"/> ticks, or at once on a new scene,
     /// fingerprint the area's water and rebuild the map when it, the walkmesh or the tile extent moved.</summary>
     internal static void Tick()
@@ -182,35 +259,107 @@ internal static class WaterSurface
         int r = SceneDb.PartRecipe[p];
         if (r < 0 || DrawRecipe.Cls(r) != (int)AlloyClass.Water) return false;
         if (SceneDb.PartMeshDef[p] is not { } m || m.Indices.Length < 3 || m.Positions.Length == 0) return false;
-        DbId obj = SceneDb.PartObj[p];
-        if (!SceneDb.Objects.Valid(obj)) return false;
-        int o = obj.Index;
-        if (SceneDb.ObjScene[o].Value != scene || !SceneDb.ObjVisible[o]) return false;
-        if ((SceneDb.ObjFlags[o] & (ObjFlag.Creature | ObjFlag.Gui | ObjFlag.Sky)) != 0) return false;
+        if (!InWorld(p, scene)) return false;
         mesh = m;
         return true;
     }
 
-    /// <summary>A fingerprint of the scene's water parts: each one's id (index and generation), recipe, diffuse and
-    /// world matrix. A part spawned, freed, reclassified, retextured or moved changes it.</summary>
+    /// <summary>Part <paramref name="p"/> is live and enabled, on a visible world object of <paramref name="scene"/>
+    /// that is not a creature, GUI control or skybox.</summary>
+    private static bool InWorld(int p, uint scene)
+    {
+        if (!SceneDb.Parts.LiveAt(p) || !SceneDb.PartEnabled[p]) return false;
+        DbId obj = SceneDb.PartObj[p];
+        if (!SceneDb.Objects.Valid(obj)) return false;
+        int o = obj.Index;
+        if (SceneDb.ObjScene[o].Value != scene || !SceneDb.ObjVisible[o]) return false;
+        return (SceneDb.ObjFlags[o] & (ObjFlag.Creature | ObjFlag.Gui | ObjFlag.Sky)) == 0;
+    }
+
+    /// <summary>Part <paramref name="p"/> is a falling sheet that is not water class: a rendered animmesh whose UVs
+    /// scroll (<see cref="ScrollsUv"/>) and that draws see-through (<see cref="SeeThrough"/>).</summary>
+    private static bool IsSheet(int p, uint scene, out MeshDef mesh)
+    {
+        mesh = null!;
+        if (SceneDb.PartKindOf[p] != PartKind.AnimMesh || !InWorld(p, scene) || !SceneDb.PartMtl[p].Render) return false;
+        int r = SceneDb.PartRecipe[p];
+        if (r < 0 || !SeeThrough(DrawRecipe.Cls(r), DrawRecipe.Graded(r))) return false;
+        if (SceneDb.PartMeshDef[p] is not { } m || m.Indices.Length < 3 || m.Positions.Length == 0) return false;
+        if (!ScrollsUv(SceneDb.PartModel[p], SceneDb.PartNode[p])) return false;
+        mesh = m;
+        return true;
+    }
+
+    /// <summary>Does a part of this class draw see-through: blended or additive, or its diffuse's alpha grades
+    /// (<see cref="DrawRecipe.Graded"/>)? Water is the raster's own, never a sheet here.</summary>
+    internal static bool SeeThrough(int cls, bool graded)
+        => cls != (int)AlloyClass.Water && (cls == (int)AlloyClass.Blended || cls == (int)AlloyClass.Additive || graded);
+
+    /// <summary>Does an animation of <paramref name="m"/> drive node <paramref name="node"/> with a UV pool of two
+    /// or more frames and no position frames -- the animtverts-only animmesh the morph scrolls
+    /// (<see cref="DbAnim"/>'s <c>Morph</c>)? Bound by name, as the flat binding does.</summary>
+    internal static bool ScrollsUv(ModelDef? m, int node)
+    {
+        if (m == null || (uint)node >= (uint)m.Nodes.Length) return false;
+        foreach (AnimDef a in m.Anims)
+            foreach (AnimNode an in a.Nodes)
+                if (an.AnimMesh is { Positions.Length: 0, Uvs.Length: >= 2 } && m.Find(an.Name) == node) return true;
+        return false;
+    }
+
+    /// <summary>Part <paramref name="p"/> is a tile's or a placed object's fountain emitter, at world <paramref name="at"/>:
+    /// the splash set at a fall's base. Tiles and placeables only, so a spell's burst by a pool never rebuilds the map.</summary>
+    private static bool IsSplash(int p, uint scene, out Vector3 at)
+    {
+        at = default;
+        if (SceneDb.PartKindOf[p] != PartKind.Emitter || !InWorld(p, scene)) return false;
+        if (!SplashOwner(SceneDb.ObjFlags[SceneDb.PartObj[p].Index])) return false;
+        ModelDef? m = SceneDb.PartModel[p];
+        int node = SceneDb.PartNode[p];
+        if (m == null || (uint)node >= (uint)m.Nodes.Length || m.Nodes[node].Emitter is not { UpdateMode: 0 }) return false;
+        ref Matrix4x4 w = ref SceneDb.PartWorld[p];
+        at = new Vector3(w.M41, w.M42, w.M43);
+        return true;
+    }
+
+    /// <summary>A fingerprint of the scene's water parts, falling sheets and splash emitters: each one's id (index and
+    /// generation) and world placement, and a water part's recipe and diffuse. A part spawned, freed, reclassified,
+    /// retextured or moved changes it.</summary>
     private static ulong WaterHash(uint scene)
     {
         ulong h = 1469598103934665603UL;
         int high = SceneDb.Parts.High;
         for (int p = 0; p < high; p++)
         {
-            if (!IsWater(p, scene, out _)) continue;
-            h = Mix(h, SceneDb.Parts.IdAt(p).Value);
-            h = Mix(h, (uint)SceneDb.PartRecipe[p]);
-            h = Mix(h, SceneDb.PartTex(p, 0).Value);
-            ref Matrix4x4 m = ref SceneDb.PartWorld[p];
-            h = Mix(h, BitConverter.SingleToUInt32Bits(m.M11)); h = Mix(h, BitConverter.SingleToUInt32Bits(m.M12));
-            h = Mix(h, BitConverter.SingleToUInt32Bits(m.M21)); h = Mix(h, BitConverter.SingleToUInt32Bits(m.M22));
-            h = Mix(h, BitConverter.SingleToUInt32Bits(m.M33));
-            h = Mix(h, BitConverter.SingleToUInt32Bits(m.M41)); h = Mix(h, BitConverter.SingleToUInt32Bits(m.M42));
-            h = Mix(h, BitConverter.SingleToUInt32Bits(m.M43));
+            if (IsWater(p, scene, out _))
+            {
+                h = Mix(h, SceneDb.Parts.IdAt(p).Value);
+                h = Mix(h, (uint)SceneDb.PartRecipe[p]);
+                h = Mix(h, SceneDb.PartTex(p, 0).Value);
+                h = MixWorld(h, ref SceneDb.PartWorld[p]);
+            }
+            else if (IsSheet(p, scene, out _))
+            {
+                h = Mix(h, SceneDb.Parts.IdAt(p).Value ^ 0x80000000u); // a sheet's id, apart from a water one's
+                h = MixWorld(h, ref SceneDb.PartWorld[p]);
+            }
+            else if (IsSplash(p, scene, out Vector3 at))
+            {
+                h = Mix(h, SceneDb.Parts.IdAt(p).Value ^ 0x40000000u);
+                h = Mix(h, BitConverter.SingleToUInt32Bits(at.X)); h = Mix(h, BitConverter.SingleToUInt32Bits(at.Y));
+                h = Mix(h, BitConverter.SingleToUInt32Bits(at.Z));
+            }
         }
         return h;
+    }
+
+    private static ulong MixWorld(ulong h, ref Matrix4x4 m)
+    {
+        h = Mix(h, BitConverter.SingleToUInt32Bits(m.M11)); h = Mix(h, BitConverter.SingleToUInt32Bits(m.M12));
+        h = Mix(h, BitConverter.SingleToUInt32Bits(m.M21)); h = Mix(h, BitConverter.SingleToUInt32Bits(m.M22));
+        h = Mix(h, BitConverter.SingleToUInt32Bits(m.M33));
+        h = Mix(h, BitConverter.SingleToUInt32Bits(m.M41)); h = Mix(h, BitConverter.SingleToUInt32Bits(m.M42));
+        return Mix(h, BitConverter.SingleToUInt32Bits(m.M43));
     }
 
     private static ulong Mix(ulong h, uint v) => (h ^ v) * 1099511628211UL;
@@ -222,6 +371,8 @@ internal static class WaterSurface
         WaterSurfaceState s = _s;
         s.Serial++;
         s.Keys.Clear();
+        s.Feet.Clear();
+        s.FallCount = 0;
         s.Ready = false;
         int side = Math.Min(MaxSide, (int)(Math.Max(tilesW, tilesH) * TileBuild.TileSize * TexelsPerM));
         s.Side = side;
@@ -258,7 +409,11 @@ internal static class WaterSurface
                 if (ix[i] >= (uint)nv || ix[i + 1] >= (uint)nv || ix[i + 2] >= (uint)nv) continue;
                 Vector3 a = Vector3.Transform(m.Positions[ix[i]], world), b = Vector3.Transform(m.Positions[ix[i + 1]], world);
                 Vector3 c = Vector3.Transform(m.Positions[ix[i + 2]], world);
-                if (!Flat(a, b, c)) continue;
+                if (!Flat(a, b, c))
+                {
+                    if (SheetFoot(a, b, c, out FallFoot foot)) s.Feet.Add(foot);
+                    continue;
+                }
                 RasterTop(z, key, side, s.OriginX, s.OriginY, a, b, c, k);
             }
         }
@@ -271,6 +426,7 @@ internal static class WaterSurface
             AlloyRenderer._log?.Info($"WaterSurface: area {tilesW}x{tilesH} tiles holds no surface water ({Ms(t0):F1} ms)");
             return;
         }
+        GatherFalls(s, scene, z, key, side);
         // the walkmesh's sand faces, topmost per texel; only the dry texels' flags are read
         var top = new float[n];
         var surf = new int[n];
@@ -305,7 +461,180 @@ internal static class WaterSurface
         for (int i = 0; i < n; i++) packed[i] = new Vector4(z[i], key[i], dist[i], share[i]);
         s.Ready = true;
         AlloyRenderer._log?.Info($"WaterSurface: rebuilt {side}x{side} -- {water} water texels, {s.Keys.Count} keys, "
-                               + $"{sandTexels} sand texels ({Ms(t0):F1} ms)");
+                               + $"{sandTexels} sand texels, {s.FallCount} falls ({Ms(t0):F1} ms)");
+    }
+
+    /// <summary>The falls onto the finished keys: the water parts' steep feet, the other falling sheets' and the
+    /// tiles' splash emitters, merged and packed into <see cref="WaterSurfaceState.Falls"/>.</summary>
+    private static void GatherFalls(WaterSurfaceState s, uint scene, ReadOnlySpan<float> z, ReadOnlySpan<int> key, int side)
+    {
+        List<Fall> falls = s.Gather;
+        falls.Clear();
+        float ox = s.OriginX, oy = s.OriginY;
+        foreach (FallFoot f in s.Feet) AddFall(falls, z, key, side, ox, oy, f, FallReachM, FallAboveM, 0f);
+        int high = SceneDb.Parts.High;
+        for (int p = 0; p < high; p++)
+        {
+            if (IsSheet(p, scene, out MeshDef m))
+            {
+                Matrix4x4 world = SceneDb.PartWorld[p];
+                uint[] ix = m.Indices;
+                int nv = m.Positions.Length;
+                for (int i = 0; i + 2 < ix.Length; i += 3)
+                {
+                    if (ix[i] >= (uint)nv || ix[i + 1] >= (uint)nv || ix[i + 2] >= (uint)nv) continue;
+                    if (!SheetFoot(Vector3.Transform(m.Positions[ix[i]], world), Vector3.Transform(m.Positions[ix[i + 1]], world),
+                                   Vector3.Transform(m.Positions[ix[i + 2]], world), out FallFoot f)) continue;
+                    AddFall(falls, z, key, side, ox, oy, f, FallReachM, FallAboveM, 0f);
+                }
+            }
+            else if (IsSplash(p, scene, out Vector3 at))
+                AddFall(falls, z, key, side, ox, oy, SplashFoot(at), 0f, SplashAboveM, SplashBelowM);
+        }
+        s.FallCount = PackFalls(falls, s.Falls);
+    }
+
+    /// <summary>The foot of steep triangle abc: the segment its lowest vertices (within <see cref="FootTolM"/>)
+    /// span. False for a near-horizontal or degenerate triangle.</summary>
+    internal static bool SheetFoot(Vector3 a, Vector3 b, Vector3 c, out FallFoot foot)
+    {
+        foot = default;
+        Vector3 up = Vector3.Cross(b - a, c - a);
+        float len = up.Length();
+        if (len <= 1e-8f || MathF.Abs(up.Z) > Level * len) return false;
+        float lo = MathF.Min(a.Z, MathF.Min(b.Z, c.Z));
+        foot.Z = lo;
+        foot.Top = MathF.Max(a.Z, MathF.Max(b.Z, c.Z));
+        bool any = false;
+        Foot(ref foot, ref any, a, lo);
+        Foot(ref foot, ref any, b, lo);
+        Foot(ref foot, ref any, c, lo);
+        foot.Width = Vector2.Distance(foot.A, foot.B);
+        return true;
+    }
+
+    /// <summary>Widen the foot's segment to vertex <paramref name="v"/> when it is on the foot.</summary>
+    private static void Foot(ref FallFoot f, ref bool any, Vector3 v, float lo)
+    {
+        if (v.Z > lo + FootTolM) return;
+        var p = new Vector2(v.X, v.Y);
+        if (!any) { f.A = f.B = p; any = true; return; }
+        if (Vector2.DistanceSquared(f.A, p) > Vector2.DistanceSquared(f.A, f.B)) f.B = p;
+        else if (Vector2.DistanceSquared(f.B, p) > Vector2.DistanceSquared(f.A, f.B)) f.A = p;
+    }
+
+    /// <summary>A splash emitter at <paramref name="at"/> as a foot of <see cref="SplashWidthM"/>.</summary>
+    /// <summary>Does an object with <paramref name="f"/> set its splashes in pools: a tile or a placeable.</summary>
+    internal static bool SplashOwner(ObjFlag f) => (f & (ObjFlag.Tile | ObjFlag.Placeable)) != 0 && (f & ObjFlag.Creature) == 0;
+
+    internal static FallFoot SplashFoot(Vector3 at)
+    {
+        var p = new Vector2(at.X, at.Y);
+        return new FallFoot { A = p, B = p, Z = at.Z, Top = at.Z, Width = SplashWidthM };
+    }
+
+    /// <summary>The water texel nearest <paramref name="at"/> (by distance to its square) within
+    /// <paramref name="reachM"/>, ties to the nearer centre: its centre and surface height.</summary>
+    internal static bool Land(ReadOnlySpan<float> z, ReadOnlySpan<int> key, int side, float ox, float oy, Vector2 at,
+                              float reachM, out Vector3 land)
+    {
+        land = default;
+        const float Half = 0.5f / TexelsPerM;
+        int ci = (int)MathF.Floor((at.X - ox) * TexelsPerM), cj = (int)MathF.Floor((at.Y - oy) * TexelsPerM);
+        int r = (int)MathF.Ceiling(reachM * TexelsPerM);
+        float bestSq = reachM * reachM, bestC = float.MaxValue;
+        int best = -1;
+        for (int j = Math.Max(0, cj - r); j <= Math.Min(side - 1, cj + r); j++)
+        for (int i = Math.Max(0, ci - r); i <= Math.Min(side - 1, ci + r); i++)
+        {
+            int t = j * side + i;
+            if (key[t] <= 0) continue;
+            float px = ox + (i + 0.5f) / TexelsPerM, py = oy + (j + 0.5f) / TexelsPerM;
+            float dx = MathF.Max(0f, MathF.Abs(at.X - px) - Half), dy = MathF.Max(0f, MathF.Abs(at.Y - py) - Half);
+            float sq = dx * dx + dy * dy, c = (at.X - px) * (at.X - px) + (at.Y - py) * (at.Y - py);
+            if (sq > bestSq || (sq == bestSq && c >= bestC)) continue;
+            bestSq = sq; bestC = c; best = t;
+            land = new Vector3(px, py, z[t]);
+        }
+        return best >= 0;
+    }
+
+    /// <summary>Take foot <paramref name="f"/> as a fall when its midpoint lands within <paramref name="reachM"/> of a
+    /// water texel, the foot hangs at most <paramref name="aboveM"/> over that surface and the top reaches at least
+    /// <paramref name="belowM"/> under it; merge it with every fall nearer than <see cref="FallMergeM"/>.</summary>
+    internal static bool AddFall(List<Fall> falls, ReadOnlySpan<float> z, ReadOnlySpan<int> key, int side, float ox, float oy,
+                                 in FallFoot f, float reachM, float aboveM, float belowM)
+    {
+        if (!Land(z, key, side, ox, oy, (f.A + f.B) * 0.5f, reachM, out Vector3 land)) return false;
+        if (f.Z > land.Z + aboveM || f.Top < land.Z - belowM) return false;
+        var add = new Fall { A = f.A, B = f.B, Width = f.Width, Land = land };
+        for (int k = 0; k < falls.Count;)
+        {
+            Fall o = falls[k];
+            if (SegDist(add.A, add.B, o.A, o.B) >= FallMergeM) { k++; continue; }
+            add = Merge(add, o, z, key, side, ox, oy);
+            falls[k] = falls[^1];
+            falls.RemoveAt(falls.Count - 1);
+            k = 0; // the grown extent may now reach one already passed
+        }
+        falls.Add(add);
+        return true;
+    }
+
+    /// <summary>Two falls as one: the farthest pair of their four ends, the wider width, landing at the new
+    /// midpoint (the wider's landing when that midpoint is off the water).</summary>
+    private static Fall Merge(Fall x, Fall y, ReadOnlySpan<float> z, ReadOnlySpan<int> key, int side, float ox, float oy)
+    {
+        Span<Vector2> e = stackalloc Vector2[4] { x.A, x.B, y.A, y.B };
+        Vector2 a = x.A, b = x.B;
+        float far = -1f;
+        for (int i = 0; i < 4; i++)
+        for (int j = i + 1; j < 4; j++)
+        {
+            float d = Vector2.DistanceSquared(e[i], e[j]);
+            if (d > far) { far = d; a = e[i]; b = e[j]; }
+        }
+        var m = new Fall { A = a, B = b, Width = MathF.Max(MathF.Sqrt(far), MathF.Max(x.Width, y.Width)) };
+        m.Land = Land(z, key, side, ox, oy, (a + b) * 0.5f, FallReachM, out Vector3 land) ? land
+               : x.Width >= y.Width ? x.Land : y.Land;
+        return m;
+    }
+
+    /// <summary>The least distance between segments ab and cd in xy.</summary>
+    internal static float SegDist(Vector2 a, Vector2 b, Vector2 c, Vector2 d)
+    {
+        if (Crosses(a, b, c, d)) return 0f;
+        return MathF.Min(MathF.Min(PointSeg(a, c, d), PointSeg(b, c, d)), MathF.Min(PointSeg(c, a, b), PointSeg(d, a, b)));
+    }
+
+    private static float PointSeg(Vector2 p, Vector2 a, Vector2 b)
+    {
+        Vector2 ab = b - a;
+        float l2 = ab.LengthSquared();
+        float t = l2 > 0f ? Math.Clamp(Vector2.Dot(p - a, ab) / l2, 0f, 1f) : 0f;
+        return Vector2.Distance(p, a + ab * t);
+    }
+
+    private static bool Crosses(Vector2 a, Vector2 b, Vector2 c, Vector2 d)
+    {
+        float d1 = Cross2(d - c, a - c), d2 = Cross2(d - c, b - c), d3 = Cross2(b - a, c - a), d4 = Cross2(b - a, d - a);
+        return ((d1 > 0f && d2 < 0f) || (d1 < 0f && d2 > 0f)) && ((d3 > 0f && d4 < 0f) || (d3 < 0f && d4 > 0f));
+    }
+
+    private static float Cross2(Vector2 u, Vector2 v) => u.X * v.Y - u.Y * v.X;
+
+    /// <summary>The falls of at least <see cref="FallMinM"/>, widest first, into <paramref name="into"/>:
+    /// (landing x, y, surface z, strength). Returns the count written.</summary>
+    internal static int PackFalls(List<Fall> falls, Span<Vector4> into)
+    {
+        falls.Sort(static (x, y) => y.Width.CompareTo(x.Width));
+        int n = 0;
+        foreach (Fall f in falls)
+        {
+            if (n >= into.Length || f.Width < FallMinM) break;
+            into[n++] = new Vector4(f.Land.X, f.Land.Y, f.Land.Z, MathF.Min(1f, f.Width / FallFullM));
+        }
+        return n;
     }
 
     private static double Ms(long t0) => (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
@@ -375,9 +704,10 @@ internal static class WaterSurface
                 {
                     int x = i + di, y = j + dj;
                     if ((uint)x >= (uint)side || (uint)y >= (uint)side) continue;
-                    sbyte st = stamp[y * side + x];
+                    int nb = TexelIndex(x, y, side);
+                    sbyte st = stamp[nb];
                     if (st < 0 || st >= k) continue;
-                    sum += z[y * side + x];
+                    sum += z[nb];
                     cnt++;
                 }
                 if (cnt == 0) continue;
@@ -442,8 +772,8 @@ internal static class WaterSurface
             float sum = 0f;
             int cnt = 0;
             for (int y = Math.Max(0, j - 1); y <= Math.Min(side - 1, j + 1); y++)
-            for (int x = Math.Max(0, i - 1); x <= Math.Min(side - 1, i + 1); x++) { sum += src[y * side + x]; cnt++; }
-            dst[j * side + i] = sum / cnt;
+            for (int x = Math.Max(0, i - 1); x <= Math.Min(side - 1, i + 1); x++) { sum += src[TexelIndex(x, y, side)]; cnt++; }
+            dst[TexelIndex(i, j, side)] = sum / cnt;
         }
     }
 

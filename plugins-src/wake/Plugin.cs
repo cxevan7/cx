@@ -38,7 +38,11 @@ internal static unsafe class Plugin
         public CxSnowService* Sn;
         public CxCreatureService* Cr;
         public int Strength = -1, Quality = -1, Show = -1, Surface = -1, Sea = -1, Caps = -1, Shore = -1;
-        public int Step = -1, ParamXf = -1, ParamLook = -1, ParamZ = -1, ParamSea = -1;
+        public int Step = -1, ParamXf = -1, ParamLook = -1, ParamZ = -1, ParamSea = -1, ParamFallA = -1, ParamFallB = -1, Falls = -1;
+        /// <summary>Where waterfalls land, as CX's surface map last listed them, and the map serial they came from.</summary>
+        public readonly Vector4[] FallAt = new Vector4[16];
+        public int FallCount;
+        public long FallSerial = -1;
         /// <summary>cx.water v2 is here: the moving surface and CX's water map.</summary>
         public bool WaterV2;
         public readonly Mask.MaskState Mask = new();
@@ -89,6 +93,8 @@ internal static unsafe class Plugin
             "Foam on wind-wave crests in a strong wind.", CxAbi.TierAdvanced);
         _s.Shore = Cx.Slider("shore", "Shore break", 0f, 2f, 0.05f, 1f,
             "Small breaking waves and foam where open water meets the shore, strongest on sand.", CxAbi.TierAdvanced);
+        _s.Falls = Cx.Toggle("falls", "Waterfall splashes", true,
+            "Waterfalls pound the pools they land in: rings, churn and foam where the water hits.", CxAbi.TierAdvanced);
         _s.Step = DeclareStep(self);
         if (_s.Step < 0) { Cx.Log($"cx.pass refused the wave step ({_s.Step}) -- not loaded"); return 1; }
         int pub = _s.Ps->Publish(self, _s.Step, Pin(ImageName));
@@ -97,6 +103,9 @@ internal static unsafe class Plugin
         _s.ParamLook = _s.Sh->Param(self, Pin("wakelook"));
         _s.ParamZ = _s.Sh->Param(self, Pin("wakez"));
         _s.ParamSea = _s.Sh->Param(self, Pin("wakesea"));
+        // the two falls nearest the focus, for their foam: a CX with fewer params left keeps the churn without it
+        _s.ParamFallA = _s.Sh->Param(self, Pin("wakefa"));
+        _s.ParamFallB = _s.Sh->Param(self, Pin("wakefb"));
         int slot = _s.Sh->Splice(self, Pin("wake"), Pin(Glsl.Stage("wake_slot.glsl")));
         // the grid's height: a CX without the moving surface has no wavez slot, and its water stays flat
         if (_s.Sh->Splice(self, Pin("wavez"), Pin(Glsl.Stage("wake_z.glsl"))) < 0 || !_s.WaterV2)
@@ -181,6 +190,7 @@ internal static unsafe class Plugin
         bool water = s.Mask.WaterTexels > 0 && s.Mask.Scene == s.Sn->GroundScene();
         float show = Cx.GetBool(s.Show) ? 1f : 0f;
         Sea(water && ice < Sim.Frozen, 1f - ice);
+        FallFoam(water && ice < Sim.Frozen);
         if (!water || strength <= 0f || ice >= Sim.Frozen) { Idle(rec, show); return; }
         int quality = Cx.GetInt(s.Quality), cells = Sim.Cells(quality);
         float dx = Sim.Dx(quality);
@@ -238,6 +248,43 @@ internal static unsafe class Plugin
         s.Wa->SetSurface(Cx.Self, x0, y0, cell, cells);
     }
 
+    /// <summary>The falls again when CX's map moved, and the nearest two's foam patches (x, y, radius, strength) for the
+    /// shading. Their churn rides the field's sources.</summary>
+    private static void FallFoam(bool on)
+    {
+        WakeState s = _s;
+        if (s.WaterV2 && s.Wa->SurfaceFalls != null)
+        {
+            long serial = s.Wa->SurfaceSerial();
+            if (serial != s.FallSerial)
+            {
+                s.FallSerial = serial;
+                fixed (Vector4* f = s.FallAt) s.FallCount = Math.Max(s.Wa->SurfaceFalls((float*)f, s.FallAt.Length), 0);
+                if (s.FallCount > 0) Cx.Log($"{s.FallCount} waterfall(s) land in water here");
+            }
+        }
+        Vector4 a = default, b = default;
+        if (on && Cx.GetBool(s.Falls))
+        {
+            Vector2 focus = s.Focus;
+            float da = float.MaxValue, db = float.MaxValue;
+            for (int i = 0; i < s.FallCount; i++)
+            {
+                Vector4 f = s.FallAt[i];
+                float d = Vector2.Distance(new Vector2(f.X, f.Y), focus);
+                if (d > BodyRange) continue;
+                var patch = new Vector4(f.X, f.Y, FallFoamRadius(f.W), Math.Clamp(f.W, 0f, 1f));
+                if (d < da) { b = a; db = da; a = patch; da = d; }
+                else if (d < db) { b = patch; db = d; }
+            }
+        }
+        if (s.ParamFallA >= 0) s.Sh->SetParam(s.ParamFallA, a.X, a.Y, a.Z, a.W);
+        if (s.ParamFallB >= 0) s.Sh->SetParam(s.ParamFallB, b.X, b.Y, b.Z, b.W);
+    }
+
+    /// <summary>A fall's foam patch radius, metres: a narrow trickle froths a metre, a wide sheet three.</summary>
+    private static float FallFoamRadius(float strength) => 1f + 2f * Math.Clamp(strength, 0f, 1f);
+
     /// <summary>One dispatch from the current state into the other; the other is current after.</summary>
     private static int Dispatch(CxPassRec* rec, int groups)
     {
@@ -290,6 +337,14 @@ internal static unsafe class Plugin
                 Sources.Footfall(s.Src, at, c.Radius, new Vector2(c.Vel.X, c.Vel.Y).Length(), now);
         }
         Sources.AddPulses(s.Src, into, ref count, now, gain);
+        if (Cx.GetBool(s.Falls))
+            for (int i = 0, n = 0; i < s.FallCount && n < Sources.MaxFallSources; i++)
+            {
+                Vector4 f = s.FallAt[i];
+                if (Vector2.Distance(new Vector2(f.X, f.Y), focus) > BodyRange) continue;
+                Sources.AddFall(into, ref count, f, i, now, gain);
+                n++;
+            }
         for (int i = 0; i < s.BodyCount; i++)
         {
             ref readonly CxCreature c = ref s.Bodies[i];

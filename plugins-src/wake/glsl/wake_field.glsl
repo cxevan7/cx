@@ -48,4 +48,33 @@ vec2 CxWakeField(vec2 surf, out float foam)
     foam = smoothstep(CX_WAKE_FOAM_LO, CX_WAKE_FOAM_HI, hc) * look.y * fade;
     return slope * (look.x * fade);
 }
+
+/// One waterfall's churned water (CX_PLUG_WAKEFA/FB: xy where it lands, z radius m, w strength; w 0 = none): foam
+/// that boils in clumps and a choppy tilt. Zero in a capture's caller, which skips the field.
+float CxFallPatch(vec2 surf, vec4 f, inout vec2 tilt)
+{
+    if (f.w <= 0.0) return 0.0;
+    vec2 d = surf - f.xy;
+    float r = length(d);
+    if (r >= f.z) return 0.0;
+    float t = CxClock() * 0.001, a = atan(d.y, d.x);
+    // clumps that roll outward from the impact and turn over
+    float boil = 0.5 + 0.25 * sin(a * 7.0 + t * 5.3 - r * 4.0) + 0.25 * sin(a * 11.0 - t * 3.7 + r * 6.5);
+    float body = 1.0 - smoothstep(0.3 * f.z, f.z, r);
+    tilt += 0.12 * f.w * body * vec2(sin(r * 9.0 - t * 11.0 + a * 3.0), cos(r * 8.0 - t * 9.0 - a * 2.0));
+    return clamp(f.w * body * (0.55 + 0.6 * boil), 0.0, 1.0);
+}
+
+/// Every fall's foam and tilt at world xy.
+float CxFallFoam(vec2 surf, inout vec2 tilt)
+{
+    float foam = 0.0;
+#ifdef CX_PLUG_WAKEFA
+    foam = max(foam, CxFallPatch(surf, CX_PLUG_WAKEFA, tilt));
+#endif
+#ifdef CX_PLUG_WAKEFB
+    foam = max(foam, CxFallPatch(surf, CX_PLUG_WAKEFB, tilt));
+#endif
+    return foam;
+}
 #endif

@@ -1,11 +1,15 @@
 using System;
+using System.Collections.Generic;
 using System.Numerics;
+using CX.Alloy.Db;
+using CX.Alloy.Mdl;
 using CX.Framework;
 
 namespace CX.Alloy;
 
 /// <summary>The water surface map's CPU build on a synthetic 20 m area: a 10 m pond at z 1 in its middle, a sand
-/// bank west of it and grass on its other sides. Oracle: the texel arithmetic of that layout, written by hand.</summary>
+/// bank west of it and grass on its other sides; then the falls onto that pond from hand-built upright sheets and
+/// splash emitters. Oracle: the texel arithmetic of that layout, written by hand.</summary>
 internal static class WaterSurfaceSelfCheck
 {
     private const int Side = 40;
@@ -55,7 +59,117 @@ internal static class WaterSurfaceSelfCheck
             $"shore distance grows toward the middle: edge {edge} (0.5), 2 m in {part}, middle {mid} (5), dry 0");
         float west = At(share, 5.75f, 10.25f), east = At(share, 14.25f, 10.25f);
         check.Expect(west > 0.9f && east < 0.1f, $"sand share is ~1 by the sand bank ({west}) and ~0 by the grass ({east})");
+        Falls(check);
         log.Info(check.Ok ? "WaterSurface.SelfCheck: passed" : "WaterSurface.SelfCheck: FAILED");
+    }
+
+    /// <summary>Falls onto the 10 m pond at z 1 (texels 10..29). A sheet's foot midpoint lands on the texel under it:
+    /// (9.6, 10.1) is texel (19, 20), centre (9.75, 10.25).</summary>
+    private static void Falls(Checker check)
+    {
+        int n = Side * Side;
+        var z = new float[n];
+        var key = new int[n];
+        z.AsSpan().Fill(float.NegativeInfinity);
+        Quad(z, key, 5f, 5f, 15f, 15f, 1f, 1);
+        var falls = new List<WaterSurface.Fall>();
+        var into = new Vector4[WaterSurface.MaxFalls];
+
+        check.Expect(WaterSurface.SheetFoot(new Vector3(8.1f, 10.1f, 0.5f), new Vector3(11.1f, 10.1f, 0.5f), new Vector3(11.1f, 10.1f, 6f), out var ft)
+                     && Near(ft.Width, 3f) && Near(ft.Z, 0.5f) && Near(ft.Top, 6f),
+            $"an upright triangle's foot is its bottom edge (width {ft.Width}, want 3; z {ft.Z}, top {ft.Top})");
+        check.Expect(!WaterSurface.SheetFoot(new Vector3(0f, 0f, 1f), new Vector3(1f, 0f, 1f), new Vector3(0f, 1f, 1f), out _),
+            "a flat triangle has no foot");
+
+        // a 3 m sheet from z 6 down to 0.5, into the pond
+        Sheet(falls, z, key, 8.1f, 11.1f, 10.1f, 0.5f, 6f);
+        int c = WaterSurface.PackFalls(falls, into);
+        check.Expect(c == 1 && Near(into[0].X, 9.75f) && Near(into[0].Y, 10.25f) && Near(into[0].Z, 1f) && Near(into[0].W, 1f),
+            $"a sheet dropping into the pond is one full fall at (9.75, 10.25, 1) ({c}: {into[0]})");
+
+        // a sheet ending 1 m short of the shore at x 5: its foot midpoint (2.5, 10.1) is 2.5 m off the water
+        falls.Clear();
+        Sheet(falls, z, key, 1f, 4f, 10.1f, 0.5f, 6f);
+        check.Expect(WaterSurface.PackFalls(falls, into) == 0, $"a sheet far from water is no fall ({falls.Count})");
+
+        // ...floating: its foot at 6, 5 m over the surface
+        falls.Clear();
+        Sheet(falls, z, key, 8.1f, 11.1f, 10.1f, 6f, 9f);
+        check.Expect(WaterSurface.PackFalls(falls, into) == 0, $"a sheet ending 5 m over the pond is no fall ({falls.Count})");
+
+        // two 1.5 m sheets side by side merge into the one 3 m fall; a 1 m sheet 4 m south stays its own, at w 1/3
+        falls.Clear();
+        Sheet(falls, z, key, 8.1f, 9.6f, 10.1f, 0.5f, 6f);
+        Sheet(falls, z, key, 9.6f, 11.1f, 10.1f, 0.5f, 6f);
+        Sheet(falls, z, key, 6.1f, 7.1f, 6.1f, 0.5f, 3f);
+        c = WaterSurface.PackFalls(falls, into);
+        check.Expect(c == 2 && Near(into[0].X, 9.75f) && Near(into[0].Y, 10.25f) && Near(into[0].W, 1f)
+                     && Near(into[1].X, 6.75f) && Near(into[1].Y, 6.25f) && Near(into[1].W, 1f / 3f),
+            $"adjacent sheets merge, widest first ({c}: {into[0]}, {into[1]})");
+
+        // a splash is a tile's or a placeable's; an unnamed object (a spell's effect) or a creature sets none
+        check.Expect(WaterSurface.SplashOwner(ObjFlag.Tile) && WaterSurface.SplashOwner(ObjFlag.Placeable)
+                     && !WaterSurface.SplashOwner(ObjFlag.None) && !WaterSurface.SplashOwner(ObjFlag.Creature)
+                     && !WaterSurface.SplashOwner(ObjFlag.Placeable | ObjFlag.Creature), "tiles' and placeables' splashes count, nothing else's");
+        // a splash emitter 1 m over the pond counts at w 0.5; one 2 m over does not; one beside the pond does not
+        falls.Clear();
+        Splash(falls, z, key, new Vector3(12.1f, 12.1f, 2f));
+        Splash(falls, z, key, new Vector3(13.6f, 6.1f, 3f));
+        Splash(falls, z, key, new Vector3(4.6f, 10.1f, 1.5f));
+        c = WaterSurface.PackFalls(falls, into);
+        check.Expect(c == 1 && Near(into[0].X, 12.25f) && Near(into[0].Y, 12.25f) && Near(into[0].W, 0.5f),
+            $"only the splash just over the pond counts, at (12.25, 12.25) w 0.5 ({c}: {into[0]})");
+
+        // more falls than the cap keep the widest
+        falls.Clear();
+        for (int k = 0; k < WaterSurface.MaxFalls + 4; k++)
+            falls.Add(new WaterSurface.Fall { Width = 0.5f + 0.1f * k, Land = new Vector3(k, 0f, 1f) });
+        c = WaterSurface.PackFalls(falls, into);
+        check.Expect(c == WaterSurface.MaxFalls && Near(into[0].X, WaterSurface.MaxFalls + 3) && Near(into[c - 1].X, 4f),
+            $"the cap keeps the {WaterSurface.MaxFalls} widest ({c}, first {into[0].X}, last {into[c - 1].X})");
+
+        check.Expect(WaterSurface.SeeThrough((int)AlloyClass.Blended, false) && WaterSurface.SeeThrough((int)AlloyClass.Additive, false)
+                     && WaterSurface.SeeThrough((int)AlloyClass.Opaque, true) && !WaterSurface.SeeThrough((int)AlloyClass.Opaque, false)
+                     && !WaterSurface.SeeThrough((int)AlloyClass.Water, true),
+            "see-through is blended, additive or a graded diffuse, and never the water class");
+        check.Expect(WaterSurface.ScrollsUv(UvModel(2, 0), 1) && !WaterSurface.ScrollsUv(UvModel(2, 2), 1)
+                     && !WaterSurface.ScrollsUv(UvModel(1, 0), 1) && !WaterSurface.ScrollsUv(UvModel(2, 0), 0),
+            "a UV-only animmesh pool of two frames scrolls; one with position frames, one frame, or another node does not");
+    }
+
+    /// <summary>An upright quad in the plane y = <paramref name="y"/> from x0 to x1, z lo to hi, as its two triangles' feet.</summary>
+    private static void Sheet(List<WaterSurface.Fall> falls, float[] z, int[] key, float x0, float x1, float y, float lo, float hi)
+    {
+        Vector3 p0 = new(x0, y, lo), p1 = new(x1, y, lo), p2 = new(x1, y, hi), p3 = new(x0, y, hi);
+        if (WaterSurface.SheetFoot(p0, p1, p2, out var f))
+            WaterSurface.AddFall(falls, z, key, Side, 0f, 0f, f, WaterSurface.FallReachM, WaterSurface.FallAboveM, 0f);
+        if (WaterSurface.SheetFoot(p0, p2, p3, out f))
+            WaterSurface.AddFall(falls, z, key, Side, 0f, 0f, f, WaterSurface.FallReachM, WaterSurface.FallAboveM, 0f);
+    }
+
+    private static void Splash(List<WaterSurface.Fall> falls, float[] z, int[] key, Vector3 at)
+        => WaterSurface.AddFall(falls, z, key, Side, 0f, 0f, WaterSurface.SplashFoot(at), 0f,
+                                WaterSurface.SplashAboveM, WaterSurface.SplashBelowM);
+
+    /// <summary>A two-node model whose one animation drives node 1 with <paramref name="uvFrames"/> UV frames and
+    /// <paramref name="posFrames"/> position frames.</summary>
+    private static ModelDef UvModel(int uvFrames, int posFrames)
+    {
+        var m = new ModelDef { Name = "cx_selfcheck_fall" };
+        m.Nodes = new[]
+        {
+            new NodeDef { Name = "root", Index = 0, Parent = -1, Children = new[] { 1 }, Kind = NodeKind.Dummy },
+            new NodeDef { Name = "sheet", Index = 1, Parent = 0, Kind = NodeKind.AnimMesh },
+        };
+        for (int i = 0; i < m.Nodes.Length; i++) m.NodeByName[m.Nodes[i].Name] = i;
+        var am = new AnimMeshDef { SamplePeriod = 1f, Uvs = new Vector2[uvFrames][], Positions = new Vector3[posFrames][] };
+        for (int f = 0; f < uvFrames; f++) am.Uvs[f] = new[] { new Vector2(0f, f) };
+        for (int f = 0; f < posFrames; f++) am.Positions[f] = new[] { Vector3.Zero };
+        m.Anims = new[]
+        {
+            new AnimDef { Name = "flow", Nodes = new[] { new AnimNode { Name = "root" }, new AnimNode { Name = "SHEET", Parent = 0, AnimMesh = am } } },
+        };
+        return m;
     }
 
     /// <summary>Two triangles spanning the axis-aligned rectangle at height <paramref name="h"/>.</summary>

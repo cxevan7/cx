@@ -105,6 +105,26 @@ internal static class Sources
         }
     }
 
+    /// <summary>A waterfall's churn: its forcing at strength 1, its stir radius from narrow to wide, and the two beat
+    /// rates (Hz) it pounds at; most falls hold at most <see cref="MaxFallSources"/> sources.</summary>
+    internal const float FallForcing = 1.4f, FallRadiusMin = 0.6f, FallRadiusMax = 1.4f, FallHzA = 2.3f, FallHzB = 3.7f;
+    internal const int MaxFallSources = 8;
+
+    /// <summary>A fall's forcing at <paramref name="now"/>: two beats out of step with each other and with every other
+    /// fall (<paramref name="seed"/>), mean zero so the pool does not rise under it.</summary>
+    internal static float FallBeat(float strength, float now, int seed)
+    {
+        float p = seed * 1.618f;
+        return -FallForcing * strength * (0.65f * MathF.Sin(MathF.Tau * FallHzA * now + p) + 0.35f * MathF.Sin(MathF.Tau * FallHzB * now + 2.4f * p));
+    }
+
+    /// <summary>A fall into <paramref name="into"/>: a source that pounds the pool where the water lands.</summary>
+    internal static void AddFall(Span<Vector4> into, ref int count, Vector4 fall, int seed, float now, float gain)
+    {
+        float s = Math.Clamp(fall.W, 0f, 1f);
+        Add(into, ref count, new Vector2(fall.X, fall.Y), FallRadiusMin + (FallRadiusMax - FallRadiusMin) * s, FallBeat(s, now, seed) * gain, Vector2.Zero);
+    }
+
     /// <summary>How far ahead of a moving body, in stir radii, its bow mound rides; the trough sits this far behind.</summary>
     internal const float BowAhead = 0.8f, TroughBehind = 0.3f;
 

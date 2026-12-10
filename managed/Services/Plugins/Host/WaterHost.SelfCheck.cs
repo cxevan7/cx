@@ -65,7 +65,7 @@ internal static unsafe class WaterHostSelfCheck
             check.Expect(WaterHost.Clamp(ask with { W = 0f }, 2) == default && WaterHost.Clamp(ask with { Z = float.NaN }, 2) == default,
                          "no cells or a bad cell is off");
             t->SetSurface(0, 1f, 2f, 0.5f, 999);
-            check.Expect(t->SurfaceSerial != null && t->SurfaceCover != null, "v2 serves the surface map");
+            check.Expect(t->SurfaceSerial != null && t->SurfaceCover != null && t->SurfaceFalls != null, "v2 serves the surface map and its falls");
             t->SetIce(0, 0.6f);
             WaterHost.Cleared();
             check.Expect(_seen.Resets == 1 && WaterHost.Ice == 0f, "a cleared surface fires reset and thaws the reported amount");

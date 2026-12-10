@@ -33,8 +33,29 @@ internal static class Checks
         Held();
         Raster();
         Footfalls();
+        Falls();
         return _c.Failed.Count == 0 ? $"wakecheck: passed ({_c.Passed} checks)"
             : $"wakecheck: FAILED {_c.Failed.Count} of {_c.Passed + _c.Failed.Count}: {string.Join("; ", _c.Failed)}";
+    }
+
+    /// <summary>A waterfall pounds without lifting the pool: its beat averages to zero over 10 s (both rates finish
+    /// whole cycles: 23 and 37), peaks no higher than its forcing, and two falls beat out of step.</summary>
+    private static void Falls()
+    {
+        double sum = 0;
+        float peak = 0f, apart = 0f;
+        const int N = 6000;
+        for (int i = 0; i < N; i++)
+        {
+            float t = i * (10f / N), f = Sources.FallBeat(1f, t, 0);
+            sum += f;
+            peak = MathF.Max(peak, MathF.Abs(f));
+            apart = MathF.Max(apart, MathF.Abs(f - Sources.FallBeat(1f, t, 1)));
+        }
+        Expect(Math.Abs(sum / N) < 0.01 * Sources.FallForcing, $"a fall's beat averages to zero (mean {sum / N:F4})");
+        Expect(peak <= Sources.FallForcing * 1.0001f && peak > 0.5f * Sources.FallForcing, $"a fall's beat peaks at its forcing ({peak:F3})");
+        Expect(apart > 0.5f * Sources.FallForcing, "two falls beat out of step");
+        Expect(Sources.FallBeat(0f, 1.3f, 2) == 0f, "a fall of strength 0 is still");
     }
 
     /// <summary>The window snaps to whole cells: a move inside a cell leaves it, a cell's move scrolls it by one.</summary>
