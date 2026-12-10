@@ -48,7 +48,7 @@ At strength 0 the field is cleared once and then nothing more runs.
 The field is a damped 2D wave equation over a window 64 m wide, centred on cx.snow's focus (the camera's follow target,
 else the player).
 
-- **Cells.** 256 cells of 25 cm (High) or 128 cells of 50 cm (Low). Each cell holds `(h, h_prev)` in RG32F.
+- **Cells.** 256 cells of 25 cm (High) or 128 cells of 50 cm (Low). Each cell holds `(h, h_prev, foam)` in RGBA32F.
 - **Ping-pong.** There are two state images, and each substep reads one and writes the other.
 - **Scrolling.** The window's corner snaps to whole cells. When it moves, the next substep reads each new cell from
   the old cell under it, so the waves stay fixed in the world instead of sliding with the view. A move of a full window
@@ -120,10 +120,16 @@ The slot uses these values as follows:
 - It bends `N` by the field's central-difference slope. The water stage's refraction is built from `N`, so the
   refraction shifts with it.
 - It fades the effect over the outer 6 % of the window.
-- It returns foam from crest height (1.2 cm to 3.5 cm).
+- It returns foam from crest height, or the foam the field kept, whichever is more.
 - It stands down on surfaces steeper than 0.7 and while `uCapture != 0`.
 
-Foam is drawn white and lit with the surface's light, with none on ice.
+Foam is drawn white and lit with the surface's light, with none on ice. All of it breaks into drifting lace rather than a solid sheet, and the shore break's surf shows even in a light wind.
+
+The field keeps foam in its image's third channel (the step's images are RGBA32F: height, last height, foam). Each
+substep, a cell keeps its foam with a 5 s lifetime, takes 8 % from its neighbours, and builds 1.5 a second toward the
+larger of its sources' churn (2.3 per m/s of forcing) and a breaking crest (5 cm to 11 cm). Wading leaves a trail that
+stays for seconds. `Sim.FoamStep` is the CPU twin, and `/wakecheck` checks it. The sea's whitecaps thin down the back
+of each wave, and the surf's broken water trails well behind its front.
 
 ## Services it uses
 

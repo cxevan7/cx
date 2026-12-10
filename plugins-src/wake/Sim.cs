@@ -39,6 +39,31 @@ internal static class Sim
     /// so water a body heaps up or digs out drains away instead of floating the whole window.</summary>
     internal const float SettleSec = 2.5f;
 
+    /// <summary>Foam the field keeps in its third channel: seconds it takes to fade to a third, the foam a churn of 1 m/s
+    /// of forcing makes, how fast churn builds it (per second), the share each substep takes from its neighbours, and the
+    /// crest heights (m) where a wave breaks white, as wake_field's CX_WAKE_FOAM_LO/HI.</summary>
+    internal const float FoamLifeSec = 5f, FoamPerChurn = 2.3f, FoamBuild = 1.5f, FoamSpread = 0.08f;
+    internal const float FoamCrestLo = 0.05f, FoamCrestHi = 0.11f;
+
+    /// <summary>The foam's keep per substep.</summary>
+    internal static float FoamKeep() => MathF.Exp(-SubDt / FoamLifeSec);
+
+    /// <summary>The CPU twin of wake_cs.glsl's foam lines: one substep from the cell's foam, its neighbours' mean, the
+    /// sources' churn there (|forcing| per second) and its height.</summary>
+    internal static float FoamStep(float old, float nbMean, float churn, float h)
+    {
+        float kept = float.Lerp(old, nbMean, FoamSpread) * FoamKeep();
+        float crest = SmoothStep(FoamCrestLo, FoamCrestHi, h);
+        float gen = Math.Clamp(Math.Max(churn * FoamPerChurn, crest), 0f, 1f);
+        return Math.Clamp(kept + gen * FoamBuild * SubDt, 0f, 1f);
+    }
+
+    internal static float SmoothStep(float lo, float hi, float x)
+    {
+        float t = Math.Clamp((x - lo) / (hi - lo), 0f, 1f);
+        return t * t * (3f - 2f * t);
+    }
+
     /// <summary>Sources: two vec4 each in uWakeSrc[64] -- (x, y, radius, forcing x substep) and (vx, vy, 0, 0).</summary>
     internal const int MaxSources = 32;
     internal const int ArrayLen = MaxSources * 2;

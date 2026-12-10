@@ -62,7 +62,7 @@ float CxBodyFrothOne(vec2 p, vec4 b, float r, float gain)
     float collar = exp(-CxBodySq((rho - 0.95 * r) / (0.3 * r))) * (0.55 + 0.45 * clamp(u / r, -1.0, 1.0));
     float arm = exp(-CxBodySq((abs(v) - 0.9 * r - back * 0.36) / (0.25 * r + back * 0.06)) - back / (2.0 * r))
               * smoothstep(0.2 * r, -0.4 * r, u);
-    return clamp(k * (1.2 * collar + 0.7 * arm), 0.0, 1.0);
+    return clamp(k * (0.9 * collar + 0.6 * arm), 0.0, 0.85);
 }
 
 float CxBodyFroth(vec2 p)
@@ -105,7 +105,8 @@ vec2 CxWakeField(vec2 surf, out float foam)
     if (rim <= 0.0) return vec2(0.0);
     float fade = smoothstep(0.0, 0.06 * look.z, rim);
     vec2 t = vec2(1.0 / float(textureSize(CX_PLUG_IMAGE_WAKE, 0).x), 0.0);
-    float hc = texture(CX_PLUG_IMAGE_WAKE, uv).r;
+    vec4 here = texture(CX_PLUG_IMAGE_WAKE, uv);
+    float hc = here.r;
     if (show)
     {
         foam = t.x > 0.25 ? mod(cell.x, 2.0) * 0.6 : 0.15 + clamp(abs(hc) * 40.0, 0.0, 0.85);
@@ -114,7 +115,8 @@ vec2 CxWakeField(vec2 surf, out float foam)
     vec2 slope = vec2(texture(CX_PLUG_IMAGE_WAKE, uv + t.xy).r - texture(CX_PLUG_IMAGE_WAKE, uv - t.xy).r,
                       texture(CX_PLUG_IMAGE_WAKE, uv + t.yx).r - texture(CX_PLUG_IMAGE_WAKE, uv - t.yx).r)
                * (0.5 * xf.z / t.x);
-    foam = smoothstep(CX_WAKE_FOAM_LO, CX_WAKE_FOAM_HI, hc) * look.y * fade;
+    // crest foam now, and the foam the field kept from churn and earlier crests (its third channel)
+    foam = max(smoothstep(CX_WAKE_FOAM_LO, CX_WAKE_FOAM_HI, hc), here.b) * look.y * fade;
     return slope * (look.x * fade);
 }
 
@@ -144,7 +146,7 @@ float CxWakeBody(vec2 p, inout vec2 tilt)
                   CxWakeBodyH(p + vec2(0.0, e)) - CxWakeBodyH(p - vec2(0.0, e))) / (2.0 * e);
     tilt += g * CX_BODY_TILT;
     float churn = 0.75 + 0.25 * sin(p.x * 23.0 + p.y * 17.0 + CxClock() * 0.013);
-    return max(smoothstep(0.045, 0.12, h), CxBodyFroth(p)) * churn;
+    return max(0.7 * smoothstep(0.06, 0.16, h), CxBodyFroth(p)) * churn;
 }
 
 /// Every fall's foam and tilt at world xy.

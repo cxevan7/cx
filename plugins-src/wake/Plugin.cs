@@ -13,8 +13,8 @@ namespace CX.Plugins.Wake;
 internal static unsafe class Plugin
 {
     /// <summary>The step's vec4 uniforms, in the order handed to cx.pass, and its source array.</summary>
-    private static readonly string[] Uniforms = ["uWakeWin", "uWakeOrigin", "uWakeStep", "uWakeMask", "uWakeEdge"];
-    private const int UWin = 0, UOrigin = 1, UStep = 2, UMask = 3, UEdge = 4;
+    private static readonly string[] Uniforms = ["uWakeWin", "uWakeOrigin", "uWakeStep", "uWakeMask", "uWakeEdge", "uWakeFoam"];
+    private const int UWin = 0, UOrigin = 1, UStep = 2, UMask = 3, UEdge = 4, UFoam = 5;
     private const string SourceArray = "uWakeSrc";
     /// <summary>The step's images: the two (h, h_prev) states it ping-pongs, and the water mask.</summary>
     private const int ImageA = 0, ImageB = 1, ImageMask = 2;
@@ -134,12 +134,12 @@ internal static unsafe class Plugin
         return 0;
     }
 
-    /// <summary>The wave step at frame.compute: its GLSL, two RG32F states and the R32F water mask, the uniforms and the
+    /// <summary>The wave step at frame.compute: its GLSL, two RGBA32F states (h, h_prev, foam) and the R32F water mask, the uniforms and the
     /// source array.</summary>
     private static int DeclareStep(int self)
     {
         CxPassImage* im = stackalloc CxPassImage[3];
-        im[ImageA] = new CxPassImage { Width = Sim.Side, Height = Sim.Side, Format = CxPassAbi.Rg32F };
+        im[ImageA] = new CxPassImage { Width = Sim.Side, Height = Sim.Side, Format = CxPassAbi.Rgba32F };
         im[ImageB] = im[ImageA];
         im[ImageMask] = new CxPassImage { Width = Mask.Side, Height = Mask.Side, Format = CxPassAbi.R32F };
         byte** names = (byte**)NativeMemory.Alloc((nuint)(Uniforms.Length * sizeof(byte*)));
@@ -221,6 +221,7 @@ internal static unsafe class Plugin
         ps->Set(rec, UMask, Mask.TexelsPerM, Mask.Side, Mask.Side, s.SourceCount);
         ps->Set(rec, UEdge, Math.Max(cells / Sim.SpongeDiv, 1), Sim.SpongeKeep, Sim.Settle(), Sim.MaxHeight);
         ps->Set(rec, UOrigin, wx * dx, wy * dx, s.Mask.OriginX, s.Mask.OriginY);
+        ps->Set(rec, UFoam, Sim.FoamKeep(), Sim.FoamPerChurn / Sim.SubDt, Sim.FoamBuild * Sim.SubDt, Sim.FoamSpread);
         if (restart && (Clear(rec) < 0 || Clear(rec) < 0)) return;
         float c2 = Sim.Courant2(dx), keep = Sim.Keep(ice);
         int groups = cells / Sim.Group;

@@ -30,6 +30,12 @@ internal static class WaterSurface
     /// <summary>The farthest shore distance the map holds, metres.</summary>
     internal const float MaxShoreM = 32f;
 
+    /// <summary>Ground this far over a water texel hides it: the shore is where the ground breaks the surface.</summary>
+    internal const float CoverM = 0.02f;
+
+    /// <summary>Ground higher over the water than this is a deck the water runs under, not a bank.</summary>
+    internal const float DeckM = 2.5f;
+
     /// <summary>The least |n.z| share of a water triangle's normal that counts as surface; a waterfall's sheet is steeper.</summary>
     internal const float Level = 0.7f;
 
@@ -497,6 +503,7 @@ internal static class WaterSurface
                           Vector3.Transform(mesh.Positions[f.V1], world), Vector3.Transform(mesh.Positions[f.V2], world), f.Surface);
             }
         }
+        int covered = DryCovered(z, key, top);
         var sandDry = new byte[n];
         int sandTexels = 0;
         for (int i = 0; i < n; i++)
@@ -511,7 +518,7 @@ internal static class WaterSurface
         for (int i = 0; i < n; i++) packed[i] = new Vector4(z[i], key[i], dist[i], share[i]);
         s.Ready = true;
         AlloyRenderer._log?.Info($"WaterSurface: rebuilt {side}x{side} -- {water} water texels, {s.Keys.Count} keys, "
-                               + $"{sandTexels} sand texels, {s.FallCount} falls ({Ms(t0):F1} ms)");
+                               + $"{covered} under the ground, {sandTexels} sand texels, {s.FallCount} falls ({Ms(t0):F1} ms)");
     }
 
     /// <summary>The falls onto the finished keys: the water parts' steep feet, the other falling sheets' and the
@@ -802,6 +809,23 @@ internal static class WaterSurface
 
     /// <summary>Carry the water's height <paramref name="steps"/> texels into the dry texels (key 0), each step the
     /// mean of the 8-neighbours already holding one. <paramref name="stamp"/> is scratch of the map's size.</summary>
+    /// <summary>Turn the water texels the walkmesh's <paramref name="top"/> covers into dry ground: a tileset's sea
+    /// sheet runs on under the beach, and its shore is where the sand rises through it. Returns the texels turned.</summary>
+    internal static int DryCovered(Span<float> z, Span<int> key, ReadOnlySpan<float> top)
+    {
+        int turned = 0;
+        for (int i = 0; i < key.Length; i++)
+        {
+            if (key[i] == 0) continue;
+            float over = top[i] - z[i];
+            if (over <= CoverM || over >= DeckM) continue;
+            key[i] = 0;
+            z[i] = 0f;
+            turned++;
+        }
+        return turned;
+    }
+
     internal static void Dilate(Span<float> z, ReadOnlySpan<int> key, int side, int steps, Span<sbyte> stamp)
     {
         int n = side * side;

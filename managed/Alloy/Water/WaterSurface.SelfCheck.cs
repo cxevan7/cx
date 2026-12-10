@@ -59,8 +59,20 @@ internal static class WaterSurfaceSelfCheck
             $"shore distance grows toward the middle: edge {edge} (0.5), 2 m in {part}, middle {mid} (5), dry 0");
         float west = At(share, 5.75f, 10.25f), east = At(share, 14.25f, 10.25f);
         check.Expect(west > 0.9f && east < 0.1f, $"sand share is ~1 by the sand bank ({west}) and ~0 by the grass ({east})");
+        Covered(check);
         Falls(check);
         log.Info(check.Ok ? "WaterSurface.SelfCheck: passed" : "WaterSurface.SelfCheck: FAILED");
+    }
+
+    /// <summary>A sea sheet at z 1 over no ground, a seabed, a beach that rises through it and a bridge deck.</summary>
+    private static void Covered(Checker check)
+    {
+        float[] z = { 1f, 1f, 1f, 1f };
+        int[] key = { 1, 1, 1, 1 };
+        float[] top = { float.NegativeInfinity, 0.5f, 1.5f, 5f };
+        int turned = WaterSurface.DryCovered(z, key, top);
+        check.Expect(turned == 1 && key[0] == 1 && key[1] == 1 && key[2] == 0 && z[2] == 0f && key[3] == 1,
+            $"only the beach over the sheet dries it ({turned} turned; keys {key[0]} {key[1]} {key[2]} {key[3]})");
     }
 
     /// <summary>Falls onto the 10 m pond at z 1 (texels 10..29). A sheet's foot midpoint lands on the texel under it:

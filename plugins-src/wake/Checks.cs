@@ -34,6 +34,7 @@ internal static class Checks
         Raster();
         Footfalls();
         Falls();
+        Foam();
         return _c.Failed.Count == 0 ? $"wakecheck: passed ({_c.Passed} checks)"
             : $"wakecheck: FAILED {_c.Failed.Count} of {_c.Passed + _c.Failed.Count}: {string.Join("; ", _c.Failed)}";
     }
@@ -273,5 +274,23 @@ internal static class Checks
         Expect(!Sources.MadeUpStep(s, 7, Vector2.Zero, 0.5f, 11f), "a live stride point makes up no footfalls");
         Expect(!Sources.MadeUpStep(s, 7, Vector2.Zero, 0.5f, 20f) && !Sources.MadeUpStep(s, 7, new Vector2(0.5f, 0f), 0.5f, 20f)
                && Sources.MadeUpStep(s, 7, new Vector2(1f, 0f), 0.5f, 20f), "a quiet one: a body makes one up each stride it wades");
+    }
+
+    /// <summary>Foam builds under churn, lingers for seconds once it stops and is gone in a few lifetimes.</summary>
+    private static void Foam()
+    {
+        const float walk = 0.26f;   // a body's push at walking pace, m/s of forcing
+        float f = 0f;
+        int half = (int)(0.5f / Sim.SubDt);
+        for (int i = 0; i < half; i++) f = Sim.FoamStep(f, f, walk, 0f);
+        Expect(f > 0.2f && f < 1f, $"half a second of wading churn builds foam ({f:F2})");
+        float built = f;
+        for (int i = 0; i < 2 * half * 3; i++) f = Sim.FoamStep(f, f, 0f, 0f);
+        Expect(f > 0.4f * built, $"three seconds on it still shows ({f / built:F2} of it left)");
+        for (int i = 0; i < 2 * half * 20; i++) f = Sim.FoamStep(f, f, 0f, 0f);
+        Expect(f < 0.05f * built, $"twenty seconds more and it is gone ({f / built:F3} left)");
+        Expect(Sim.FoamStep(0f, 0f, 0f, Sim.FoamCrestHi) > 0f && Sim.FoamStep(0f, 0f, 0f, Sim.FoamCrestLo) == 0f,
+               "a breaking crest whitens and a low one does not");
+        Expect(Sim.FoamStep(0f, 1f, 0f, 0f) > 0f, "foam spreads to a clear neighbour");
     }
 }

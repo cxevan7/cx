@@ -118,7 +118,8 @@ float CxSeaCaps(vec2 xy, vec2 slope, float h)
     if (gate <= 0.0 || h <= 0.0) return 0.0;
     vec4 a = CxSeaAmps(windK);
     float sum = a.x + a.y + a.z + a.w;
-    float crest = smoothstep(0.3, 0.55, h / max(sum, 1e-4)) * smoothstep(0.04, 0.12, length(slope));
+    // white on the crest, thinning down the back of the wave rather than cut off past it
+    float crest = smoothstep(0.15, 0.55, h / max(sum, 1e-4)) * mix(0.5, 1.0, smoothstep(0.04, 0.12, length(slope)));
     float group = smoothstep(0.25, 0.9, 0.5 + 0.5 * sin(dot(xy, vec2(-wd.y, wd.x) * 0.21 + wd * 0.09) - 0.35 * CxClock() * 0.001));
     return crest * group * gate;
 }
@@ -161,20 +162,21 @@ float CxShoreAt(vec2 xy, vec4 m, vec2 g, out vec2 slope, out float foam)
         float s = fract(b / CX_SHORE_LEN + tp), df, ramp;
         f = conf * CxShoreProfile(s, front, back, df, ramp);
         slope = (conf * df / max(gl, 1e-4)) * g;
-        bore = conf * max(ramp, exp2(-10.0 * s));
+        bore = conf * max(ramp, exp2(-2.5 * s));
     }
     if (conf < 1.0)
     {
         float s = fract(-dot(xy, wd) / CX_SHORE_LEN + tp), df, ramp;
         f += (1.0 - conf) * CxShoreProfile(s, front, back, df, ramp);
         slope -= ((1.0 - conf) * df) * wd;
-        bore += (1.0 - conf) * max(ramp, exp2(-10.0 * s));
+        bore += (1.0 - conf) * max(ramp, exp2(-2.5 * s));
     }
     slope *= amp / CX_SHORE_LEN;
-    // broken water: the front face and the bore trailing behind it, then the swash at the edge
-    bore *= smoothstep(3.0, 1.2, b);
+    // broken water: the front face and the bore trailing well behind it, then the swash at the edge
+    bore *= smoothstep(4.5, 1.2, b);
     float swash = (1.0 - smoothstep(0.0, CX_SHORE_BROKEN, b)) * (0.45 + 0.55 * f);
-    foam = clamp((bore * 0.8 + swash) * sand * min(str, 1.0) * (0.3 + 0.7 * windK), 0.0, 1.0);
+    // surf breaks on a beach even in a light wind
+    foam = clamp((bore * 0.8 + swash) * sand * min(str, 1.0) * (0.55 + 0.45 * windK), 0.0, 1.0);
     // less the profile's mean, so the break leaves the water level where it found it
     return amp * (f - mix(0.68, 0.36, near));
 }

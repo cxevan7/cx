@@ -64,6 +64,15 @@ vec3 CxWakeDebug(vec2 xy)
     return c;
 }
 
+// foam breaks into drifting lace rather than a solid sheet
+float CxFoamLace(vec2 xy)
+{
+    float t = CxClock() * 0.001;
+    float a = sin(xy.x * 5.1 + xy.y * 3.7 + t * 0.9) + sin(xy.y * 6.3 - xy.x * 4.2 - t * 1.1)
+            + 0.5 * sin(xy.x * 13.0 - xy.y * 11.0 + t * 1.7);
+    return 0.45 + 0.55 * smoothstep(-0.9, 0.9, a);
+}
+
 vec3 CxPlugWakeNormal(vec3 N, vec2 surf, vec3 surfN, out float foam)
 {
     if (CxWakeShow()) { foam = 1.0; return N; }
@@ -79,6 +88,7 @@ vec3 CxPlugWakeNormal(vec3 N, vec2 surf, vec3 surfN, out float foam)
         foam = 1.0 - (1.0 - clamp(foam, 0.0, 1.0)) * (1.0 - sea);
         foam = max(foam, CxFallFoam(surf, tilt));
         foam = max(foam, CxWakeBody(surf, tilt));
+        foam *= CxFoamLace(surf);
         // a whisker of foam keeps CxPlugWakeFoam running for the scatter on bare water
         foam = max(foam, 1e-4);
     }
