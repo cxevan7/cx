@@ -1,4 +1,5 @@
-// wake: the wind's sea, analytic and area-wide -- a swell/chop of four Stokes waves within 30 degrees of the wind, its
+// wake: the wind's sea, analytic and area-wide -- four Stokes swell waves within 30 degrees of the wind and four shorter
+// chop waves spread to 41 degrees, its
 // whitecaps, and a shore break whose crests run up the distance-to-shore field. Deterministic in (xy, clock), so the
 // grid's vertices (wake_z) and every water fragment (wake_slot) see one surface, with no window edge.
 // CX_PLUG_WAKESEA: x wind-wave strength 0..2, y whitecap amount 0..1, z shore-break strength 0..2, w 1 = on.
@@ -20,6 +21,14 @@ const vec4 CX_SEA_KA = vec4(0.085, 0.080, 0.075, 0.060);
 const vec4 CX_SEA_PHASE = vec4(0.0, 1.7, 4.1, 2.6);
 // long waves need a stronger wind: amplitude goes as windK^this
 const vec4 CX_SEA_RISE = vec4(1.3, 1.1, 1.0, 1.0);
+// the chop riding on them: four shorter waves spread wider off the wind (36, -41, 15, -28 degrees), the short ones
+// rising soonest in a breeze
+const vec4 CX_CHOP_LEN = vec4(1.6, 1.15, 0.85, 0.6);
+const vec4 CX_CHOP_COS = vec4(0.8090, 0.7547, 0.9659, 0.8829);
+const vec4 CX_CHOP_SIN = vec4(0.5878, -0.6561, 0.2588, -0.4695);
+const vec4 CX_CHOP_KA = vec4(0.07, 0.065, 0.06, 0.05);
+const vec4 CX_CHOP_PHASE = vec4(0.9, 3.3, 5.2, 1.1);
+const vec4 CX_CHOP_RISE = vec4(0.9, 0.8, 0.7, 0.6);
 // open water is never glassy: a still or light-wind area keeps this much of a strong wind's sea as swell
 const float CX_SEA_CALM = 0.45;
 // metres to shore where the sea starts to build and where it is full
@@ -58,29 +67,37 @@ vec4 CxSeaMap(vec2 xy, out vec2 grad)
     return mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
 }
 
-/// The sea at xy given its shore distance b: height (m) and dh/dxy.
+/// One set of four second-order Stokes waves (sharp crests, flat troughs) at xy: height (m), adding dh/dxy to slope.
+float CxSeaSet(vec2 xy, vec2 wd, float t, vec4 a, vec4 len, vec4 cs4, vec4 sn4, vec4 phase, inout vec2 slope)
+{
+    vec4 k = 6.2831853 / len;
+    vec4 w = sqrt(CX_SEA_G * k);
+    float h = 0.0;
+    for (int i = 0; i < 4; i++)
+    {
+        float cs = cs4[i], sn = sn4[i];
+        vec2 D = vec2(wd.x * cs - wd.y * sn, wd.x * sn + wd.y * cs);
+        float th = k[i] * dot(D, xy) - w[i] * t + phase[i];
+        float c = cos(th), s = sin(th), ka = k[i] * a[i];
+        h += a[i] * (c + 0.5 * ka * (2.0 * c * c - 1.0));
+        slope -= (a[i] * k[i] * s * (1.0 + 2.0 * ka * c)) * D;
+    }
+    return h;
+}
+
+/// The sea at xy given its shore distance b: height (m) and dh/dxy. The chop builds closer in than the long waves.
 float CxSeaAt(vec2 xy, float b, out vec2 slope)
 {
     slope = vec2(0.0);
     vec2 wd;
     float windK = CxSeaWind(wd);
     float open = smoothstep(CX_SEA_OPEN_LO, CX_SEA_OPEN_HI, b);
-    if (windK <= 0.0 || open <= 0.0) return 0.0;
-    vec4 a = CxSeaAmps(windK) * open;
-    vec4 k = 6.2831853 / CX_SEA_LEN;
-    vec4 w = sqrt(CX_SEA_G * k);
-    float t = CxClock() * 0.001;
-    float h = 0.0;
-    for (int i = 0; i < 4; i++)
-    {
-        float cs = CX_SEA_COS[i], sn = CX_SEA_SIN[i];
-        vec2 D = vec2(wd.x * cs - wd.y * sn, wd.x * sn + wd.y * cs);
-        float th = k[i] * dot(D, xy) - w[i] * t + CX_SEA_PHASE[i];
-        float c = cos(th), s = sin(th), ka = k[i] * a[i];
-        // second-order Stokes: sharp crests, flat troughs
-        h += a[i] * (c + 0.5 * ka * (2.0 * c * c - 1.0));
-        slope -= (a[i] * k[i] * s * (1.0 + 2.0 * ka * c)) * D;
-    }
+    if (windK <= 0.0 || b <= 0.5) return 0.0;
+    float t = CxClock() * 0.001, gain = clamp(CX_PLUG_WAKESEA.x, 0.0, 2.0);
+    vec4 chop = CX_CHOP_KA * CX_CHOP_LEN / 6.2831853 * pow(vec4(windK), CX_CHOP_RISE) * gain * smoothstep(0.5, 4.0, b);
+    float h = CxSeaSet(xy, wd, t, chop, CX_CHOP_LEN, CX_CHOP_COS, CX_CHOP_SIN, CX_CHOP_PHASE, slope);
+    if (open > 0.0)
+        h += CxSeaSet(xy, wd, t, CxSeaAmps(windK) * open, CX_SEA_LEN, CX_SEA_COS, CX_SEA_SIN, CX_SEA_PHASE, slope);
     return h;
 }
 

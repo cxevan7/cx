@@ -19,10 +19,11 @@ internal static class Sim
     internal const int MaxSubsteps = 4;
     internal const float MaxFrameDt = 0.1f;
 
-    /// <summary>Ripple speed, m/s: slower than a run, so a runner's wake is a V and a walker's nearly one.</summary>
-    internal const float WaveSpeed = 0.9f;
-    /// <summary>Velocity damping, per second: a ring is gone in a few seconds.</summary>
-    internal const float Damping = 0.3f;
+    /// <summary>Ripple speed, m/s: a footstep's ripples (tens of cm long) run at about this, so a walker at 1.3 m/s
+    /// trails a V of arcsin(0.5 / 1.3) = 23 degrees a side, near the Kelvin 19.5, and a runner a narrow one.</summary>
+    internal const float WaveSpeed = 0.5f;
+    /// <summary>Velocity damping, per second: a ring is gone in several seconds.</summary>
+    internal const float Damping = 0.2f;
     /// <summary>The absorbing rim: its width as a share of the cells, and the per-step keep at the outermost cell.</summary>
     internal const int SpongeDiv = 16;
     internal const float SpongeKeep = 0.85f;

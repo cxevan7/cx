@@ -142,7 +142,7 @@ internal static class Checks
         var g = new Vector2[N * N];
         Span<Vector4> src = stackalloc Vector4[2];
         var at = new Vector2((C + 0.5f) * Dx);
-        Sim.StepArgs a = Args(N, Dx, keep: Sim.Keep(0f));
+        Sim.StepArgs a = Args(N, Dx, keep: Sim.Keep(0f), hold: Sim.Settle());
         int steps = (int)(1f / Sim.SubDt);
         for (int i = 0; i < steps; i++)
         {
@@ -165,7 +165,7 @@ internal static class Checks
         Expect(metres > 0.6f && metres < 2.4f, $"after a second the ring's front is about a wave speed out ({metres:F2} m)");
         float e1 = Energy(f);
         for (int i = 0; i < 600; i++) { Sim.Step(f, g, a, [], 0, null); (f, g) = (g, f); }
-        Expect(e1 > 0f && Energy(f) < e1 * 0.05f, $"ten seconds on, the damping and the rim have taken it ({Energy(f) / e1:F3} of it left)");
+        Expect(e1 > 0f && Energy(f) < e1 * 0.05f, $"ten seconds on, the damping, the settling and the rim have taken it ({Energy(f) / e1:F3} of it left)");
     }
 
     /// <summary>A body wading across for three seconds, footfalls and push, leaves centimetre ripples: a source moves the

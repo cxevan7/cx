@@ -26,6 +26,8 @@ const ivec2 CX_GRID_CORNER[6] = ivec2[6](ivec2(0, 0), ivec2(1, 0), ivec2(0, 1), 
 const float CX_GRID_STEP = 0.5;
 // metres of shore distance over which a trough fades out, so the water never sinks off the bank
 const float CX_GRID_BANK = 1.5;
+// metres in from the window's rim over which the waves settle to the flat stock water past it, so there is no step
+const float CX_GRID_RIM = 8.0;
 
 void main()
 {
@@ -48,7 +50,9 @@ void main()
     // a corner past the water's edge takes its cell's height, not the bed's or a lower pool's
     vec4 own = CxWaterSurf(xy);
     bool same = abs(own.g - CxGridKey()) < 0.5 && abs(own.r - mid.r) < CX_GRID_STEP;
-    float wave = CxPlugWaveZ(xy);
+    vec2 span = vec2(uWaveGrid.z * uWaveGrid.w);
+    vec2 rim = min(xy - uWaveGrid.xy, uWaveGrid.xy + span - xy);
+    float wave = CxPlugWaveZ(xy) * smoothstep(0.0, CX_GRID_RIM, min(rim.x, rim.y));
     if (wave < 0.0) wave *= smoothstep(0.0, CX_GRID_BANK, same ? own.b : mid.b);
     vWorld = vec3(xy, (same ? own.r : mid.r) + wave);
     gl_Position = uVP * vec4(vWorld, 1.0);

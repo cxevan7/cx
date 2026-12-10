@@ -64,8 +64,12 @@ internal static class WaterSurface
     /// <summary>Vertices this close above a triangle's lowest are on its foot, metres.</summary>
     internal const float FootTolM = 0.1f;
 
-    /// <summary>How far under the pool a splash emitter may sit, metres; above it, its particles must fall to it.</summary>
-    internal const float SplashBelowM = 0.5f;
+    /// <summary>How far under the pool a splash emitter may sit, metres (tilesets sink a splash set into the pool);
+    /// above it, its particles must fall to it.</summary>
+    internal const float SplashBelowM = 2f;
+
+    /// <summary>The most emitters a rebuild says it passed over by a pool, and why.</summary>
+    private const int SplashSaidMax = 16;
 
     /// <summary>How far round an emitter its pool is looked for, and how near the traced landing the water must be, metres.</summary>
     internal const float SplashSeekM = 12f, SplashLandM = 1f;
@@ -322,7 +326,8 @@ internal static class WaterSurface
         if (!SplashOwner(SceneDb.ObjFlags[SceneDb.PartObj[p].Index])) return false;
         ModelDef? m = SceneDb.PartModel[p];
         int node = SceneDb.PartNode[p];
-        if (m == null || (uint)node >= (uint)m.Nodes.Length || m.Nodes[node].Emitter is not { UpdateMode: 0 }) return false;
+        // a fountain, or a single-mode stream; an explosion's burst or a lightning bolt is not a fall
+        if (m == null || (uint)node >= (uint)m.Nodes.Length || m.Nodes[node].Emitter is not { UpdateMode: 0 or 1 }) return false;
         ref Matrix4x4 w = ref SceneDb.PartWorld[p];
         at = new Vector3(w.M41, w.M42, w.M43);
         // the particles launch along the emitter's Z (EmitterSim's Bz), the matrix's third row
@@ -514,6 +519,7 @@ internal static class WaterSurface
     {
         List<Fall> falls = s.Gather;
         falls.Clear();
+        int said = 0;
         float ox = s.OriginX, oy = s.OriginY;
         foreach (FallFoot f in s.Feet) AddFall(falls, z, key, side, ox, oy, f, FallReachM, FallAboveM, 0f);
         int high = SceneDb.Parts.High;
@@ -532,11 +538,27 @@ internal static class WaterSurface
                     AddFall(falls, z, key, side, ox, oy, f, FallReachM, FallAboveM, 0f);
                 }
             }
-            else if (IsSplash(p, scene, out Vector3 at, out Vector3 axis) && EmitterSim.RestLaunch(p, out float speed, out float life, out float mass)
-                     && SplashLanding(z, key, side, ox, oy, at, axis, speed, life, mass, out Vector3 land))
-                AddFall(falls, z, key, side, ox, oy, SplashFoot(land), 0f, SplashLandM, SplashBelowM);
+            else if (IsSplash(p, scene, out Vector3 at, out Vector3 axis))
+            {
+                if (!EmitterSim.RestLaunch(p, out float speed, out float life, out float mass)) { SplashSay(p, at, "no rest keys", ref said); continue; }
+                if (SplashLanding(z, key, side, ox, oy, at, axis, speed, life, mass, out Vector3 land))
+                    AddFall(falls, z, key, side, ox, oy, SplashFoot(land), 0f, SplashLandM, SplashBelowM);
+                else if (Land(z, key, side, ox, oy, new Vector2(at.X, at.Y), SplashSeekM, out Vector3 near))
+                    SplashSay(p, at, $"particles reach no water (pool {near.Z:F1} m, launch {speed:F1} m/s along z {axis.Z:F2}, "
+                                   + $"life {life:F1} s, mass {mass:F2})", ref said);
+            }
         }
         s.FallCount = PackFalls(falls, s.Falls);
+    }
+
+    /// <summary>Cold, once a rebuild: an emitter by a pool that this rebuild does not count as a fall, and why.</summary>
+    private static void SplashSay(int p, Vector3 at, string why, ref int said)
+    {
+        if (said++ >= SplashSaidMax) return;
+        ModelDef? m = SceneDb.PartModel[p];
+        int n = SceneDb.PartNode[p];
+        string node = m != null && (uint)n < (uint)m.Nodes.Length ? m.Nodes[n].Name : "?";
+        AlloyRenderer._log?.Info($"WaterSurface: emitter {m?.Name ?? "?"}/{node} at ({at.X:F1}, {at.Y:F1}, {at.Z:F1}) is not a fall: {why}");
     }
 
     /// <summary>The foot of steep triangle abc: the segment its lowest vertices (within <see cref="FootTolM"/>)

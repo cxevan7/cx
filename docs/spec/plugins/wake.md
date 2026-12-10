@@ -29,6 +29,12 @@ The two nearest bodies standing in water shove up their own water in the shading
 run, a hollow behind, ridges along the flanks opening into a V, foam where the bow piles up, a collar of white water
 round the legs and down the V that grows with speed, and a 2 cm rim at rest.
 
+Wind ripples too short for the grid ride the shading on all water: three noise layers drifting downwind at an rms
+slope of sqrt(0.003 + 0.00512 U) (Cox-Munk, U = 10 m/s at strength 1), fading out from 25 to 90 m away. A crest
+with the sun behind it glows green-blue through its back, as Atlas (GDC 2019) shades it. Over the four swell waves
+ride four chop waves 0.6 to 1.6 m long, spread up to 41 degrees off the wind, building from 0.5 m off the bank.
+CX's grid settles its waves flat over the last 8 m to its rim, so it meets the flat stock water past it with no step.
+
 The wind's sea never goes glassy: a still or light-wind area keeps 45% of a strong wind's sea as swell on water more
 than 2 m from shore, full from 15 m.
 
@@ -48,9 +54,10 @@ else the player).
   the old cell under it, so the waves stay fixed in the world instead of sliding with the view. A move of a full window
   or more, a change of quality, or a restart clears both images.
 - **The step.**
-  - It uses a 9-point Laplacian and a wave speed of 0.9 m/s, which is slower than a run, so a runner leaves a
-    V-shaped wake.
-  - Velocity is damped at 0.3/s, so a swell crosses a stream and back before it dies.
+  - It uses a 9-point Laplacian and a wave speed of 0.5 m/s, about a footstep ripple's, so a walker at 1.3 m/s
+    trails a V of about 23 degrees a side (Kelvin's is 19.5) and a runner a narrower one. The equation is not
+    dispersive, so it carries no trailing train of shorter ripples.
+  - Velocity is damped at 0.2/s, so a swell crosses a stream and back before it dies.
   - An absorbing rim one sixteenth of the window wide damps up to 15 % per substep at the edge.
   - Heights are clamped to ±0.25 m as a guard.
 - **A moving body** pushes two sources: a mound 0.8 stir radii ahead of it and a trough 0.3 behind, of equal push, so it
