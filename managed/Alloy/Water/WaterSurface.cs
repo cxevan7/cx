@@ -552,18 +552,17 @@ internal static class WaterSurface
         s.FallCount = PackFalls(falls, s.Falls);
     }
 
-    /// <summary>Surfaces broad and flat enough to be a sea or a lake that the game does not draw as water, and the most
-    /// of them a rebuild names.</summary>
-    private const float BroadM2 = 100f;
+    /// <summary>A texture whose level sheets cover this much is broad enough to be a sea or a lake; the most textures
+    /// a rebuild names; how far a part's flat faces may spread in height and still be one level sheet (not foliage).</summary>
+    private const float BroadM2 = 100f, SheetSpreadM = 1f;
     private const int BroadSaidMax = 8;
 
-    /// <summary>Cold, once a rebuild: the broadest flat surfaces that are not water class, by model, node, texture and
-    /// class -- an ocean plane or a lake drawn as ordinary geometry is invisible to the water stage, and this names it.</summary>
+    /// <summary>Cold, once a rebuild: the non-water textures covering the most ground in level sheets, by texture -- an
+    /// ocean plane, or a sea painted onto every beach tile, is invisible to the water stage, and this names it.</summary>
     private static void SayBroadSurfaces(uint scene)
     {
-        Span<int> part = stackalloc int[BroadSaidMax];
-        Span<float> area = stackalloc float[BroadSaidMax];
-        int held = 0, high = SceneDb.Parts.High;
+        var by = new Dictionary<string, (float Area, int Parts, int Sample, float Lo, float Hi, int Cls)>(StringComparer.OrdinalIgnoreCase);
+        int high = SceneDb.Parts.High;
         for (int p = 0; p < high; p++)
         {
             if (!InWorld(p, scene) || !SceneDb.PartMtl[p].Render || SceneDb.PartMeshDef[p] is not { } m) continue;
@@ -572,30 +571,32 @@ internal static class WaterSurface
             Matrix4x4 world = SceneDb.PartWorld[p];
             uint[] ix = m.Indices;
             int nv = m.Positions.Length;
-            float a = 0f;
+            float a = 0f, lo = float.MaxValue, hi = float.MinValue;
             for (int i = 0; i + 2 < ix.Length; i += 3)
             {
                 if (ix[i] >= (uint)nv || ix[i + 1] >= (uint)nv || ix[i + 2] >= (uint)nv) continue;
                 Vector3 v0 = Vector3.Transform(m.Positions[ix[i]], world), v1 = Vector3.Transform(m.Positions[ix[i + 1]], world);
                 Vector3 v2 = Vector3.Transform(m.Positions[ix[i + 2]], world);
-                if (Flat(v0, v1, v2)) a += Vector3.Cross(v1 - v0, v2 - v0).Length() * 0.5f;
+                if (!Flat(v0, v1, v2)) continue;
+                a += Vector3.Cross(v1 - v0, v2 - v0).Length() * 0.5f;
+                lo = MathF.Min(lo, MathF.Min(v0.Z, MathF.Min(v1.Z, v2.Z)));
+                hi = MathF.Max(hi, MathF.Max(v0.Z, MathF.Max(v1.Z, v2.Z)));
             }
-            if (a < BroadM2) continue;
-            int at = held < BroadSaidMax ? held++ : (area[BroadSaidMax - 1] < a ? BroadSaidMax - 1 : -1);
-            if (at < 0) continue;
-            for (; at > 0 && area[at - 1] < a; at--) { area[at] = area[at - 1]; part[at] = part[at - 1]; }
-            area[at] = a;
-            part[at] = p;
+            if (a <= 0f || hi - lo > SheetSpreadM) continue;
+            string tex = SceneDb.PartTexName(p, 0);
+            by.TryGetValue(tex, out var e);
+            by[tex] = e.Parts == 0 ? (a, 1, p, lo, hi, DrawRecipe.Cls(r)) : (e.Area + a, e.Parts + 1, e.Sample, MathF.Min(e.Lo, lo), MathF.Max(e.Hi, hi), e.Cls);
         }
-        for (int i = 0; i < held; i++)
+        var top = new List<KeyValuePair<string, (float Area, int Parts, int Sample, float Lo, float Hi, int Cls)>>(by);
+        top.Sort(static (x, y) => y.Value.Area.CompareTo(x.Value.Area));
+        for (int i = 0; i < top.Count && i < BroadSaidMax && top[i].Value.Area >= BroadM2; i++)
         {
-            int p = part[i];
-            ModelDef? md = SceneDb.PartModel[p];
-            int n = SceneDb.PartNode[p];
+            var (area, parts, sample, lo, hi, cls) = top[i].Value;
+            ModelDef? md = SceneDb.PartModel[sample];
+            int n = SceneDb.PartNode[sample];
             string node = md != null && (uint)n < (uint)md.Nodes.Length ? md.Nodes[n].Name : "?";
-            ref Matrix4x4 w = ref SceneDb.PartWorld[p];
-            AlloyRenderer._log?.Info($"WaterSurface: broad flat surface {md?.Name ?? "?"}/{node} texture '{SceneDb.PartTexName(p, 0)}' "
-                                   + $"is drawn as {(AlloyClass)DrawRecipe.Cls(SceneDb.PartRecipe[p])}, not water: {area[i]:F0} m2 at z {w.M43:F1}");
+            AlloyRenderer._log?.Info($"WaterSurface: level sheets of texture '{top[i].Key}' cover {area:F0} m2 over {parts} part(s) at "
+                                   + $"z {lo:F1}..{hi:F1}, drawn as {(AlloyClass)cls}, not water (e.g. {md?.Name ?? "?"}/{node})");
         }
     }
 
