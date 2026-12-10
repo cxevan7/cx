@@ -36,6 +36,7 @@ uniform mat4 uProj;
 // CX-43: uAreaAmbient / uAreaDiffuse / uAreaDir ride the pass block.
 #include "cx_pass.glsl"
 #include "cx_border.glsl"
+#include "cx_water_grid.glsl"
 // uAreaWind (areaGlobalWind), uTimeOfDay (worldtimerTimeOfDay) and uEyePos come from FeatDecl and
 // KeyFogDecl, which every Alloy fragment stage carries (#341 moved the eye into the fog block, since
 // the fog target is a direction now). The clock is deliberately the GAME one: vswater.shd derives

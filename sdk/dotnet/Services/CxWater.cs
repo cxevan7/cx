@@ -25,4 +25,10 @@ public unsafe struct CxWaterService
     public delegate* unmanaged[Cdecl]<CxWaterTick*, void> State;
     public delegate* unmanaged[Cdecl]<int, float, void> SetIce;
     public delegate* unmanaged[Cdecl]<float> Ice;
+    /// <summary>v2: the moving surface's window (x0, y0, metres a cell, cells a side; 0 = off).</summary>
+    public delegate* unmanaged[Cdecl]<int, float, float, float, int, void> SetSurface;
+    /// <summary>v2: the water surface map's serial.</summary>
+    public delegate* unmanaged[Cdecl]<long> SurfaceSerial;
+    /// <summary>v2: a copy of the water surface map (z, key), origin = x, y, texels a metre; returns the side.</summary>
+    public delegate* unmanaged[Cdecl]<float*, byte*, int, float*, int> SurfaceCover;
 }

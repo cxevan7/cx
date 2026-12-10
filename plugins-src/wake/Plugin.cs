@@ -24,6 +24,11 @@ internal static unsafe class Plugin
     private const float BodyRange = Sim.Span * 0.71f;
     /// <summary>The slot's slope gain and foam gain at strength 1.</summary>
     private const float SlopeGain = 6f, FoamGain = 1f;
+    /// <summary>The moving surface's settings, and its cell at each.</summary>
+    private const int SurfaceOff = 0, SurfaceLow = 1, SurfaceHigh = 2;
+    private const float SurfaceLowCell = 0.5f, SurfaceHighCell = 0.25f;
+    /// <summary>How far the field's height lifts the moving surface: the field's units are metres.</summary>
+    private const float HeightGain = 1f;
 
     private sealed class WakeState
     {
@@ -32,8 +37,10 @@ internal static unsafe class Plugin
         public CxWaterService* Wa;
         public CxSnowService* Sn;
         public CxCreatureService* Cr;
-        public int Strength = -1, Quality = -1, Show = -1;
-        public int Step = -1, ParamXf = -1, ParamLook = -1;
+        public int Strength = -1, Quality = -1, Show = -1, Surface = -1, Sea = -1, Caps = -1, Shore = -1;
+        public int Step = -1, ParamXf = -1, ParamLook = -1, ParamZ = -1, ParamSea = -1;
+        /// <summary>cx.water v2 is here: the moving surface and CX's water map.</summary>
+        public bool WaterV2;
         public readonly Mask.MaskState Mask = new();
         public readonly Sources.SourceState Src = new();
         public readonly Vector4[] Packed = new Vector4[Sim.ArrayLen];
@@ -59,6 +66,7 @@ internal static unsafe class Plugin
         _s.Ps = Cx.Service<CxPassService>("cx.pass", 2);
         _s.Sh = Cx.Service<CxShaderService>("cx.shader", 1);
         _s.Wa = Cx.Service<CxWaterService>("cx.water", 1);
+        _s.WaterV2 = _s.Wa != null && _s.Wa->Version >= 2 && _s.Wa->SetSurface != null;
         _s.Sn = Cx.Service<CxSnowService>("cx.snow", 1);
         _s.Cr = Cx.Service<CxCreatureService>("cx.creature", 1);
         if (_s.Ps == null || _s.Sh == null || _s.Wa == null || _s.Sn == null || _s.Cr == null)
@@ -72,18 +80,32 @@ internal static unsafe class Plugin
         _s.Show = Cx.Toggle("show", "Show the wave field", false,
             "Debug: paints the field over the water instead of bending it. Checker = the field is idle, stripes = the "
             + "water sees no field image, a light haze = the window, white = waves.", CxAbi.TierAdvanced);
+        _s.Surface = Cx.Choice("surface", "Moving water", [SurfaceOff, SurfaceLow, SurfaceHigh], ["Off", "Low (50 cm)", "High (25 cm)"], SurfaceLow,
+            "Water that rises and falls under the waves and around whoever wades through it, over the 64 m around you. Off "
+            + "keeps the water flat (the waves still bend its light). CX's own Moving water setting caps this.");
+        _s.Sea = Cx.Slider("sea", "Wind waves", 0f, 2f, 0.05f, 1f,
+            "How tall the wind raises waves on open water, from the area's wind. 0 = no wind waves.", CxAbi.TierAdvanced);
+        _s.Caps = Cx.Slider("caps", "Whitecaps", 0f, 1f, 0.05f, 0.6f,
+            "Foam on wind-wave crests in a strong wind.", CxAbi.TierAdvanced);
+        _s.Shore = Cx.Slider("shore", "Shore break", 0f, 2f, 0.05f, 1f,
+            "Small breaking waves and foam where open water meets the shore, strongest on sand.", CxAbi.TierAdvanced);
         _s.Step = DeclareStep(self);
         if (_s.Step < 0) { Cx.Log($"cx.pass refused the wave step ({_s.Step}) -- not loaded"); return 1; }
         int pub = _s.Ps->Publish(self, _s.Step, Pin(ImageName));
         if (pub < 0) { Cx.Log($"cx.pass refused to publish the wave field ({pub}) -- not loaded"); return 1; }
         _s.ParamXf = _s.Sh->Param(self, Pin("wake"));
         _s.ParamLook = _s.Sh->Param(self, Pin("wakelook"));
+        _s.ParamZ = _s.Sh->Param(self, Pin("wakez"));
+        _s.ParamSea = _s.Sh->Param(self, Pin("wakesea"));
         int slot = _s.Sh->Splice(self, Pin("wake"), Pin(Glsl.Stage("wake_slot.glsl")));
+        // the grid's height: a CX without the moving surface has no wavez slot, and its water stays flat
+        if (_s.Sh->Splice(self, Pin("wavez"), Pin(Glsl.Stage("wake_z.glsl"))) < 0 || !_s.WaterV2)
+        { _s.WaterV2 = false; Cx.Log("this CX has no moving water surface (cx.water 2, slot wavez): the water stays flat"); }
         // painted water (the looks plugin's wlook) takes the same field; a CX without the slot still has the water mesh
         int paint = _s.Sh->Splice(self, Pin("wakelit"), Pin(Glsl.Stage("wake_paint.glsl")));
         if (paint < 0) Cx.Log($"cx.shader has no wakelit slot ({paint}): painted water stays still");
-        if (_s.ParamXf < 0 || _s.ParamLook < 0 || slot < 0)
-        { Cx.Log($"cx.shader refused (params {_s.ParamXf}/{_s.ParamLook}, slot {slot}) -- not loaded"); return 1; }
+        if (_s.ParamXf < 0 || _s.ParamLook < 0 || _s.ParamZ < 0 || _s.ParamSea < 0 || slot < 0)
+        { Cx.Log($"cx.shader refused (params {_s.ParamXf}/{_s.ParamLook}/{_s.ParamZ}/{_s.ParamSea}, slot {slot}) -- not loaded"); return 1; }
         if (Cx.On("cx.snow.stride", CxAbi.After, &OnStride) < 0) Cx.Log("cx.snow.stride refused a callback: footfalls are made up from movement");
         Cx.Command("wake", "Says what the wave field is doing.", &OnStats);
         Cx.Command("wakecheck", "Runs the wake plugin's own checks.", &OnCheck);
@@ -152,11 +174,13 @@ internal static unsafe class Plugin
         float frame = s.Last == 0 ? 0f : (t - s.Last) / (float)Stopwatch.Frequency;
         s.Last = t;
         s.Frames++;
-        if (Mask.Tick(s.Mask, s.Sn))
+        bool built = Mask.Tick(s.Mask, s.Sn);
+        if ((s.WaterV2 && Mask.TickCover(s.Mask, s.Wa)) | built)
             fixed (float* w = s.Mask.Water) s.Ps->Upload(s.Step, ImageMask, w, s.Mask.Gen);
         float strength = Cx.GetFloat(s.Strength), ice = s.Wa->Ice();
         bool water = s.Mask.WaterTexels > 0 && s.Mask.Scene == s.Sn->GroundScene();
         float show = Cx.GetBool(s.Show) ? 1f : 0f;
+        Sea(water && ice < Sim.Frozen, 1f - ice);
         if (!water || strength <= 0f || ice >= Sim.Frozen) { Idle(rec, show); return; }
         int quality = Cx.GetInt(s.Quality), cells = Sim.Cells(quality);
         float dx = Sim.Dx(quality);
@@ -193,6 +217,25 @@ internal static unsafe class Plugin
         s.Sh->SetParam(s.ParamXf, wx * dx, wy * dx, 1f / (Sim.Side * dx), 1f);
         s.Sh->SetParam(s.ParamLook, SlopeGain, FoamGain * MathF.Min(strength, 1f), cells / (float)Sim.Side, show);
         if (!s.Said) { s.Said = true; Cx.Log($"LIVE -- {cells}x{cells} cells at {dx * 100f:F0} cm, {steps} substep(s) this frame"); }
+    }
+
+    /// <summary>The wind's sea and the moving surface around the focus, apart from the field: wind moves still water too.
+    /// Off when there is no water or it is frozen.</summary>
+    private static void Sea(bool on, float open)
+    {
+        WakeState s = _s;
+        s.Sh->SetParam(s.ParamSea, Cx.GetFloat(s.Sea) * open, Cx.GetFloat(s.Caps), Cx.GetFloat(s.Shore) * open, on ? 1f : 0f);
+        s.Sh->SetParam(s.ParamZ, on ? HeightGain : 0f, 0f, 0f, 0f);
+        if (!s.WaterV2) return;
+        int level = Cx.GetInt(s.Surface);
+        if (!on || level == SurfaceOff) { s.Wa->SetSurface(Cx.Self, 0f, 0f, 0f, 0); return; }
+        float cell = level == SurfaceHigh ? SurfaceHighCell : SurfaceLowCell;
+        int cells = (int)(Sim.Span / cell);
+        Vector2 focus;
+        s.Sn->Focus((float*)&focus);
+        // snapped to whole cells so the vertices hold still under the water as the camera moves
+        float x0 = MathF.Floor((focus.X - Sim.Span * 0.5f) / cell) * cell, y0 = MathF.Floor((focus.Y - Sim.Span * 0.5f) / cell) * cell;
+        s.Wa->SetSurface(Cx.Self, x0, y0, cell, cells);
     }
 
     /// <summary>One dispatch from the current state into the other; the other is current after.</summary>

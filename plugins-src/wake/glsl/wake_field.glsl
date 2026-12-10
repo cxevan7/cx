@@ -8,6 +8,20 @@
 const float CX_WAKE_FOAM_LO = 0.05, CX_WAKE_FOAM_HI = 0.11;
 const vec3 CX_WAKE_FOAM = vec3(0.86, 0.9, 0.92);
 
+/// The field's height (m, unscaled) at world xy, faded to nothing at the window's rim; zero outside it or while idle.
+/// textureLod and no uCapture, so the grid's vertex stage can read it.
+float CxWakeHeight(vec2 surf)
+{
+    vec4 xf = CX_PLUG_WAKE;
+    if (xf.w <= 0.0) return 0.0;
+    float share = CX_PLUG_WAKELOOK.z;
+    vec2 uv = (surf - xf.xy) * xf.z;
+    float rim = min(min(uv.x, uv.y), share - max(uv.x, uv.y));
+    if (rim <= 0.0) return 0.0;
+    return textureLod(CX_PLUG_IMAGE_WAKE, uv, 0.0).r * smoothstep(0.0, 0.06 * share, rim);
+}
+
+#ifndef CX_WAKE_HEIGHT_ONLY
 /// The tilt the field adds at world xy (subtract from the normal's xy) and its crest foam; zero outside the window.
 vec2 CxWakeField(vec2 surf, out float foam)
 {
@@ -34,3 +48,4 @@ vec2 CxWakeField(vec2 surf, out float foam)
     foam = smoothstep(CX_WAKE_FOAM_LO, CX_WAKE_FOAM_HI, hc) * look.y * fade;
     return slope * (look.x * fade);
 }
+#endif

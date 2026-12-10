@@ -19,6 +19,10 @@ public sealed unsafe partial class AlloyRenderer
     /// <summary>The water stage. Its own pair rather than the lit one's, so an author can rewrite the water
     /// surface without forking every lit part in the world.</summary>
     internal const string ShdWaterVs = "cx_water_vs", ShdWaterFs = "cx_water_fs";
+    /// <summary>The moving water surface's grid vertex stage (cx_water_grid.glsl), and the define its fragment stage
+    /// (the water's own) compiles under.</summary>
+    internal const string ShdWaterGridVs = "cx_water_gvs", WaterGridDefine = "CX_WATER_GRID 1",
+                          WaterGridSplit = "if (!CxGridOwns(vWorld.xy)) discard;";
 
     /// <summary>The per-draw block, reached through <c>uDrawIdx[uDrawBase + gl_DrawID]</c>: everything that
     /// varies per part, so one multidraw covers a group. Records persist by ownership slot; its binding

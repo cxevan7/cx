@@ -31,6 +31,13 @@ internal static unsafe class Mask
         public long BuiltFrom = -1, Pending = -1, PendingAt, Gen;
         public uint Scene;
         public int WaterTexels, Faces;
+        /// <summary>CX's water surface map (cx.water v2), which sees water the walkmesh does not: placeables' pools. Its
+        /// serial when last folded in, and the copy.</summary>
+        public long CoverSerial = -1;
+        public float[] CoverZ = [];
+        public byte[] CoverKey = [];
+        public int CoverSide;
+        public float CoverX, CoverY, CoverTpm;
     }
 
     /// <summary>The mask a raster writes into, for the walk-face callback.</summary>
@@ -78,10 +85,57 @@ internal static unsafe class Mask
             sn->WalkFaces(null, &OnWalkFace);
             _b.Into = null;
         }
+        Fold(m);
         m.WaterTexels = 0;
         foreach (float w in m.Water) if (w > 0.5f) m.WaterTexels++;
         m.Gen++;
         Cx.Log($"water mask {Side}x{Side} at {1f / TexelsPerM:F1} m from {n} walkmesh cell(s), {m.Faces} face(s), {m.WaterTexels} water texel(s)");
+    }
+
+    /// <summary>Once a frame, after <see cref="Tick"/>: take CX's water surface map again when it moved, and fold it into a
+    /// built mask. True when the mask changed and wants uploading. Cold on the frame it copies.</summary>
+    internal static bool TickCover(MaskState m, CxWaterService* wa)
+    {
+        if (wa->Version < 2 || wa->SurfaceSerial == null || m.Water.Length == 0) return false;
+        long serial = wa->SurfaceSerial();
+        if (serial == m.CoverSerial) return false;
+        m.CoverSerial = serial;
+        float* o = stackalloc float[3];
+        int side = wa->SurfaceCover(null, null, 0, o);
+        m.CoverSide = 0;
+        if (side > 0)
+        {
+            if (m.CoverZ.Length < side * side) { m.CoverZ = new float[side * side]; m.CoverKey = new byte[side * side]; }
+            fixed (float* z = m.CoverZ) fixed (byte* k = m.CoverKey) m.CoverSide = wa->SurfaceCover(z, k, m.CoverZ.Length, o);
+            m.CoverX = o[0]; m.CoverY = o[1]; m.CoverTpm = o[2];
+        }
+        if (m.CoverSide <= 0) return false;
+        int before = m.WaterTexels;
+        Fold(m);
+        m.WaterTexels = 0;
+        foreach (float w in m.Water) if (w > 0.5f) m.WaterTexels++;
+        if (m.WaterTexels == before) return false;
+        m.Gen++;
+        Cx.Log($"water mask: CX's surface map adds {m.WaterTexels - before} water texel(s) (placeables' pools)");
+        return true;
+    }
+
+    /// <summary>CX's surface map into the mask: a texel is water where the map has water at or over the walkmesh's top,
+    /// which then stands at the water's height so bodies wading a raised pool count as in it.</summary>
+    private static void Fold(MaskState m)
+    {
+        if (m.CoverSide <= 0 || m.CoverTpm <= 0f) return;
+        for (int ty = 0; ty < Side; ty++)
+        for (int tx = 0; tx < Side; tx++)
+        {
+            float px = m.OriginX + (tx + 0.5f) / TexelsPerM, py = m.OriginY + (ty + 0.5f) / TexelsPerM;
+            int cx = (int)MathF.Floor((px - m.CoverX) * m.CoverTpm), cy = (int)MathF.Floor((py - m.CoverY) * m.CoverTpm);
+            if ((uint)cx >= (uint)m.CoverSide || (uint)cy >= (uint)m.CoverSide) continue;
+            int c = cy * m.CoverSide + cx, at = ty * Side + tx;
+            if (m.CoverKey[c] == 0 || !(m.CoverZ[c] >= m.Top[at] - StandReachM)) continue;
+            m.Water[at] = 1f;
+            m.Top[at] = MathF.Max(m.Top[at], m.CoverZ[c]);
+        }
     }
 
     internal static void Clear(MaskState m)

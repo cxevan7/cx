@@ -829,13 +829,13 @@ public sealed unsafe partial class AlloyRenderer
         int viz = _capturing ? 0 : _lightViz;
         bool lit = p.Lit;
         // the water stage is not the lit table's, but it takes the pass block's sun, ambient and fog as the lit stage does
-        bool passed = lit || p.Id == VkPrograms.Id.Water;
+        bool passed = lit || p.Id is VkPrograms.Id.Water or VkPrograms.Id.WaterGrid;
         long stamp = passed ? _ps.Stamp : 0L;
         var key = new VkLooseKey(vp, viewport[0], viewport[1], viewport[2], viewport[3], near, far,
                                  viz, _capturing, _planar, _mirrorZ, s.LightRec, s.DisplayBlend, s.Oit,
                                  s.GbufWritten, s.MoverDebt, _vkWater.Ready, stamp, FogVolume.Epoch,
                                  p.Variant == ContentVariant.Depth ? _vkHl.TwinColour : default);
-        bool cacheable = p.Id != VkPrograms.Id.Water && p.StageA < 0 && p.StageB < 0 && (_frameSeq & 63) != 0;
+        bool cacheable = p.Id is not (VkPrograms.Id.Water or VkPrograms.Id.WaterGrid) && p.StageA < 0 && p.StageB < 0 && (_frameSeq & 63) != 0;
         int loose;
         if (cacheable && p.HasKey && p.LooseAt >= 0 && p.LooseFrame == _frameSeq && p.LooseGen == s.ArenaGen && p.LastKey == key)
         {
@@ -903,7 +903,7 @@ public sealed unsafe partial class AlloyRenderer
         LooseBlock.Capture(p.Members, p.Block);
         try
         {
-            if (p.Id == VkPrograms.Id.Water) VkWaterTerms(p, in vp, viewport, near, far);
+            if (p.Id is VkPrograms.Id.Water or VkPrograms.Id.WaterGrid) VkWaterTerms(p, in vp, viewport, near, far);
             else if (lit)
             {
                 ref LitLoc L = ref p.L;
@@ -1441,6 +1441,8 @@ public sealed unsafe partial class AlloyRenderer
                     return new ImageBinding(e.Binding, lm, lms);
                 if (VkWxSampled(e.Name, out ImageId wx, out SamplerId wxs))
                     return new ImageBinding(e.Binding, wx, wxs);
+                if (VkWaterSurfImage(e.Name, out ImageId wsi, out SamplerId wss))   // the moving water surface's map
+                    return new ImageBinding(e.Binding, wsi, wss);
                 if (VkPluginImage(e.Name, out ImageId pim, out SamplerId pis))   // cx.pass v2's published image
                     return new ImageBinding(e.Binding, pim, pis);
                 break;

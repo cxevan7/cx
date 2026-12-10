@@ -60,6 +60,8 @@ internal static class Renderer
     internal static readonly Knob<string> Highlight, DrawHooks, DumpTex;
     /// <summary>Smooth context-aware recession on area border tiles (default) versus vanilla's flat darkening.</summary>
     internal static readonly Knob<bool> BorderFade;
+    /// <summary>The most the moving water surface may cost: 0 never, 1 at most the coarse grid, 2 as the plugin asks.</summary>
+    internal static readonly Knob<int> WaterGrid;
     /// <summary>The alpha-to-coverage layer's sample count (<see cref="CoverageLayer"/>), and whether it
     /// shapes the mask itself (per-primitive rotation, so stacked equal-alpha cards both show).</summary>
     internal static readonly Knob<int> A2c;
@@ -152,6 +154,9 @@ internal static class Renderer
                                help: "How hovered and selected objects are marked: a crisp outline with a soft tint, or the classic glow.").AllowServer();
         BorderFade = G.Toggle("borderfade", "Smooth area border fade", true,
                               help: "Gently blend edge tiles beyond the playable area into darkness or horizon haze. Off uses flat darkening.").AllowServer();
+        WaterGrid = G.Dropdown("watergrid", "Moving water surface", new[] { 0, 1, 2 }, 2, new[] { "off", "low detail at most", "full" },
+                               tier: Tier.Advanced,
+                               help: "The most a water plugin's moving surface may draw: water that rises and falls under waves and wading. Off keeps water flat.").AllowServer();
         Ghost = G.Slider("ghost", "See-through creature visibility", 1f, 3f, 0.1f, 1.2f, "×", Tier.Advanced,
                          help: "Controls how solid translucent creatures such as invisible allies appear so their shape stays readable. Higher looks denser; 1 uses default transparency.").AllowServer();
         G.Place();

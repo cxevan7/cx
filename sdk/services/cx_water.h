@@ -1,4 +1,5 @@
-/* cx.water (version 1): the weather the area's standing water answers to, and the ice a plugin settles on.
+/* cx.water (version 2): the weather the area's standing water answers to, the ice a plugin settles on, and (v2) the
+ * moving water surface: a fine grid CX draws over a window of the area's water, lifted by cx.shader's slot "wavez".
  *
  *   const CxWaterService* w = host->service(self, "cx.water", 1);
  *
@@ -43,6 +44,17 @@ typedef struct CxWaterService
     void (*set_ice)(CxPlugin self, float amount);
     /* The amount last set; 0 after a reset. */
     float (*ice)(void);
+    /* v2 (check version >= 2): the moving surface's window, its lower-left corner (x0, y0, world metres), metres a cell
+     * and cells a side (at most 256); cells 0 turns it off. CX may coarsen or refuse it (the alloy.watergrid setting).
+     * Main/render thread, per frame or on change; no allocation. */
+    void (*set_surface)(CxPlugin self, float x0, float y0, float cell, int32_t cells);
+    /* v2: the area's water surface map's serial, bumped whenever CX rebuilds it (area load, water parts changing). */
+    int64_t (*surface_serial)(void);
+    /* v2: a copy of that map, row-major, side x side texels: z the water surface's height (NaN where none), key the
+     * water's material key (0 where none); origin[0..2] = lower-left corner x, y and texels a metre. Returns the side,
+     * or 0 when there is no map yet; copies nothing when cap < side*side, and with a null buffer only says the side.
+     * Cold: call when the serial moves. */
+    int32_t (*surface_cover)(float* z, uint8_t* key, int32_t cap, float* origin);
 } CxWaterService;
 
 #endif

@@ -22,6 +22,9 @@ internal unsafe struct CxWaterTable
     public delegate* unmanaged[Cdecl]<CxWaterTick*, void> State;
     public delegate* unmanaged[Cdecl]<int, float, void> SetIce;
     public delegate* unmanaged[Cdecl]<float> Ice;
+    public delegate* unmanaged[Cdecl]<int, float, float, float, int, void> SetSurface;
+    public delegate* unmanaged[Cdecl]<long> SurfaceSerial;
+    public delegate* unmanaged[Cdecl]<float*, byte*, int, float*, int> SurfaceCover;
 }
 
 /// <summary>The <c>cx.water</c> service: the weather the area's standing water answers to, once per surface
@@ -31,7 +34,7 @@ internal unsafe struct CxWaterTable
 internal sealed unsafe class WaterHost : IPluginHostService
 {
     public string Name => "cx.water";
-    public uint Version => 1;
+    public uint Version => 2;
 
     /// <summary>sdk/services/cx_water.h <c>CX_WATER_*</c> flag bits.</summary>
     internal const int FlagActive = 1, FlagRain = 2, FlagSnow = 4, FlagSettled = 8;
@@ -42,6 +45,8 @@ internal sealed unsafe class WaterHost : IPluginHostService
         public CxWaterTick Last;
         public float Ice;
         public CxWaterTable* Table;
+        /// <summary>The moving surface's window as the plugin last asked for it: corner, metres a cell, cells a side.</summary>
+        public System.Numerics.Vector4 Surface;
     }
 
     private static readonly WaterHostState _s = new();
@@ -52,6 +57,22 @@ internal sealed unsafe class WaterHost : IPluginHostService
     internal static int Reset => _s.Reset;
     /// <summary>What a plugin last froze the water to, 0..1; for the weather stats line.</summary>
     internal static float Ice => _s.Ice;
+    /// <summary>The finest cell the moving surface may use at each alloy.watergrid level, metres, and the most cells.</summary>
+    internal const float LowCellM = 0.5f;
+    internal const int MaxSurfaceCells = 256;
+
+    /// <summary>The moving surface's window this frame after the alloy.watergrid ceiling: corner xy, metres a cell, cells
+    /// a side (0 = off). A coarsened window keeps its extent.</summary>
+    internal static System.Numerics.Vector4 Surface => Clamp(_s.Surface, CX.Alloy.Renderer.WaterGrid.V);
+
+    /// <summary>A plugin's ask under the ceiling: level 0 none, 1 no finer than <see cref="LowCellM"/>, 2 as asked.</summary>
+    internal static System.Numerics.Vector4 Clamp(System.Numerics.Vector4 ask, int level)
+    {
+        if (level <= 0 || ask.W < 1f || !(ask.Z > 0f) || !float.IsFinite(ask.X) || !float.IsFinite(ask.Y)) return default;
+        float span = ask.Z * ask.W, cell = level == 1 ? MathF.Max(ask.Z, LowCellM) : ask.Z;
+        float cells = MathF.Min(MathF.Floor(span / cell), MaxSurfaceCells);
+        return cells < 1f ? default : new System.Numerics.Vector4(ask.X, ask.Y, span / cells, cells);
+    }
 
     public void Prepare(HookService hooks, ExtenderLog log)
     {
@@ -68,6 +89,9 @@ internal sealed unsafe class WaterHost : IPluginHostService
         t->State = &HState;
         t->SetIce = &HSetIce;
         t->Ice = &HIce;
+        t->SetSurface = &HSetSurface;
+        t->SurfaceSerial = &HSurfaceSerial;
+        t->SurfaceCover = &HSurfaceCover;
         _s.Table = t;
         return t;
     }
@@ -103,10 +127,27 @@ internal sealed unsafe class WaterHost : IPluginHostService
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static float HIce() => _s.Ice;
 
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void HSetSurface(int self, float x0, float y0, float cell, int cells)
+        => _s.Surface = cells <= 0 ? default : new System.Numerics.Vector4(x0, y0, cell, Math.Min(cells, MaxSurfaceCells));
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static long HSurfaceSerial() => CX.Alloy.WaterSurface.Serial;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int HSurfaceCover(float* z, byte* key, int cap, float* origin)
+    {
+        if (z == null || key == null || origin == null || cap <= 0) return CX.Alloy.WaterSurface.Ready ? CX.Alloy.WaterSurface.Side : 0;
+        int side = CX.Alloy.WaterSurface.CopyCover(new Span<float>(z, cap), new Span<byte>(key, cap), out float ox, out float oy, out float tpm);
+        origin[0] = ox; origin[1] = oy; origin[2] = tpm;
+        return side;
+    }
+
     /// <summary>For the self-check: the snapshot and the amount back to nothing.</summary>
     internal static void ForgetSelfCheck()
     {
         _s.Last = default;
         _s.Ice = 0f;
+        _s.Surface = default;
     }
 }

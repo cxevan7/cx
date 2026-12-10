@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System;
 using System.Diagnostics;
 using System.Numerics;
@@ -38,8 +39,16 @@ public sealed unsafe partial class AlloyRenderer
         /// <summary>This frame's view and projection, latched at the frame's head: the Vulkan frame carries no
         /// matrices past its view-projection.</summary>
         public Matrix4x4 View, Proj;
-        /// <summary>The stage's own locations, past the ones a plain program's build resolves.</summary>
-        public int ViewLoc = -1, ProjLoc = -1, NearFar = -1, EnvOk = -1, CubeCount = -1, Splash = -1, WxRun = -1, TrackBounds = -1;
+        /// <summary>The stage's own locations, past the ones a plain program's build resolves: the stock water's, and
+        /// the moving surface's grid's (the same fragment stage, its own vertex stage and so its own block).</summary>
+        public readonly WaterLocs L = new(), GL = new();
+        /// <summary>The moving surface's grid program, or null until the surface is first on; refused once, it sits out.</summary>
+        public VkProg? Grid;
+        public bool GridFailed;
+        /// <summary>This frame's grid: on, its window and the batch it draws for, picked before the water batches issue.</summary>
+        public bool GridOn;
+        public int GridBatch = -1, GridKey;
+        public System.Numerics.Vector4 GridWin;
         public int PrewarmMask;
         /// <summary>Dedicated slot-index storage buffer and CPU scratch arrays for <c>VkWaterCover</c> so overhead
         /// static water roofs draw 360° unculled without mutating the colour frame's slot buffer or draw tallies.</summary>
@@ -52,6 +61,13 @@ public sealed unsafe partial class AlloyRenderer
 
     private static VkWaterState _vkWater = new();
 
+    /// <summary>One water program's own loose locations.</summary>
+    private sealed class WaterLocs
+    {
+        public int ViewLoc = -1, ProjLoc = -1, NearFar = -1, EnvOk = -1, CubeCount = -1, Splash = -1, WxRun = -1, TrackBounds = -1;
+        public int WaveGrid = -1, WaveMap = -1, GridKey = -1;
+    }
+
     /// <summary>Drop the compiled Vulkan water stage on <paramref name="vk"/> while preserving snapshot targets and samplers.</summary>
     private static void VkWaterDropPrograms(VkBackend vk)
     {
@@ -60,6 +76,9 @@ public sealed unsafe partial class AlloyRenderer
         VkProgFree(vk, s.Prog);
         s.Prog = null;
         s.Failed = false;
+        VkProgFree(vk, s.Grid);
+        s.Grid = null;
+        s.GridFailed = false;
     }
 
     /// <summary>The frame's camera for the Vulkan water stage, latched where GL's water pass takes it from its
@@ -120,6 +139,7 @@ public sealed unsafe partial class AlloyRenderer
                      + "CX's own copy of it is mirrored on Vulkan, and without one the wave field has no amplitude");
         }
         s.NoiseReady = !s.Failed && s.Prog != null && FrameSnapshot.Noise != 0;
+        VkWaterGridPick(vk, s, log);
         if (!anyHosted && !s.NoiseReady) return false;
         if (!VkWaterTargetsEnsure(vk, s, w, h, log)) return false;
         VkColourState c = _vkc;
@@ -181,7 +201,7 @@ public sealed unsafe partial class AlloyRenderer
                      + "NOT DRAWN this session, as it was before the stage ported");
             return false;
         }
-        VkWaterLocs(s.Prog, s);
+        VkWaterLocs(s.Prog, s.L);
         return true;
     }
 
@@ -210,10 +230,13 @@ public sealed unsafe partial class AlloyRenderer
     private const int WaterArenaBytes = 1 << 18;
 
     /// <summary>The stage's own uniforms, resolved against its loose block.</summary>
-    private static void VkWaterLocs(VkProg p, VkWaterState s)
+    private static void VkWaterLocs(VkProg p, WaterLocs s)
     {
         LooseBlock.Resolve(p.Names, () =>
         {
+            s.WaveGrid = LooseBlock.Loc("uWaveGrid");
+            s.WaveMap = LooseBlock.Loc("uWaveMap");
+            s.GridKey = LooseBlock.Loc("uGridKey");
             s.ViewLoc = LooseBlock.Loc("uView");
             s.ProjLoc = LooseBlock.Loc("uProj");
             s.NearFar = LooseBlock.Loc("uNearFar");
@@ -230,13 +253,19 @@ public sealed unsafe partial class AlloyRenderer
     /// and the shared pass block. Inside <see cref="VkBindProgram"/>'s capture.</summary>
     private static void VkWaterTerms(VkProg p, in Matrix4x4 vp, int* viewport, float near, float far)
     {
-        VkWaterState s = _vkWater;
+        VkWaterState w = _vkWater;
+        WaterLocs s = p == w.Grid ? w.GL : w.L;
+        // the moving surface: zero (the stock look exactly) when off or in a capture, which never draws the grid
+        bool grid = w.GridOn && !_capturing;
+        LooseBlock.Set(s.WaveGrid, grid ? w.GridWin : default);
+        LooseBlock.Set(s.WaveMap, grid ? WaterSurface.MapUniform() : default);
+        LooseBlock.Set(s.GridKey, grid ? (float)w.GridKey : 0f);
         LooseBlock.Set(p.Vp, vp);
-        LooseBlock.Set(s.ViewLoc, s.View);
-        LooseBlock.Set(s.ProjLoc, s.Proj);
+        LooseBlock.Set(s.ViewLoc, w.View);
+        LooseBlock.Set(s.ProjLoc, w.Proj);
         LooseBlock.Set(s.NearFar, [near, far]);
         LooseBlock.Set(p.Viz, _capturing ? 0 : _lightViz);
-        LooseBlock.Set(s.EnvOk, s.EnvLive ? 1 : 0);
+        LooseBlock.Set(s.EnvOk, w.EnvLive ? 1 : 0);
         LooseBlock.Set(s.Splash, Weather.SplashRate(_capturing));
         // the footprint field, which the ice slot's snow reads (cx_wx_track)
         Weather.UploadTracks(s.WxRun, s.TrackBounds, _capturing);
@@ -314,7 +343,106 @@ public sealed unsafe partial class AlloyRenderer
             Counters._draws += _gLen[g];
             Counters._drawsByClass[cls] += _gLen[g];
         }
+        VkWaterGridDraw(side, ref b, vp, viewport, near, far, slots);
         return true;
+    }
+
+    /// <summary>The moving surface's map for the stages that read <c>uWaterSurf</c>; false (the zero stand-in, so no
+    /// pixel is the grid's) while no map is on the device.</summary>
+    private static bool VkWaterSurfImage(string name, out ImageId img, out SamplerId smp)
+    {
+        img = default; smp = default;
+        if (name != "uWaterSurf" || _vkc.Dev is not { } vk) return false;
+        img = WaterSurface.VkImage(vk);
+        smp = WaterSurface.VkSampler(vk);
+        return !img.IsNull && !smp.IsNull;
+    }
+
+    /// <summary>This frame's grid: the plugin's window under the setting's ceiling, the water under its middle, the
+    /// stock batch drawing that water, and the grid program. Off (and the flat water whole) when any is missing.</summary>
+    private static void VkWaterGridPick(VkBackend vk, VkWaterState s, ExtenderLog log)
+    {
+        s.GridOn = false;
+        s.GridBatch = -1;
+        WaterSurface.Tick();
+        System.Numerics.Vector4 win = CX.Services.Plugins.Host.WaterHost.Surface;
+        if (win.W < 1f || !s.NoiseReady || s.GridFailed || _capturing) return;
+        float half = win.Z * win.W * 0.5f;
+        int key = WaterSurface.KeyAt(win.X + half, win.Y + half);
+        // the middle may be a bank between two pools: try the window's quarters before giving up
+        for (int k = 0; key == 0 && k < 4; k++)
+            key = WaterSurface.KeyAt(win.X + half * ((k & 1) == 0 ? 0.5f : 1.5f), win.Y + half * ((k & 2) == 0 ? 0.5f : 1.5f));
+        if (key == 0) return;
+        int tex = WaterSurface.TexOfKey(key), g = -1;
+        for (int i = _gBlendEnd; i < _gWaterEnd && g < 0; i++)
+            if (_gCls[i] == (byte)AlloyClass.Water && !VkWaterIsHostedContent(_gFeat[i]) && _gTex[i] == tex) g = i;
+        if (g < 0 || WaterSurface.VkImage(vk).IsNull) return;
+        if (s.Grid == null)
+        {
+            s.Grid = VkBuild(vk, VkPrograms.Id.WaterGrid, log);
+            if (s.Grid == null)
+            {
+                s.GridFailed = true;
+                log.Always("AlloyRenderer: the moving water surface's program did not build (logged above) -- water stays flat");
+                return;
+            }
+            VkWaterLocs(s.Grid, s.GL);
+            log.Always("AlloyRenderer: the moving water surface is LIVE");
+        }
+        s.GridOn = true;
+        s.GridBatch = g;
+        s.GridKey = key;
+        s.GridWin = win;
+    }
+
+    /// <summary>The grid's pipeline under <paramref name="blend"/>: no vertex input (the stage makes its cells from the
+    /// vertex index), the forward targets, both faces. Kept in the program's own table under a key no arena format makes.</summary>
+    private static PipelineId VkWaterGridPipe(VkProg p, int blend)
+    {
+        long key = -1L - blend;
+        if (p.Pipes.TryGetValue(key, out PipelineId id)) return id;
+        var d = new PipelineDesc
+        {
+            Vs = p.Vs, Fs = p.Fs, Topo = Topology.Triangles, Raster = new RasterState(CullMode.None),
+            Depth = new DepthState(true, true, WorldDepth.NearerOrEqual), Label = $"vk {p.Label} blend {blend}",
+        };
+        d.Targets.ColorCount = 1;
+        d.Targets.Colors[0] = Format.Rgba16F;
+        d.Targets.Depth = Format.D32F;
+        d.Targets.Samples = 1;
+        if (blend != 0)
+        {
+            BlendFactor src = VkFactor((blend - 1) >> 3), dst = VkFactor((blend - 1) & 7);
+            d.Blend[0] = new AttachmentBlend(true, src, dst, src, dst);
+        }
+        id = _vkc.Dev!.CreatePipeline(in d);
+        p.Pipes[key] = id;
+        return id;
+    }
+
+    /// <summary>The moving surface: one draw of the window's cells, as the batch it stands in for (its texture, blend
+    /// and draw slot) would draw them. After the flat water, which gave these pixels up.</summary>
+    private static void VkWaterGridDraw(CommandList side, ref VkBound b, in Matrix4x4 vp, int* viewport, float near, float far, BufferId slots)
+    {
+        VkWaterState s = _vkWater;
+        if (!s.GridOn || s.Grid is not { } p || s.GridBatch < 0) return;
+        int g = s.GridBatch;
+        int blendKey = AlloyClasses.Blends(_gCls[g]) ? 1 + Math.Min((int)_gSrc[g], 7) * 8 + Math.Min((int)_gDst[g], 7) : 0;
+        PipelineId pipe = VkWaterGridPipe(p, blendKey);
+        if (pipe.IsNull) return;
+        if (!VkBindProgram(side, p, vp, viewport, near, far, slots, _gTex[g])) return;
+        b.Prog = p; b.Tex = _gTex[g];
+        side.SetPipeline(pipe); b.Pipe = pipe;
+        var depth = new DepthState(true, true, WorldDepth.NearerOrEqual);
+        side.SetDepthState(depth); b.Depth = depth;
+        var raster = new RasterState(CullMode.None);
+        side.SetRasterState(raster); b.Raster = raster;
+        b.StateSet = true;
+        var push = new VkBatchPush { DrawBase = _gStart[g], AlphaCut = AlloyClasses.Discard(_gCls[g]) };
+        side.PushConstants(0, MemoryMarshal.AsBytes(new ReadOnlySpan<VkBatchPush>(in push)));
+        int n = (int)s.GridWin.W;
+        side.Draw(6 * n * n);
+        Counters._batches++;
     }
 
     /// <summary>Does a water-class batch occlude overhead rain/snow in the cover map (<c>weather.waterroof</c>)?

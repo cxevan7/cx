@@ -14,6 +14,13 @@ Saved as `plugin_wake.<key>`, on the plugin's page under Graphics > Plugins. The
 |---|---|---|---|---|
 | `strength` | Wake strength | S | 0–2 step 0.05 · 1 | A |
 | `quality` | Wake detail | C | Low (50 cm) · **High (25 cm)** | A |
+| `surface` | Moving water | C | Off · **Low (50 cm)** · High (25 cm) | U |
+| `sea` | Wind waves | S | 0–2 step 0.05 · 1 | A |
+| `caps` | Whitecaps | S | 0–1 step 0.05 · 0.6 | A |
+| `shore` | Shore break | S | 0–2 step 0.05 · 1 | A |
+
+`surface` asks cx.water v2 for CX's moving grid over the 64 m around the focus, snapped to whole cells. CX's own
+`alloy.watergrid` setting caps it: off draws none, low detail coarsens a 25 cm ask to 50 cm over the same 64 m.
 
 At strength 0 the field is cleared once and then nothing more runs.
 
@@ -73,6 +80,7 @@ fast body leaves a continuous trail rather than a row of dots.
 | slot | included at | functions |
 |---|---|---|
 | `wake` | `cx_water_fmain.glsl`, file scope after `water` | `vec3 CxPlugWakeNormal(vec3 N, vec2 surf, vec3 surfN, out float foam)` is called right after `CxPlugWaterNormal`, before the rain rings and the ice mix. `vec3 CxPlugWakeFoam(vec3 lit, float foam, float ice, vec3 light)` is called on the composite after the border haze, outside a capture. |
+| `wavez` | `cx_water_gvs.glsl` (the moving grid's vertex stage), file scope | `float CxPlugWaveZ(vec2 xy)`: the height the grid's vertex rises by, the field's height times `CX_PLUG_WAKEZ.x` plus the wind's sea and shore break (`glsl/wake_sea.glsl`, `CX_PLUG_WAKESEA`: x wind waves, y whitecaps, z shore break, w on). |
 | `wakelit` | `cx_ownlit_main.glsl`, file scope (called by the `wlook` slot, e.g. the looks plugin's `glsl/wlook.glsl`) | `vec2 CxPlugWakePaintTilt(vec2 world, out float foam)`: the tilt the field adds to painted water (subtracted from the normal's xy) and its crest foam. The wake plugin reads the same field as the `wake` slot (`glsl/wake_field.glsl`). |
 
 The plugin's slot text reads the following:

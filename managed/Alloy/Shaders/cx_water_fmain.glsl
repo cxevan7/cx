@@ -231,6 +231,12 @@ float CxWaterBodyShadow(float tr)
 
 void main()
 {
+    // the moving grid and the flat water split each pixel between them; neither draws the other's
+#ifdef CX_WATER_GRID
+    if (!CxGridOwns(vWorld.xy)) discard;
+#else
+    if (CxGridOwns(vWorld.xy)) discard;
+#endif
     CxDraw d = uDraw[vDraw];
     // /alloy viz 4 is the coverage view: cyan is Alloy lit and magenta owned-fullbright, so
     // water takes BLUE.

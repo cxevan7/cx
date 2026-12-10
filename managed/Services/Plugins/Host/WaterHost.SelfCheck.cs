@@ -40,7 +40,7 @@ internal static unsafe class WaterHostSelfCheck
         try
         {
             var t = (CxWaterTable*)svc.Table("selfcheck");
-            check.Expect(t->Version == 1 && t->Size == (uint)sizeof(CxWaterTable), "cx.water says its version and size");
+            check.Expect(t->Version == 2 && t->Size == (uint)sizeof(CxWaterTable), "cx.water says its version and size");
             check.Expect(WaterHost.Tick >= 0 && WaterHost.Reset >= 0 && WaterHost.Tick != WaterHost.Reset, "cx.water declares its two points");
             check.Expect(HookPoints.On(WaterHost.Tick, HookPoints.PhaseAfter, &OnTick, null) == 0
                          && HookPoints.On(WaterHost.Reset, HookPoints.PhaseAfter, &OnReset, null) == 0, "a plugin hooks them");
@@ -57,6 +57,15 @@ internal static unsafe class WaterHostSelfCheck
             check.Expect(WaterHost.Ice == 1f, "set_ice clamps to 0..1");
             t->SetIce(0, float.NaN);
             check.Expect(WaterHost.Ice == 0f, "a non-finite amount reads as open water");
+            // the moving surface: 64 m at 25 cm asked; the setting caps it (oracle: the ceiling's three rows)
+            var ask = new System.Numerics.Vector4(10f, 20f, 0.25f, 256f);
+            check.Expect(WaterHost.Clamp(ask, 0) == default, "watergrid off turns the surface off");
+            check.Expect(WaterHost.Clamp(ask, 1) == new System.Numerics.Vector4(10f, 20f, 0.5f, 128f), "low detail keeps the 64 m at 50 cm");
+            check.Expect(WaterHost.Clamp(ask, 2) == ask, "full detail is the ask");
+            check.Expect(WaterHost.Clamp(ask with { W = 0f }, 2) == default && WaterHost.Clamp(ask with { Z = float.NaN }, 2) == default,
+                         "no cells or a bad cell is off");
+            t->SetSurface(0, 1f, 2f, 0.5f, 999);
+            check.Expect(t->SurfaceSerial != null && t->SurfaceCover != null, "v2 serves the surface map");
             t->SetIce(0, 0.6f);
             WaterHost.Cleared();
             check.Expect(_seen.Resets == 1 && WaterHost.Ice == 0f, "a cleared surface fires reset and thaws the reported amount");

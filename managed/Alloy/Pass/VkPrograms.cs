@@ -18,7 +18,7 @@ internal static class VkPrograms
     internal enum Id
     {
         Fullbright, Lit, LitDeferred, LitBlended, Depth, DepthKey, DepthFeat, FullbrightGlow, LitGlow, SkyDome, Decal, Water, HighlightMask, Motion, Grass,
-        GrassBlade, GrassDepth, GrassBladeDepth, GrassMotion, GrassBladeMotion,
+        GrassBlade, GrassDepth, GrassBladeDepth, GrassMotion, GrassBladeMotion, WaterGrid,
     }
 
     /// <summary>The define a glow-layer twin compiles under.</summary>
@@ -73,6 +73,7 @@ internal static class VkPrograms
             ["uFbDepth"] = FrameSnapshot.DepthUnit,
             ["uNoise"] = FrameSnapshot.NoiseUnit,
             ["uEnvMap"] = FrameSnapshot.EnvUnit,
+            ["uWaterSurf"] = TextureSlots.WaterSurf,
         };
         for (int i = 0; i < TextureSlots.MapCount; i++) u[TextureSlots.MapSamplers[i]] = TextureSlots.MapBase + (uint)i;
         return u;
@@ -149,6 +150,24 @@ internal static class VkPrograms
                 if (embeddedOnly) { v = embV; f = embF; }
                 else ShaderTexts.Pair(AlloyRenderer.ShdWaterVs, embV, AlloyRenderer.ShdWaterFs, embF, log, what, out v, out f);
                 return (Final(v, log, what, true), Final(f, log, what, true));
+            }
+            case Id.WaterGrid:
+            {
+                // the moving surface's grid: its own vertex stage, the water's fragment stage (a hak's override included)
+                string embF = ShaderStages.Source(AlloyRenderer.ShdWaterFs);
+                string f;
+                if (embeddedOnly) f = embF;
+                else ShaderTexts.Pair(AlloyRenderer.ShdWaterVs, ShaderStages.Source(AlloyRenderer.ShdWaterVs), AlloyRenderer.ShdWaterFs, embF, log, what, out _, out f);
+                string v = ShaderStages.Source(AlloyRenderer.ShdWaterGridVs);
+                string ff = Final(ShaderStages.WithDefine(f, AlloyRenderer.WaterGridDefine), log, what, true);
+                // a hak's water fragment stage without CX's split would draw under the grid as well as the grid itself
+                if (!ff.Contains(AlloyRenderer.WaterGridSplit, StringComparison.Ordinal))
+                {
+                    log?.Always("AlloyRenderer: the moving water surface sits out -- the water fragment stage is overridden "
+                              + "(a .shd in a hak) by one without CX's grid split");
+                    return null;
+                }
+                return (Final(v, log, what, true), ff);
             }
             case Id.Grass or Id.GrassBlade:
             {

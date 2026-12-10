@@ -191,6 +191,10 @@ internal static class TextureSlots
     /// <c>layout(binding)</c> in <c>cx_ownlit_head.glsl</c>; bound for the blended class by <see cref="Issue"/>.</summary>
     internal const uint LightRec = 26;
 
+    /// <summary>The moving water surface's map (<see cref="WaterSurface"/>), read by the water stages: the lightmap
+    /// bake's first unit, which no water stage declares (they take no chart buffer).</summary>
+    internal const uint WaterSurf = 20;
+
     /// <summary>The map samplers, in unit order from <see cref="MapBase"/>. This array IS the order
     /// <see cref="VkPrograms.Units"/> gives them their bindings in -- there is no second copy of it.</summary>
     internal static readonly string[] MapSamplers =
