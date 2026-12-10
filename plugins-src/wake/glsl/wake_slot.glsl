@@ -64,13 +64,21 @@ vec3 CxWakeDebug(vec2 xy)
     return c;
 }
 
-// foam breaks into drifting lace rather than a solid sheet
-float CxFoamLace(vec2 xy)
+// Foam as streaks: two drifting layers of ridged noise make filaments, and the foam amount sets how much of the
+// pattern turns white, so thin foam is threads and thick foam fills in. Far off, where a pixel cannot hold the
+// threads, it shows the amount as a soft wash.
+float CxFoamCover(vec2 xy, float amount)
 {
+    if (amount <= 1e-3) return 0.0;
+    vec2 wd;
+    CxSeaWind(wd);
     float t = CxClock() * 0.001;
-    float a = sin(xy.x * 5.1 + xy.y * 3.7 + t * 0.9) + sin(xy.y * 6.3 - xy.x * 4.2 - t * 1.1)
-            + 0.5 * sin(xy.x * 13.0 - xy.y * 11.0 + t * 1.7);
-    return 0.45 + 0.55 * smoothstep(-0.9, 0.9, a);
+    float n1 = texture(uNoise, xy * 0.21 + wd * (t * 0.05)).r;
+    float n2 = texture(uNoise, mat2(0.8, 0.6, -0.6, 0.8) * xy * 0.53 - wd * (t * 0.08)).r;
+    float ridge = 0.6 * (1.0 - abs(2.0 * n1 - 1.0)) + 0.4 * (1.0 - abs(2.0 * n2 - 1.0));
+    float a = clamp(amount, 0.0, 1.0);
+    float cover = smoothstep(1.0 - a, 1.12 - 0.9 * a, ridge) * (0.55 + 0.45 * a);
+    return mix(cover, 0.7 * a, smoothstep(30.0, 80.0, vDepth));
 }
 
 vec3 CxPlugWakeNormal(vec3 N, vec2 surf, vec3 surfN, out float foam)
@@ -88,7 +96,7 @@ vec3 CxPlugWakeNormal(vec3 N, vec2 surf, vec3 surfN, out float foam)
         foam = 1.0 - (1.0 - clamp(foam, 0.0, 1.0)) * (1.0 - sea);
         foam = max(foam, CxFallFoam(surf, tilt));
         foam = max(foam, CxWakeBody(surf, tilt));
-        foam *= CxFoamLace(surf);
+        foam = CxFoamCover(surf, foam);
         // a whisker of foam keeps CxPlugWakeFoam running for the scatter on bare water
         foam = max(foam, 1e-4);
     }

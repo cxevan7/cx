@@ -123,7 +123,7 @@ The slot uses these values as follows:
 - It returns foam from crest height, or the foam the field kept, whichever is more.
 - It stands down on surfaces steeper than 0.7 and while `uCapture != 0`.
 
-Foam is drawn white and lit with the surface's light, with none on ice. All of it breaks into drifting lace rather than a solid sheet, and the shore break's surf shows even in a light wind.
+Foam is drawn white and lit with the surface's light, with none on ice. All of it shows as streaks: two drifting layers of ridged noise make threads, and the foam amount sets how much of the pattern turns white, so thin foam is threads and thick foam fills in. and the shore break's surf shows even in a light wind.
 
 The field keeps foam in its image's third channel (the step's images are RGBA32F: height, last height, foam). Each
 substep, a cell keeps its foam with a 5 s lifetime, takes 8 % from its neighbours, and builds 1.5 a second toward the
