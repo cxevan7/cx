@@ -213,6 +213,7 @@ internal static unsafe partial class DrawRecipe
         public int? CapOverride;
         /// <summary><c>.mtr</c> reads that landed, against what the last <see cref="Reclassify"/> saw.</summary>
         public int MtrSerial, MtrSeen;
+        public string[]? WaterLike;   // alloy.waterlike, a Restart knob: parsed once
         /// <summary>Interns and reclassifications of a CONTENT recipe (<see cref="ContentSerial"/>).</summary>
         public int ContentSerial;
         public CX.Framework.ExtenderLog? Log;
@@ -611,7 +612,7 @@ internal static unsafe partial class DrawRecipe
     /// <summary>Is this diffuse named in <c>alloy.waterlike</c>: a sea a tileset paints as a plain textured sheet?</summary>
     internal static bool WaterLike(TexId diffuse)
     {
-        string[] names = _waterLike ??= ParseWaterLike(Renderer.WaterLike.Boot);
+        string[] names = _own.WaterLike ??= ParseWaterLike(Renderer.WaterLike.Boot);
         if (names.Length == 0) return false;
         string resref = TexRegistry.ResrefOf(diffuse);
         foreach (string n in names)
@@ -622,8 +623,6 @@ internal static unsafe partial class DrawRecipe
     /// <summary>The comma separated <c>alloy.waterlike</c> list, trimmed, empties dropped.</summary>
     internal static string[] ParseWaterLike(string list)
         => list.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-    private static string[]? _waterLike;   // Restart knob: parsed once
     /// <summary>The diffuse's alpha blends (<see cref="TexRegistry.Graded"/>): a soft edge, not a punch-through.</summary>
     internal static bool Graded(int r) => TexRegistry.Graded(new TexId(_texId[r * TexSlots]));
     /// <summary>The diffuse's coverage is measured, so <see cref="Cls"/> is no longer the conservative guess.</summary>
