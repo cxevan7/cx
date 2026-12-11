@@ -87,7 +87,8 @@ internal static unsafe class SnowServicesSelfCheck
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static void Record(void* user, CxPassRec* rec) { }
 
-    private static int Declare(CxPassTable* t, int self, string name, string point, int uniforms = 1, string sampler = "uFixData")
+    private static int Declare(CxPassTable* t, int self, string name, string point, int uniforms = 1, string sampler = "uFixData",
+                               int inputs = PassHost.InputLit)
     {
         Span<byte> n = stackalloc byte[64], p = stackalloc byte[64], s = stackalloc byte[64], u = stackalloc byte[64];
         Span<byte> vs = stackalloc byte[64], fs = stackalloc byte[64];
@@ -95,7 +96,7 @@ internal static unsafe class SnowServicesSelfCheck
         var d = new CxPassDesc
         {
             Size = (uint)sizeof(CxPassDesc), Name = U(name, n), Point = U(point, p), Vs = U("#version 460 core\n", vs), Fs = U("#version 460 core\n", fs),
-            Inputs = PassHost.InputLit, ImageSampler = U(sampler, s), Uniforms = &un, UniformCount = uniforms, Record = &Record,
+            Inputs = inputs, ImageSampler = U(sampler, s), Uniforms = &un, UniformCount = uniforms, Record = &Record,
         };
         return t->Declare(self, &d);
     }
@@ -103,7 +104,7 @@ internal static unsafe class SnowServicesSelfCheck
     private static void Pass(Checker check, int self)
     {
         var t = (CxPassTable*)new PassHost().Table("selfcheck");
-        check.Expect(t->Version == 2 && t->Size == (uint)sizeof(CxPassTable), "cx.pass says its version and size");
+        check.Expect(t->Version == 3 && t->Size == (uint)sizeof(CxPassTable), "cx.pass says version 3 and the table's size, unchanged since 2");
         check.Expect(Declare(t, self, "Bad Name", "after.deferred_lights") == -1 && Declare(t, self, "fix", "after.deferred_lights", 17) == -1
                      && Declare(t, self, "fix", "after.deferred_lights", 1, "1bad") == -1, "a bad name, too many uniforms or a bad sampler is refused");
         check.Expect(Declare(t, self, "fix", "before.everything") == -2, "an unknown insertion point is refused");
@@ -111,6 +112,13 @@ internal static unsafe class SnowServicesSelfCheck
         check.Expect(id == 0 && PassHost.Any(PassHost.AfterDeferredLights) && PassHost.At(id).Uniforms is ["uFix"]
                      && PassHost.At(id).ImageSampler == "uFixData", $"a good pass is declared at its point ({id})");
         check.Expect(Declare(t, self, "fix2", "after.deferred_lights") == -3, "one pass per plugin per point");
+        const int scene = PassHost.InputLit | PassHost.InputScene;
+        check.Expect(Declare(t, self, "fix2", "after.deferred_lights", inputs: scene) == -1, "the scene copy is refused at an opaque point");
+        int glass = Declare(t, self, "glass", "after.transparent", inputs: scene);
+        check.Expect(glass == 1 && PassHost.Any(PassHost.AfterTransparent) && PassHost.At(glass).Point == PassHost.AfterTransparent
+                     && PassHost.At(glass).Inputs == scene && PassHost.Translucent(PassHost.At(glass).Point)
+                     && !PassHost.Translucent(PassHost.At(id).Point), $"v3: a pass at after.transparent takes the scene copy and blends ({glass})");
+        check.Expect(Declare(t, self, "glass2", "after.transparent") == -3, "one translucent pass per plugin");
         float* px = stackalloc float[8];
         for (int i = 0; i < 8; i++) px[i] = i;
         t->Image(id, 2, 2, PassHost.FormatRg32F, px, 5);
@@ -156,5 +164,20 @@ internal static unsafe class SnowServicesSelfCheck
         foreach (string leaf in VulkanToolchain.Libraries) staged &= VulkanToolchain.Load(leaf);
         if (!staged) { check.Skip("the staged shaderc did not load"); return; }
         VkGlsl.Compiles(check, "a plugin pass program", t, new Dictionary<ShaderKind, byte[]>());
+        SceneProgram(check, log);
+    }
+
+    /// <summary>v3: a translucent pass's scene reads land on the snapshot units water reads, and it compiles.</summary>
+    private static void SceneProgram(Checker check, ExtenderLog log)
+    {
+        const string Vs = "#version 460 core\nuniform mat4 uVP;\nvoid main() { gl_Position = uVP * vec4(float(gl_VertexIndex), 0.0, 0.0, 1.0); }\n";
+        const string Fs = "#version 460 core\nuniform sampler2D uFbColor;\nuniform sampler2D uFbDepth;\n"
+                        + "layout(location = 0) out vec4 frag;\n"
+                        + "void main() { vec2 uv = gl_FragCoord.xy * 0.001; frag = vec4(texture(uFbColor, uv).rgb, texture(uFbDepth, uv).r); }\n";
+        VkProgramText t = VkPrograms.PluginPassText(Vs, Fs, null, "selfcheck glass", log);
+        check.Expect(t.Error == null && t.Opaques.Exists(o => o.Name == "uFbColor" && o.Binding == FrameSnapshot.ColorUnit)
+                     && t.Opaques.Exists(o => o.Name == "uFbDepth" && o.Binding == FrameSnapshot.DepthUnit),
+                     $"a translucent pass reads the scene copy on units {FrameSnapshot.ColorUnit} and {FrameSnapshot.DepthUnit} ({t.Error})");
+        VkGlsl.Compiles(check, "a translucent plugin pass program", t, new Dictionary<ShaderKind, byte[]>());
     }
 }

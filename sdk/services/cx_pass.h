@@ -1,8 +1,10 @@
-/* cx.pass (version 2): a Vulkan pass of the plugin's own, drawn into the scene at a named point of the frame, and (v2)
- * a compute step of its own over storage images it owns, one of which it may publish for CX's stages to sample.
+/* cx.pass (version 3): a Vulkan pass of the plugin's own, drawn into the scene at a named point of the frame, (v2)
+ * a compute step of its own over storage images it owns, one of which it may publish for CX's stages to sample, and
+ * (v3) a translucent pass that blends over the finished scene and may read a copy of it.
  *
  *   const CxPassService* ps = host->service(self, "cx.pass", 1);   // draw passes only
  *   const CxPassService* ps = host->service(self, "cx.pass", 2);   // ...and the compute step
+ *   const CxPassService* ps = host->service(self, "cx.pass", 3);   // ...and after.transparent
  *
  * declare() (init only) names the pass, its insertion point, its program as GLSL text and what of the scene it reads.
  * The text is compiled by CX as its own world stages are: CX libraries are #included by name ("cx_wx_lib.glsl",
@@ -20,6 +22,8 @@
  *   frame.compute          (v2, compute steps only) after the light clusters, before the depth prepass.
  *   after.deferred_lights  after the deferred lights, the sky fog and the coverage layer, ahead of the grass: the
  *                          pass draws into the lit scene colour (RGBA16F) testing and writing the scene depth.
+ *   after.transparent      (v3) after the blended class and the water, ahead of the glow, air, particles and weather:
+ *                          the pass's draws blend over the lit scene colour (see version 3 below).
  *
  * Limits of version 1: one pass per plugin per point; triangles, no culling, no blending; up to 16 vec4 uniforms
  * and one 2D data image (on its own sampler, linear, clamped); no G-buffer or normals as sampled inputs.
@@ -52,9 +56,25 @@
  */
 #define CX_PASS_FRAME_COMPUTE "frame.compute"
 
+/* Version 3: translucent draws.
+ *
+ * A pass declared at "after.transparent" draws with alpha blending (colour = src * src.a + dst * (1 - src.a); the
+ * target's alpha is kept), testing the scene depth without writing it. The fragment stage writes straight (not
+ * premultiplied) colour with its coverage in alpha. With CX_PASS_SCENE in its inputs the stages may declare
+ *     uniform sampler2D uFbColor;   // the lit scene colour as the point found it, linear, clamped
+ *     uniform sampler2D uFbDepth;   // its depth, nearest; reversed: 1 at the near plane, 0 at the far plane and sky
+ * for refraction; CX copies the two only on frames the pass draws. The rest is as at after.deferred_lights: lit
+ * terms with CX_PASS_LIT, the data image, uniforms and draw(). CX_PASS_SCENE at any other point is refused (-1).
+ *
+ * Limits of version 3: one translucent pass per plugin; draws within a pass are not sorted; no culling; the pass
+ * marks nothing in the upscaler's reactive mask, so a thin bright edge may trail under FSR or TAA.
+ */
+#define CX_PASS_AFTER_TRANSPARENT "after.transparent"
+
 /* CxPassDesc.inputs */
 #define CX_PASS_LIT 0x1 /* CX's lit world terms (camera, sun and shadows, sky, fog, weather, cover, footprint field) and,
                            while lighting is on, the cluster light SSBOs, as CX's own lit stages read them */
+#define CX_PASS_SCENE 0x2 /* (v3, after.transparent only) uFbColor and uFbDepth: a copy of the scene colour and depth */
 
 /* image() formats */
 #define CX_PASS_R32F 1
@@ -112,7 +132,8 @@ typedef struct CxComputeDesc
 typedef struct CxPassService
 {
     uint32_t version, size;
-    /* The pass's id, or negative: -1 bad desc, -2 unknown point, -3 a pass of this plugin already there, -5 after init. */
+    /* The pass's id, or negative: -1 bad desc (or CX_PASS_SCENE off after.transparent), -2 unknown point, -3 a pass of
+       this plugin already there, -5 after init. */
     int32_t (*declare)(CxPlugin self, const CxPassDesc* desc);
     /* w x h texels of format at texels (tightly packed rows), copied when gen differs from the image CX holds. */
     void (*image)(int32_t pass, int32_t w, int32_t h, int32_t format, const void* texels, int64_t gen);

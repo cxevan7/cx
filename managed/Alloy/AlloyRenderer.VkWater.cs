@@ -163,6 +163,33 @@ public sealed unsafe partial class AlloyRenderer
         return true;
     }
 
+    /// <summary>The snapshot pair for a translucent plugin pass (cx_pass.h v3 <c>CX_PASS_SCENE</c>): water's own images,
+    /// not a second pair. False (logged) when refused at this size.</summary>
+    private static bool VkSceneCopyTargets(VkBackend vk, int w, int h, ExtenderLog log)
+    {
+        VkWaterState s = _vkWater;
+        if (s.Dev != vk) _vkWater = s = new VkWaterState { Dev = vk, View = s.View, Proj = s.Proj };
+        return VkWaterTargetsEnsure(vk, s, w, h, log);
+    }
+
+    /// <summary>The scene colour and depth as they stand now into the snapshot pair, then made readable: water's copy
+    /// predates the water itself, so a pass after it takes a fresh one.</summary>
+    private static void VkSceneCopy(CommandList cl, int w, int h)
+    {
+        VkWaterState s = _vkWater;
+        VkColourState c = _vkc;
+        var region = new ImageRegion(0, 0, 0, 0);
+        cl.CopyImage(new CopyImageCmd(c.Hdr, region, s.Col, region, w, h, 1));
+        cl.CopyImage(new CopyImageCmd(c.Depth, region, s.Dep, region, w, h, 1));
+        ReadOnlySpan<ImageId> snap = [s.Col, s.Dep];
+        cl.ReadImages(snap);
+    }
+
+    /// <summary>The snapshot pair's colour and depth bindings at <see cref="FrameSnapshot.ColorUnit"/> and
+    /// <see cref="FrameSnapshot.DepthUnit"/>, as water reads them.</summary>
+    private static ImageBinding VkSceneColourBinding() => new(FrameSnapshot.ColorUnit, _vkWater.Col, _vkWater.Snap);
+    private static ImageBinding VkSceneDepthBinding() => new(FrameSnapshot.DepthUnit, _vkWater.Dep, _vkc.Raw);
+
     /// <summary>The snapshot pair and its linear sampler, independent of the stock water stage so custom
     /// <c>sample_framebuffer 2</c> content shaders still receive the scene copy even if stock water stood down.</summary>
     private static bool VkWaterTargetsEnsure(VkBackend vk, VkWaterState s, int w, int h, ExtenderLog log)

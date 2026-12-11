@@ -356,6 +356,9 @@ public sealed unsafe partial class AlloyRenderer
             VkWaterDone();
             cl.EndLabel();
         }
+        // the translucent plugin passes (cx.pass after.transparent) over everything the world drew, water included, and
+        // ahead of the glow and the air: they test the depth and write none
+        if (!VkPluginPasses(CX.Services.Plugins.Host.PassHost.AfterTransparent, vk, cl, s, vp, viewport, near, far, lightingOn, log)) return false;
         if (!_capturing && _gWaterEnd < groups)
         {
             cl.BeginLabel("glow"u8);

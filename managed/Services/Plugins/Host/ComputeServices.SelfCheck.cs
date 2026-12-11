@@ -80,18 +80,19 @@ internal static unsafe class ComputeServicesSelfCheck
         return t->Compute(self, &d);
     }
 
-    /// <summary>The table grew by its compute members, version 2; a bad desc, a wrong point and a second step are refused,
+    /// <summary>The table grew by its compute members in version 2; a bad desc, a wrong point and a second step are refused,
     /// a good one is declared at frame.compute with its slots identity-bound; an upload copies once per generation.</summary>
     private static int Compute(Checker check, CxPassTable* t, int self)
     {
-        check.Expect(t->Version == 2 && t->Size == (uint)sizeof(CxPassTable) && t->Compute != null && t->Show != null,
-                     "cx.pass says version 2 and its grown size, the compute members filled");
+        check.Expect(t->Version >= 2 && t->Size == (uint)sizeof(CxPassTable) && t->Compute != null && t->Show != null,
+                     "cx.pass says version 2 or later and its grown size, the compute members filled");
         check.Expect(Declare(t, self, "Bad Name") == -1 && Declare(t, self, "fix", images: 0) == -1 && Declare(t, self, "fix", images: 5) == -1
                      && Declare(t, self, "fix", format: 7) == -1 && Declare(t, self, "fix", side: PassHost.MaxComputeSide + 1) == -1
                      && Declare(t, self, "fix", uniforms: 17) == -1 && Declare(t, self, "fix", arrayLen: PassHost.MaxArray + 1) == -1
                      && Declare(t, self, "fix", array: "1bad") == -1,
                      "a bad name, image count, format, side, uniform count or array is refused");
-        check.Expect(Declare(t, self, "fix", point: "after.deferred_lights") == -2 && Declare(t, self, "fix", point: "nowhere") == -2,
+        check.Expect(Declare(t, self, "fix", point: "after.deferred_lights") == -2 && Declare(t, self, "fix", point: "after.transparent") == -2
+                     && Declare(t, self, "fix", point: "nowhere") == -2,
                      "a compute step at a draw point or an unknown one is refused");
         int id = Declare(t, self, "fix");
         PassHost.PassEntry e = id >= 0 ? PassHost.At(id) : new PassHost.PassEntry();

@@ -51,18 +51,21 @@ internal unsafe struct CxPassTable
 /// <summary>The <c>cx.pass</c> service: a plugin's own Vulkan pass at a named point of the frame. This class keeps what
 /// each plugin declared and what it staged; the renderer builds and records the passes
 /// (<c>AlloyRenderer.VkPluginPasses</c>, <c>AlloyRenderer.VkPluginComputes</c>), calling each one's record callback at
-/// its point. Version 2 appends the compute step (PassHost.Compute.cs).</summary>
+/// its point. Version 2 appends the compute step (PassHost.Compute.cs); version 3 the translucent point, with the table
+/// unchanged.</summary>
 internal sealed unsafe partial class PassHost : IPluginHostService
 {
     public string Name => "cx.pass";
-    public uint Version => 2;
+    public uint Version => 3;
 
-    /// <summary>The insertion points, by index; <see cref="AfterDeferredLights"/> takes draw passes,
-    /// <see cref="FrameCompute"/> compute steps.</summary>
-    internal static readonly string[] Points = ["after.deferred_lights", "frame.compute"];
-    internal const int AfterDeferredLights = 0, FrameCompute = 1;
+    /// <summary>The insertion points, by index; <see cref="AfterDeferredLights"/> and <see cref="AfterTransparent"/> take
+    /// draw passes, <see cref="FrameCompute"/> compute steps.</summary>
+    internal static readonly string[] Points = ["after.deferred_lights", "frame.compute", "after.transparent"];
+    internal const int AfterDeferredLights = 0, FrameCompute = 1, AfterTransparent = 2;
     /// <summary>cx_pass.h: inputs, image formats, and the most uniforms and passes.</summary>
     internal const int InputLit = 0x1;   // not-an-offset: plugin ABI flag bits (sdk/)
+    /// <summary>cx_pass.h v3 <c>CX_PASS_SCENE</c>: the scene copy, at <see cref="AfterTransparent"/> only.</summary>
+    internal const int InputScene = 0x2;   // not-an-offset: plugin ABI flag bits (sdk/)
     internal const int FormatR32F = 1, FormatRg32F = 2, FormatRgba32F = 3;
     internal const int MaxUniforms = 16, MaxPasses = 8, MaxStageChars = 256 * 1024, MaxImageSide = 4096;
 
@@ -159,6 +162,7 @@ internal sealed unsafe partial class PassHost : IPluginHostService
             if (!Ident(uniforms[i] = Str(d->Uniforms[i]))) return -1;
         int at = Array.IndexOf(Points, point);
         if (at is < 0 or FrameCompute) return -2;
+        if ((d->Inputs & InputScene) != 0 && at != AfterTransparent) return -1;
         foreach (PassEntry p in _s.Passes)
             if (p.Plugin == id && p.Point == at) return -3;
         if (_s.Passes.Count == MaxPasses) return -3;
@@ -170,6 +174,9 @@ internal sealed unsafe partial class PassHost : IPluginHostService
         });
         return _s.Passes.Count - 1;
     }
+
+    /// <summary>Does the pass at <paramref name="point"/> blend over the scene without writing its depth?</summary>
+    internal static bool Translucent(int point) => point == AfterTransparent;
 
     /// <summary>Floats a texel of <paramref name="format"/> holds, or 0 for an unknown format.</summary>
     internal static int Channels(int format) => format switch { FormatR32F => 1, FormatRg32F => 2, FormatRgba32F => 4, _ => 0 };
