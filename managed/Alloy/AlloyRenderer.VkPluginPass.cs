@@ -15,7 +15,8 @@ namespace CX.Alloy;
 /// recorded in declaration order. Each pass's record callback stages its uniforms and issues its draws through
 /// <see cref="PluginPassDraw"/>; those land in the pass's side list, which runs as one render pass over the lit scene
 /// colour and the scene depth. A program is built at the pass's first draw; one that does not build is said once and
-/// the pass sits the session out.
+/// the pass sits the session out. A pass at <c>after.transparent</c> (v3) blends without writing depth, and one asking
+/// for the scene reads a copy of it taken only on frames it draws (<see cref="VkSceneCopy"/>).
 /// </summary>
 public sealed unsafe partial class AlloyRenderer
 {
@@ -119,8 +120,11 @@ public sealed unsafe partial class AlloyRenderer
         finally { PassHost.Recording = -1; }
         if (g.Full) return false;
         if (g.Draws == 0) return true;
+        bool translucent = PassHost.Translucent(e.Point);
+        if (translucent && (e.Inputs & PassHost.InputScene) != 0) VkSceneCopy(cl, viewport[2], viewport[3]);
         ReadOnlySpan<ColorAttachment> colors = [new(c.Hdr, 0, 0, LoadOp.Load, StoreOp.Store, default)];
-        VkFlushPass(cl, side, g.Arena0, new RenderPassDesc(colors, new DepthAttachment(c.Depth, 0, 0, LoadOp.Load, StoreOp.Store, WorldDepth.Clear)));
+        VkFlushPass(cl, side, g.Arena0, new RenderPassDesc(colors, new DepthAttachment(c.Depth, 0, 0, LoadOp.Load, StoreOp.Store, WorldDepth.Clear)),
+                    writesDepth: !translucent);
         return true;
     }
 
@@ -134,6 +138,8 @@ public sealed unsafe partial class AlloyRenderer
         if (g.Dev is not { } vk || g.C is not { } c || g.Entries[rec->Pass] is not { } pe || g.Log is not { } log) return -1;
         PassHost.PassEntry e = PassHost.At(rec->Pass);
         if (!VkPluginPassEnsure(vk, pe, e, log) || !VkPluginPassImage(vk, pe, e)) return -2;
+        bool translucent = PassHost.Translucent(e.Point), scene = translucent && (e.Inputs & PassHost.InputScene) != 0;
+        if (scene && g.Draws == 0 && !VkSceneCopyTargets(vk, g.Viewport[2], g.Viewport[3], log)) return -2;
         CommandList side = pe.Side!;
         VkProg p = pe.Prog!;
         int* viewport = g.Viewport;
@@ -142,7 +148,7 @@ public sealed unsafe partial class AlloyRenderer
             side.SetViewport(0, 0, viewport[2], viewport[3]);
             side.SetRasterState(new RasterState(CullMode.None));
             side.SetPipeline(pe.Pipe);
-            side.SetDepthState(new DepthState(true, true, WorldDepth.NearerOrEqual));
+            side.SetDepthState(new DepthState(true, !translucent, WorldDepth.NearerOrEqual));
         }
         Array.Clear(p.Block);
         LooseBlock.Capture(p.Members, p.Block);
@@ -158,12 +164,15 @@ public sealed unsafe partial class AlloyRenderer
         int pass = VkArenaPass();
         if (at < 0 || pass < 0) { g.Full = true; return -3; }
         ReadOnlySpan<BufferBinding> storage = (e.Inputs & PassHost.InputLit) != 0 ? g.Storage.AsSpan(0, g.StorageCount) : default;
-        if (pe.Image.IsNull) VkBindSet(side, p, c, at, pass, c.Slots, 0, default, storage);
-        else
+        Span<ImageBinding> own = stackalloc ImageBinding[3];
+        int owned = 0;
+        if (!pe.Image.IsNull) own[owned++] = new ImageBinding(VkPrograms.PluginPassUnit, pe.Image, g.Linear);
+        if (scene)
         {
-            ReadOnlySpan<ImageBinding> own = [new(VkPrograms.PluginPassUnit, pe.Image, g.Linear)];
-            VkBindSet(side, p, c, at, pass, c.Slots, 0, default, storage, own);
+            own[owned++] = VkSceneColourBinding();
+            own[owned++] = VkSceneDepthBinding();
         }
+        VkBindSet(side, p, c, at, pass, c.Slots, 0, default, storage, own[..owned]);
         side.Draw(vertices);
         g.Draws++;
         return 0;
@@ -236,11 +245,14 @@ public sealed unsafe partial class AlloyRenderer
                 PluginPassLocate(s.L);
                 for (int k = 0; k < e.Uniforms.Length; k++) s.Uniforms[k] = LooseBlock.Loc(e.Uniforms[k]);
             });
+            bool translucent = PassHost.Translucent(e.Point);
             var d = new PipelineDesc
             {
                 Vs = p.Vs, Fs = p.Fs, Topo = Topology.Triangles, Raster = new RasterState(CullMode.None),
-                Depth = new DepthState(true, true, WorldDepth.NearerOrEqual), Label = label,
+                Depth = new DepthState(true, !translucent, WorldDepth.NearerOrEqual), Label = label,
             };
+            // straight alpha over the scene; the target's alpha is left as it was
+            if (translucent) d.Blend[0] = new AttachmentBlend(true, BlendFactor.SrcAlpha, BlendFactor.OneMinusSrcAlpha, BlendFactor.Zero, BlendFactor.One);
             d.Targets.ColorCount = 1;
             d.Targets.Colors[0] = Format.Rgba16F;
             d.Targets.Depth = Format.D32F;

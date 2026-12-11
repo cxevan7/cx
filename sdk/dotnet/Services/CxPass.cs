@@ -7,10 +7,14 @@ namespace CX.PluginSdk;
 public static class CxPassAbi
 {
     public const int Lit = 0x1;
+    /// <summary>Version 3, after.transparent only: the stages may read uFbColor and uFbDepth, a copy of the scene.</summary>
+    public const int Scene = 0x2;
     public const int R32F = 1, Rg32F = 2, Rgba32F = 3;
     public const string AfterDeferredLights = "after.deferred_lights";
     /// <summary>Version 2: the compute step's point.</summary>
     public const string FrameCompute = "frame.compute";
+    /// <summary>Version 3: the translucent point, blended over the finished scene.</summary>
+    public const string AfterTransparent = "after.transparent";
 }
 
 /// <summary>A compute step's storage image (v2).</summary>

@@ -23,10 +23,12 @@ internal static unsafe class PluginShadersSelfCheck
     private const string ColourPrefix = "VkPrograms ";
 
     /// <summary>One plugin's shader registration as its Plugin.cs makes it at init: parameters in order, slot texts by
-    /// file, its cx.pass draw pass (name, stages, data-image sampler) and its compute step (name, stage, published image).</summary>
+    /// file, its cx.pass draw pass (name, stages, data-image sampler), its compute step (name, stage, published image) and
+    /// its translucent pass at after.transparent, which reads the scene copy (cx.pass v3).</summary>
     private sealed record PluginGlsl(string Id, string[] Params, (string Slot, string File)[] Slots,
                                      (string Name, string Vs, string Fs, string Sampler)? Pass = null,
-                                     (string Name, string Cs, string Image)? Compute = null);
+                                     (string Name, string Cs, string Image)? Compute = null,
+                                     (string Name, string Vs, string Fs, string Sampler)? Translucent = null);
 
     /// <summary>The plugins-haze submodule's plugins, plugin by plugin. A plugin with no GLSL is listed so a new file of its is not left out.</summary>
     private static readonly PluginGlsl[] Plugins =
@@ -40,7 +42,8 @@ internal static unsafe class PluginShadersSelfCheck
             [("sway", "sway"), ("leaf", "leaf"), ("wlook", "wlook"), ("rim", "rim"), ("seam", "seam"), ("detail", "detail"),
              ("contact", "contact"), ("water", "water"), ("tblend", "tblend"), ("nosnow", "nosnow")]),
         new("meshsmooth", [], []),
-        new("snow", [], [], Pass: ("snowlayer", "snow_vs", "snow_fs", "uSnowGround")),
+        new("snow", [], [], Pass: ("snowlayer", "snow_vs", "snow_fs", "uSnowGround"),
+            Translucent: ("icicles", "icicle_vs", "icicle_fs", "uIcicleSites")),
         new("transitions", [], []),
         new("wake", ["wake", "wakelook", "wakez", "wakesea", "wakefa", "wakefb", "wakeba", "wakebb", "wakebr"], [("wake", "wake_slot"), ("wakelit", "wake_paint"), ("wavez", "wake_z")], Compute: ("wake", "wake_cs", "wake")),
     ];
@@ -151,6 +154,7 @@ internal static unsafe class PluginShadersSelfCheck
         {
             foreach ((_, string file) in p.Slots) Use(p.Id, file);
             if (p.Pass is { } pass) { Use(p.Id, pass.Vs); Use(p.Id, pass.Fs); }
+            if (p.Translucent is { } glass) { Use(p.Id, glass.Vs); Use(p.Id, glass.Fs); }
             if (p.Compute is { } c) Use(p.Id, c.Cs);
         }
         foreach (string key in files.Keys)
@@ -200,6 +204,16 @@ internal static unsafe class PluginShadersSelfCheck
                         ImageSampler = Z(pass.Sampler), Record = &Record,
                     };
                     check.Expect(ps->Declare(self, &d) >= 0, $"{p.Id}'s pass {pass.Name} is declared");
+                }
+                if (p.Translucent is { } glass)
+                {
+                    var d = new CxPassDesc
+                    {
+                        Size = (uint)sizeof(CxPassDesc), Name = Z(glass.Name), Point = Z(PassHost.Points[PassHost.AfterTransparent]),
+                        Vs = Z(Text(files, p.Id, glass.Vs)), Fs = Z(Text(files, p.Id, glass.Fs)), Inputs = PassHost.InputLit | PassHost.InputScene,
+                        ImageSampler = Z(glass.Sampler), Record = &Record,
+                    };
+                    check.Expect(ps->Declare(self, &d) >= 0, $"{p.Id}'s translucent pass {glass.Name} is declared");
                 }
                 if (p.Compute is { } c)
                 {
