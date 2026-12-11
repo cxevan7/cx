@@ -6,10 +6,11 @@ using CX.Rhi;
 namespace CX.Alloy;
 
 /// <summary>
-/// Volumetric fog rework golden: verifies <c>CxVfLampTint</c>, <c>CxVfStep</c>, <c>CxVfBank</c>, and
-/// <c>CxVfWallSky</c> from the shipped GLSL against independent hand-worked oracles (white/negative preservation,
-/// anti-olive amber shift with conserved luminance, wall-decoupled radiance integration without zero-sigma NaN, and
-/// ground-anchored bank / sky elevation clearance).
+/// Volumetric fog rework golden: verifies <c>CxVfLampTint</c>, <c>CxVfStep</c>, <c>CxVfBank</c>,
+/// <c>CxVfWallSky</c>, <c>CxVfWall</c>, <c>CxVfProx</c>, and <c>CxVfLampSegAvg</c> from the shipped GLSL against
+/// independent hand-worked oracles (white/negative preservation, anti-olive amber shift with conserved luminance,
+/// wall-decoupled radiance integration without zero-sigma NaN, ground-anchored bank / sky elevation clearance,
+/// camera-side wall masking, and exact closed-form segment-averaged distant lamp scatter without Z-jitter strobing).
 /// </summary>
 internal static partial class GpuGolden
 {
@@ -20,20 +21,30 @@ internal static partial class GpuGolden
         string vfogMed = ShaderSource.Get("cx_vfogmed.glsl");
 
         string tintFn = Function(vfogCs, "vec3 CxVfLampTint(");
+        string atanFn = Function(vfogCs, "float CxVfAtanDiff(");
+        string segFn = Function(vfogCs, "float CxVfLampSegAvg(");
         string stepFn = Function(vfogSum, "void CxVfStep(");
         string bankFn = Function(vfogMed, "float CxVfBank(");
         string skyFn = Function(vfogMed, "float CxVfWallSky(");
+        string wallFn = Function(vfogMed, "float CxVfWall(");
         string proxFn = Function(vfogMed, "float CxVfProx(");
-        bool have = tintFn.Length > 0 && stepFn.Length > 0 && bankFn.Length > 0 && skyFn.Length > 0 && proxFn.Length > 0;
-        check.Expect(have, "vfog look: cx_vfog_cs, cx_vfogsum_cs and cx_vfogmed declare CxVfLampTint, CxVfStep, CxVfBank, CxVfWallSky and CxVfProx");
+        bool have = tintFn.Length > 0 && atanFn.Length > 0 && segFn.Length > 0
+                 && stepFn.Length > 0 && bankFn.Length > 0 && skyFn.Length > 0 && wallFn.Length > 0 && proxFn.Length > 0;
+        check.Expect(have, "vfog look: cx_vfog_cs, cx_vfogsum_cs and cx_vfogmed declare CxVfLampTint, CxVfAtanDiff, CxVfLampSegAvg, CxVfStep, CxVfBank, CxVfWallSky, CxVfWall and CxVfProx");
         if (!have) return;
+
+        check.Expect(vfogCs.Contains("CxListN(cl)", StringComparison.Ordinal)
+                  && vfogCs.Contains("CxLightFarFade(", StringComparison.Ordinal)
+                  && vfogCs.Contains("CxVfLampSegAvg(", StringComparison.Ordinal)
+                  && vfogCs.Contains("cxClusterXY = cuv * vec2(uGrid.xy);", StringComparison.Ordinal),
+            "vfog look: cx_vfog_cs integrates distant lamps analytically on the unjittered froxel segment, walks CxListN, and applies CxLightFarFade");
 
         string src = Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(6, 4)
             + "const vec3 uVfOrigin = vec3(0.0, 0.0, 10.0);\n"
             + "const float uVfTop = 15.0;\n"
             + "const vec3 uVfZ = vec3(1.0, 100.0, 4.605);\n"
             + "const vec4 uVfMed = vec4(0.0, 0.2, 15.0, 60.0);\n"
-            + tintFn + stepFn + bankFn + skyFn + proxFn
+            + tintFn + atanFn + segFn + stepFn + bankFn + skyFn + wallFn + proxFn
             + """
               void main()
               {
@@ -41,7 +52,14 @@ internal static partial class GpuGolden
                   uint o = gl_WorkGroupID.x * uint(CX_GOLD_OUT);
                   vec3 v = vec3(uIn[i], uIn[i + 1u], uIn[i + 2u]);
                   float p0 = uIn[i + 3u], p1 = uIn[i + 4u], mode = uIn[i + 5u];
-                  if (mode < 0.5)
+                  if (mode < -0.5)
+                  {
+                      uOut[o] = CxVfWall(v, normalize(vec3(p0, p1, 0.0)));
+                      uOut[o + 1u] = 0.0;
+                      uOut[o + 2u] = 0.0;
+                      uOut[o + 3u] = 0.0;
+                  }
+                  else if (mode < 0.5)
                   {
                       vec3 res = CxVfLampTint(v, p0, p1);
                       uOut[o] = res.r;
@@ -66,9 +84,18 @@ internal static partial class GpuGolden
                       uOut[o + 2u] = 0.0;
                       uOut[o + 3u] = 0.0;
                   }
-                  else
+                  else if (mode < 3.5)
                   {
                       uOut[o] = CxVfProx(vec3(v.x, 0.0, 10.0), p0, p1);
+                      uOut[o + 1u] = 0.0;
+                      uOut[o + 2u] = 0.0;
+                      uOut[o + 3u] = 0.0;
+                  }
+                  else
+                  {
+                      // v = (dPerp2, cellR2, u0), p0 = u1, p1 = rr, mode = 4 + haloR (4.0 => haloR 0 ambient)
+                      float haloR = mode - 4.0;
+                      uOut[o] = CxVfLampSegAvg(v.x, v.y, v.z, p0, max(p0 - v.z, 1e-4), p1, 0.41, 136.33, haloR);
                       uOut[o + 1u] = 0.0;
                       uOut[o + 2u] = 0.0;
                       uOut[o + 3u] = 0.0;
@@ -79,7 +106,7 @@ internal static partial class GpuGolden
         PipelineId pipe = vk.CreateCompute(src, "golden vfog look");
         if (pipe.IsNull) { check.Expect(false, "vfog look: compute stage refused"); return; }
 
-        const int Cases = 12;
+        const int Cases = 19;
         float[] input =
         [
             // 0: neutral white -> identity
@@ -106,6 +133,20 @@ internal static partial class GpuGolden
             2f, 0f, 0f, 6f, 0.55f, 3f,
             // 11: CxVfProx midground (25 m from origin, 25 m from eye) -> 1 (full)
             25f, 0f, 0f, 25f, 0.55f, 3f,
+            // 12: CxVfLampSegAvg distant 6m lamp across 5m slice (dPerp=0.3, cellR=0.5, u=[-2,3], haloR=3.5) -> 0.184313
+            0.09f, 0.25f, -2f, 3f, 36f, 7.5f,
+            // 13: CxVfLampSegAvg ambient light haloR=0 (dPerp2=0.5, cellR2=0.1, u=[-2,4], R=10) -> 0.311532
+            0.5f, 0.1f, -2f, 4f, 100f, 4.0f,
+            // 14: CxVfLampSegAvg repeated pole p==q (rr=4076 -> atx*rr/aty=12.25==3.5^2, u=[-3,3]) -> 1.48373
+            1f, 0.04f, -3f, 3f, 4076f, 7.5f,
+            // 15: CxVfLampSegAvg large cellR > R stays finite and positive (dPerp2=0.1, cellR2=4, u=[-0.5,0.5], rr=1) -> 0.001069
+            0.1f, 4f, -0.5f, 0.5f, 1f, 7.5f,
+            // 16: CxVfWall camera-side point (y=-30, origin y=0, ray +y) -> 0 even past uVfMed.z (15 m)
+            0f, -30f, 10f, 0f, 1f, -1f,
+            // 17: CxVfWall outward mid-ramp (y=+37.5, midpoint of 15..60, ray +y) -> 0.5 * 0.2 = 0.1
+            0f, 37.5f, 10f, 0f, 1f, -1f,
+            // 18: CxVfWall outward at end (y=+60, ray +y) -> full 0.2
+            0f, 60f, 10f, 0f, 1f, -1f,
         ];
         float[]? got = RunCases(vk, log, pipe, Cases, input, Cases * 4, "golden vfog look");
         vk.Destroy(pipe);
@@ -146,5 +187,18 @@ internal static partial class GpuGolden
 
         bool proxOk = MathF.Abs(got[40]) < 1e-5f && MathF.Abs(got[44] - 1f) < 1e-5f;
         check.Expect(proxOk, $"vfog look: near-player proximity disperses ({got[40]:F2}), midground keeps full ({got[44]:F2})");
+
+        bool segFarOk = MathF.Abs(got[48] - 0.184313f) < 1e-4f;
+        bool segAmbOk = MathF.Abs(got[52] - 0.311532f) < 1e-4f;
+        bool segPoleOk = MathF.Abs(got[56] - 1.48373f) < 2e-3f;
+        bool segCellOk = MathF.Abs(got[60] - 0.001069f) < 1e-4f;
+        check.Expect(segFarOk && segAmbOk && segPoleOk && segCellOk,
+            $"vfog look: CxVfLampSegAvg matches exact quadrature (far={got[48]:F6}, amb={got[52]:F6}, pole={got[56]:F5}, cellR>R={got[60]:F6})");
+
+        bool wallNearZero = MathF.Abs(got[64]) < 1e-5f;
+        bool wallMidHalf = MathF.Abs(got[68] - 0.1f) < 1e-4f;
+        bool wallEndFull = MathF.Abs(got[72] - 0.2f) < 1e-4f;
+        check.Expect(wallNearZero && wallMidHalf && wallEndFull,
+            $"vfog look: CxVfWall masks camera side ({got[64]:F4}) and keeps outward ramp ({got[68]:F4}, {got[72]:F4})");
     }
 }

@@ -11,6 +11,7 @@ layout(location = 1) in vec2 aUV;
 invariant gl_Position;
 out vec2 vUV;
 flat out float vAlpha;
+flat out int vDraw;
 void main()
 {
     int vi = gl_BaseInstance >> 18;
@@ -23,4 +24,5 @@ void main()
     else gl_Position = uVP * d.model * vec4(aPos + CxLeafSway(d, aPos), 1.0);
     vUV = aUV;
     vAlpha = d.rot.w;
+    vDraw = gl_BaseInstance & 0x3ffff;
 }

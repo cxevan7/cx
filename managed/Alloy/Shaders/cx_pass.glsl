@@ -46,7 +46,7 @@ layout(std140, binding = 0) uniform CxPass
     float uSunPenum;          // CX-49: sun penumbra TEXELS per unit of stored cascade depth (ShadowMath.SunPenumbraScale); 0 = no blocker search
     float uSearchTaps;        // CX-49: shadow.search -- blocker-search ring taps, both receivers; 0 in a self-filled block reads as the ring's own ceiling
     vec4 uBorderBox;          // xy = playable area extent (m); z = border mode (0 off, 1 vanilla, 2 smooth); w = 1 interior/no-sky
-    vec4 uBorderColor;        // rgb = vanilla AurGetTileColor (0.5 * display-space area diffuse), w = reserved
+    vec4 uBorderColor;        // rgb = vanilla AurGetTileColor (0.5 * display-space area diffuse), w = light.fardist (0 = off)
     vec4 uCxPlug[16];         // cx.shader: plugin parameters, read as CX_PLUG_<NAME> (cx_plug_params.glsl); zero until set
 };
 #endif

@@ -154,9 +154,12 @@ vec3 CxWaterNormal(vec3 vPos, float mainWaveNoise, float convergedMain, vec3 con
     vec3 vTangent = vec3(1.0, 0.0, 0.0);
     vec3 vBitangent = vec3(0.0, 1.0, 0.0);
     // If we are on a tilted plane, translate the normal into this plane.
+    // Exact vertical planes have z == 0 (unlike vanilla's MV/view-inverse round-trip, which leaves FP noise);
+    // GLSL sign(0.0) is 0.0 and would make normalize(0) NaN, poisoning refraction and lighting.
     if (abs(vSurfaceNormalWorld.z) < 0.99)
     {
-        vTangent = normalize(sign(vSurfaceNormalWorld.z) * vec3(-vSurfaceNormalWorld.y, vSurfaceNormalWorld.x, 0.0));
+        float zSign = vSurfaceNormalWorld.z < 0.0 ? -1.0 : 1.0;
+        vTangent = normalize(zSign * vec3(-vSurfaceNormalWorld.y, vSurfaceNormalWorld.x, 0.0));
         vBitangent = cross(vSurfaceNormalWorld, vTangent);
     }
 
@@ -176,9 +179,11 @@ vec3 CxWaterNormal(vec3 vPos, float mainWaveNoise, float convergedMain, vec3 con
     }
     float w0 = CxWavesTail(p0, m0, waveIter);
     vec3 px = vPos + vTangent * fOffset;
-    float wx = CxWavesTail(px, CxMainWaveWithNoise(px, mainWaveNoise), waveIter);
+    float mx = CxMainWaveWithNoise(px, mainWaveNoise);
+    float wx = CxWavesTail(px, mx, waveIter);
     vec3 py = vPos + vBitangent * fOffset;
-    float wy = CxWavesTail(py, CxMainWaveWithNoise(py, mainWaveNoise), waveIter);
+    float my = CxMainWaveWithNoise(py, mainWaveNoise);
+    float wy = CxWavesTail(py, my, waveIter);
 
     vec3 vNormal = cross(vTangent * fOffset + vSurfaceNormalWorld * (wx - w0),
                          vBitangent * fOffset + vSurfaceNormalWorld * (wy - w0));
@@ -204,12 +209,14 @@ vec2 CxEnvCoords(vec3 nView, vec3 posView)
     return 0.5 * vEnvReflect + vec2(0.5, 0.25);
 }
 
-/// The fog AMOUNT alone -- stock scales the refraction's transparency by (1 - GetFogAlpha), so the
-/// riverbed stops showing through where the fog has already swallowed it. Same expression CxFog
-/// uses; only the mix is different.
-float CxFogAlpha(float depth)
+/// The fog AMOUNT alone -- stock scales the refraction's transparency and SSR reflection fade by (1 - GetFogAlpha),
+/// so distant waterbeds and reflected surfaces fade out in lockstep with the scene fog. Uses the active fog origin
+/// (radial from uFogOrigin when uFogOrigin.w > 0, else view depth) so radial fog stays consistent with CxFog.
+float CxFogAlpha(vec3 viewPos, float depth)
 {
-    return uFogParams.x == 0.0 ? 0.0 : clamp((depth - uFogParams.y) * uFogParams.w, 0.0, 1.0);
+    if (uFogParams.x == 0.0) return 0.0;
+    float d = uFogOrigin.w > 0.0 ? distance(viewPos, (uView * vec4(uFogOrigin.xyz, 1.0)).xyz) : depth;
+    return clamp((d - uFogParams.y) * uFogParams.w, 0.0, 1.0);
 }
 
 /// Opacity ramp (1 - rawTr) over which water body scatter picks up cast shadows: zero while the shadowed
@@ -343,8 +350,8 @@ void main()
     ColorRefraction *= fRefractionTransparency > 0.0
         ? pow(fRefractionTransparency, max(fSurfaceNdotV, 0.0))
         : 0.0;
-    // under the volumetric fog the bed fades with the surface's own transmittance, as the colour does
-    fRefractionTransparency *= 1.0 - (CxVFogWhole() ? CxFogFactor(vWorld, vDepth) : CxFogAlpha(vDepth));
+    // fade the riverbed with the surface's own fog transmittance across plain, radial, and volumetric fog
+    fRefractionTransparency *= 1.0 - CxFogFactor(vWorld, vDepth);
 
     // ---- lighting: stock's ComputeLighting, answered by the froxel walk ----------------------
     // fRoughness = 0.00025 + 0.00025*-vPosView.z under SPECULAR_DISTRIBUTION_MODEL 1, and
@@ -417,7 +424,9 @@ void main()
             vec2 ruv = clamp(vReflectedCoords.xy, vec2(0.001), vec2(0.999));
             ColorReflection = CxFbColor(ruv);
             vec3 vReflectedNormal = CxCopyNormal(ruv);
-            fReflectionMod *= 1.0 - CxFogAlpha(-vReflectedCoords.z);
+            float reflDepth = -vReflectedCoords.z;
+            vec3 reflView = vec3((2.0 * ruv.x - 1.0) / uProj[0][0], (2.0 * ruv.y - 1.0) / uProj[1][1], -1.0) * reflDepth;
+            fReflectionMod *= 1.0 - CxFogAlpha(reflView, reflDepth);
             ColorReflection = mix(vec3(0.0), ColorReflection,
                                   clamp(0.1 - 4.0 * dot(vReflectedNormal, vReflect), 0.0, 1.0));
             // The miss and the reject both land on the SHADED surface, which is vanilla's flat-horizon

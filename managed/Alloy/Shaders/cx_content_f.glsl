@@ -195,12 +195,12 @@ float cxConLightAtt[MAX_NUM_LIGHTS];
 #define invScreenWidth (uPixel.x)
 #define invScreenHeight (uPixel.y)
 #define fAspectRatio (uPixel.z)
-#define fPixelToDistanceCoeffModifier 0.828427
-#define fNDCToView 0.414214
+#define fNDCToView (uEngProj[1][1] > 1e-4 ? 1.0 / uEngProj[1][1] : 0.414214)
+#define fPixelToDistanceCoeffModifier (2.0 * fNDCToView)
 #define nearClip (clipParams.x)
 #define farClip (clipParams.y)
 #define fDepthToLinearModifier (clipParams.z)
-#define fFOV 0.78539816
+#define fFOV (2.0 * atan(fNDCToView))
 #define areaGlobalWind uAreaWind
 #define areaFlags uAreaFlags
 #define particleSoftness 0.0
@@ -328,6 +328,15 @@ void ApplyKeyhole(inout vec4 c) { }
 #ifndef CX_CON_HAS_ApplyFog
 void ApplyFog(inout vec3 c) { }
 void ApplyFog(inout vec4 c) { }
+#endif
+#ifndef CX_CON_HAS_ApplyTargetGroundHighlighting
+void ApplyTargetGroundHighlighting(inout vec4 c) { }
+#endif
+#ifndef CX_CON_HAS_GetTargetGroundHighlightStrength
+float GetTargetGroundHighlightStrength() { return 0.0; }
+#endif
+#ifndef CX_CON_HAS_ApplyTargetGroundHighlight
+void ApplyTargetGroundHighlight(inout vec4 c, float s) { }
 #endif
 #ifndef CX_CON_HAS_SetupViewToSurfaceNormal
 void SetupViewToSurfaceNormal() { }

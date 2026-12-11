@@ -178,6 +178,17 @@ internal static partial class ContentStage
                            + "void Paint(out vec4 fragColor) { fragColor = vec4(1.0, 0.2, 0.8, fFade); }\nvoid main()\n{\n"
                            + "    FragmentColor = vec4(1.0);\n    SetupStandardShaderInputs();\n    ApplyStandardShader();\n"
                            + "    Paint(FragmentColor);\n    gl_FragColor = FragmentColor;\n}\n",
+        ["cx_fixshadow"] = "#define SHADER_TYPE 2\n#include \"inc_standard\"\nuniform float rowSkin = 0.25;\n"
+                         + "vec3 SampleTint(float rowSkin) { return vec3(rowSkin); }\n"
+                         + "void main()\n{\n    FragmentColor = vec4(SampleTint(rowSkin), 1.0);\n"
+                         + "    SetupStandardShaderInputs();\n    ApplyStandardShader();\n"
+                         + "    ApplyTargetGroundHighlighting(FragmentColor);\n    gl_FragColor = FragmentColor;\n}\n",
+        ["cx_fixppbrace"] = "#define SHADER_TYPE 1\n#include \"inc_standard\"\n"
+                          + "float Helper(float x) {\n#ifdef ALT\n    if (x > 0.0) {\n#else\n    if (x < 0.0) {\n#endif\n"
+                          + "        return x;\n    }\n    return 0.0;\n}\n"
+                          + "uniform sampler2D texUnit0;\nuniform sampler2D texFBColor;\nuniform sampler2D texExtra;\n"
+                          + "void main()\n{\n    TransformMainCoordinates();\n"
+                          + "    gl_Position.x += Helper(texture2D(texExtra, vTcIn).r + texture2D(texFBColor, vTcIn).r);\n}\n",
     };
 
     /// <summary>CX_ALLOY conditionals nested in a dead branch, an <c>#else</c>, an <c>#elif</c> that opens a plain
@@ -205,7 +216,9 @@ internal static partial class ContentStage
         check.Expect(r.Params.SequenceEqual(new Param[] { new("fSway", ParamKind.Float, 0), new("fScale", ParamKind.Float, 1),
                                                           new("iMode", ParamKind.Int, 2), new("vTint", ParamKind.Vec4, 3) }),
                      $"the pair's lanes are {string.Join(", ", r.Params)}, not the vertex pair then iMode/Int/2, vTint/Vec4/3");
-        check.Expect(r.Host.Contains("#define fScale (CxCpOn(1) ? CxCp(1).x : (2.0))"),
+        check.Expect(r.Host.Contains("float fScale;")
+                     && r.Host.Contains("fScale = (CxCpOn(1) ? CxCp(1).x : (2.0));")
+                     && r.Host.Contains("CxConInitParams();"),
                      "fScale does not read the lane its vertex half took, or its default is not its own initialiser");
         check.Expect(vs.Outputs.SetEquals(["fVertexHeight", "vOwnVarying"]),
                      $"the vertex half's own varyings are {string.Join(", ", vs.Outputs)}, not fVertexHeight and vOwnVarying");
@@ -220,7 +233,8 @@ internal static partial class ContentStage
         check.Expect(r.Host.Contains("#undef fVertexHeight") && r.Host.Contains("in float fVertexHeight;")
                      && r.Host.Contains("in vec3 vOwnVarying;") && r.Host.Contains("vec2 vNobody = vec2(0);"),
                      "a varying the vertex half writes does not reach the fragment half as itself, or one it does not is not zeroed");
-        check.Expect(r.Host.Contains("#define vNever vec3(0)"), "a vec3, which no .mtr upload fits, is not held at its default");
+        check.Expect(r.Host.Contains("vec3 vNever;") && r.Host.Contains("vNever = vec3(0);"),
+                     "a vec3, which no .mtr upload fits, is not held at its default");
         check.Expect(r.Host.Contains("#define texMask uTex") && !r.Host.Contains("uniform sampler2D texUnit3"),
                      "a custom sampler is not unit 0, or the supplied texUnit3 kept its declaration");
         check.Expect(r.Cuts, "a coverage written after the stock opener does not take the part out of the prepass");
@@ -513,8 +527,60 @@ internal static partial class ContentStage
                                      AlloyRenderer.ContentEnvVs, "", AlloyRenderer.OwnedLitVs, 8193, 37);
         check.Expect(layer.Refused != null && layer.Refused.Contains("gl_Layer") && layerNote.Refused == null,
                      $"a vertex stage writing gl_Layer is not refused, or one naming it in a comment is ({layer.Refused} / {layerNote.Refused})");
+        Hostile(check);
+        // Helper parameter shadowing a custom uniform name must not macro-expand into a syntax error, and
+        // ApplyTargetGroundHighlighting must be provided as a guarded stub by cx_content_f.
+        Result shadow = Plain("cx_fixshadow");
+        check.Expect(shadow.Refused == null
+                     && shadow.Host.Contains("float rowSkin;")
+                     && shadow.Host.Contains("vec3 SampleTint(float rowSkin)")
+                     && !shadow.Host.Contains("#define rowSkin ")
+                     && shadow.Host.Contains("void ApplyTargetGroundHighlighting(inout vec4 c)"),
+                     $"parameter-shadowing or target-highlight stub check failed: {shadow.Refused}");
+        // Unbalanced braces across #ifdef/#else must not prevent subsequent uniform sampler declarations from
+        // being stripped, and vertex stages must map unknown sampler2D to CxConUnit(0) (not fragment-only uTex).
+        Result ppv = Translate("cx_fixppbrace", false, FixtureText, AlloyRenderer.ContentEnvVs, "", "", 8193, 37);
+        check.Expect(ppv.Refused == null
+                     && !ppv.Host.Contains("uniform sampler2D texUnit0")
+                     && !ppv.Host.Contains("uniform sampler2D texFBColor")
+                     && ppv.Host.Contains("#define texExtra CxConUnit(0)")
+                     && !ppv.Host.Contains("#define texExtra uTex"),
+                     $"#ifdef/#else brace drift or vertex texFBColor/sampler2D rewrite failed: {ppv.Refused}");
         log.Info(check.Ok ? "ContentStage.SelfCheck: passed" : "ContentStage.SelfCheck: FAILED");
         return check.Ok;
+    }
+
+    /// <summary>Server text the scans must survive: each case threw out of the translation, or crawled through a
+    /// backtracking pattern, before. Oracle: the text read by hand -- what each scan must answer on it.</summary>
+    private static void Hostile(Checker check)
+    {
+        // a constructor the text ends inside, its last comma the last character: no last argument to read
+        const string Open = "gl_FragColor = vec4(0.0, 0.0,";
+        check.Expect(!KeepsAlpha(Open, Open.IndexOf("vec4(", StringComparison.Ordinal) + 5),
+                     "a vec4( the text ends inside does not read as keeping the colour's alpha");
+        Result open = Translate("cx_sc_open", true, n => n == "cx_sc_open" ? "#define SHADER_TYPE 2\n#include \"inc_standard\"\n"
+                                + "void main()\n{\n    ApplyStandardShader();\n    " + Open : null,
+                                AlloyRenderer.ContentEnvFs, AlloyRenderer.VanillaEnvDefs, "", 8193, 37);
+        check.Expect(open.Refused == null || !open.Refused.Contains("did not translate", StringComparison.Ordinal),
+                     $"a stage ending inside a constructor is read, not thrown on ({open.Refused})");
+        check.Expect(Keyholing("#define KEYHOLING 99999999999\n") == int.MaxValue && Keyholing("#define KEYHOLING 0\n") == 0,
+                     "a KEYHOLING past int's range reads as on, not as an overflow");
+        // the patterns that backtracked: each answers on a run of a quarter-million characters, and still on the real thing
+        string run = new(' ', 1 << 18);
+        check.Expect(!WritesAlpha("FragmentColor." + new string('a', 1 << 18)) && WritesAlpha("FragmentColor . ar *= x;")
+                     && !WritesAlpha("FragmentColor.a == 1.0") && !WritesAlpha("gl_FragColor.xyz = v;"),
+                     "the alpha swizzle write reads a long letter run as no write, and the real ones as they are");
+        check.Expect(!GlobalDecl.IsMatch("float a" + run + "x") && GlobalDecl.Match("const vec3 k[2] = vec3[](vec3(1), vec3(2));").Groups[3].Value
+                     == "k[2] = vec3[](vec3(1), vec3(2))", "a file-scope declaration with no ';' is none, and a real one keeps its declarators");
+        string decls = string.Concat(Enumerable.Repeat("a b=", 1 << 16)) + "}";
+        check.Expect(!LocalDecl.Match(decls, 0, decls.Length).Success
+                     && LocalDecl.Match("xx float glow = 0.5, other = 1.0;", 3, 30) is { Success: true, Index: 3, Length: 30 },
+                     "a run of unterminated local declarations is none, and one is read only where the statement starts");
+        check.Expect(Comments.Replace(string.Concat(Enumerable.Repeat("/* ", 1 << 17)), " ") == " "
+                     && Comments.Replace("a /* b */ c // d\ne /* f", " ") == "a   c  \ne  ",
+                     "an unclosed block comment runs to the end of the text, read in one pass");
+        check.Expect(!UniformDecl.IsMatch("uniform float a" + run + "x") && UniformDecl.Match("uniform vec4 vTint ;  ").Groups[2].Value == "vTint",
+                     "a uniform with no ';' is none, and a real one keeps its name");
     }
 
     /// <summary>The shape of the bif's own <c>vslit_nm</c>/<c>fslit_nm</c>, hand-written. The oracle for every

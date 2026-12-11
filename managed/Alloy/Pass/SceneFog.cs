@@ -31,6 +31,14 @@ internal static unsafe class SceneFog
     /// <summary>The cull's fog gate (<see cref="CullPass.FogCull"/>): <c>fog.cull</c> while either fog draws, off with
     /// both masters. The volume hides the far plane past <see cref="OpaqueDistance()"/> as the ramp does.</summary>
     internal static bool Cull => (FogVolume.On || Fog.Enabled.V) && Fog.Cull.V;
+    /// <summary>True when either enhanced fog or volumetric fog is active; off stands down every dial to vanilla.</summary>
+    private static bool Active => FogVolume.On || Fog.Enabled.V;
+    /// <summary>Fog strength multiplier for the area type: 1 when both fog masters are off.</summary>
+    internal static float Intensity(bool interior)
+        => Active ? (interior ? Fog.InteriorIntensity.V : Fog.ExteriorIntensity.V) : 1f;
+    /// <summary>Authored fog-amount multiplier for the area type: 1 when both fog masters are off.</summary>
+    internal static float Density(bool interior)
+        => Active ? (interior ? Fog.InteriorDensity.V : Fog.ExteriorDensity.V) : 1f;
 
     /// <summary>The sky colour the fog converges to, LINEAR. Zero until a sky texture has been read, which
     /// is what <see cref="_haveSky"/> reports and what makes the term stand down to the author's colour.
@@ -51,6 +59,15 @@ internal static unsafe class SceneFog
         _haveSky = false; _sky = default;
     }
 
+    /// <summary>Linear channel ceiling below which a sky-dome mean is treated as a pure-black void skybox
+    /// (e.g. <c>skyboxes.2da</c> Black / <c>skybl_001</c>) rather than a coloured sky to converge area fog toward.
+    /// Real starry night domes stay orders of magnitude above this floor (~0.01+ linear).</summary>
+    private const float BlackSkyMax = 1e-4f;
+
+    /// <summary>True when a linear sky-dome mean is effectively pure black (void skybox).</summary>
+    internal static bool IsBlackSky(Vector3 linear)
+        => MathF.Max(linear.X, MathF.Max(linear.Y, linear.Z)) <= BlackSkyMax;
+
     /// <summary>Fold one staged sky part into this frame's average: the dome part's texture is a registry
     /// slot, whose mean the loader took off the decoded image. Called for every part that is NOT the
     /// fog-tinted fade band -- the band is painted in the fog colour, so counting it would feed the fog its
@@ -58,20 +75,30 @@ internal static unsafe class SceneFog
     internal static void NoteSkyDb(Db.TexId id, float alpha)
     {
         if (alpha <= 0f || !Db.TexRegistry.TryMean(id, out Vector3 m)) return;
-        _acc += new Vector3(Lin(m.X), Lin(m.Y), Lin(m.Z)) * alpha; _accW += alpha;
+        FoldSkyLinear(new Vector3(Lin(m.X), Lin(m.Y), Lin(m.Z)), alpha);
+    }
+
+    /// <summary>Accumulate a linear dome sample into this frame's weighted sky average.</summary>
+    internal static void FoldSkyLinear(Vector3 linear, float alpha)
+    {
+        if (alpha <= 0f) return;
+        _acc += linear * alpha; _accW += alpha;
     }
 
     /// <summary>Close the frame's sky accounting. A frame that staged no sky at all (an interior, or a sky
     /// pass standing down) leaves the last known colour in place rather than snapping the fog: the roles are
-    /// re-staged every pass and one refused frame is not a new sky.</summary>
+    /// re-staged every pass and one refused frame is not a new sky. A pure-black void dome clears the sky
+    /// term so <c>fog.sky</c> does not darken area fog toward black.</summary>
     internal static void EndSky()
     {
         // A native stage's cx_fog texel, read back, is the colour outright while its stage runs: a hosted stage's
         // textures say nothing about its colour, and a texel a shader names for the purpose says exactly that.
         if (StageResources.FogColour(out Vector3 named)) { _sky = named; _haveSky = true; _acc = default; _accW = 0f; return; }
         if (_accW <= 0f) { _acc = default; return; }
-        _sky = _acc / _accW; _haveSky = true;
+        Vector3 avg = _acc / _accW;
         _acc = default; _accW = 0f;
+        if (IsBlackSky(avg)) { _haveSky = false; _sky = default; return; }
+        _sky = avg; _haveSky = true;
     }
 
     private static float Lin(float v) => MathF.Pow(MathF.Max(v, 0f), AlloyLights.SrgbGamma);
@@ -129,12 +156,39 @@ internal static unsafe class SceneFog
         rgb[0] = c.X; rgb[1] = c.Y; rgb[2] = c.Z;
     }
 
+    /// <summary>Vanilla <c>CNWCModule::Update</c> fog-start constants: eye-space start is
+    /// <c>min(camDist - fogAmount + AreaStartOffset, fogEnd - MinAreaRamp)</c>. Radial player-origin fog
+    /// replaces the live <c>camDist</c> with a fixed reference orbit distance (<see cref="RadialRefCamDist"/>),
+    /// keeping fog invariant to camera zoom while preserving a clear bubble around the player in low-fog areas.</summary>
+    internal const float AreaStartOffset = 10f, MinAreaRamp = 1.01f, RadialRefCamDist = 20f;
+
+    /// <summary>Effective fog start distance for the active origin metric. <c>CNWCModule::Update</c> bakes
+    /// <c>camDist</c> into <c>Scene.FogStart</c> because vanilla evaluates fog in eye depth; when Alloy measures fog
+    /// radially from the player (<paramref name="radial"/>), anchoring <c>camDist</c> at <see cref="RadialRefCamDist"/>
+    /// (<c>min(30 - fogAmount * density, fogEnd - 1.01)</c>) stays zoom-invariant without pulling clear-area fog to
+    /// 10 m around the player's feet.</summary>
+    internal static float EffectiveStart(float start, float end, bool radial, bool hasAreaAmount, float fogAmount, float density = 1f)
+    {
+        if (!hasAreaAmount) return start;
+        float scaled = fogAmount * MathF.Max(density, 0f);
+        if (radial) return MathF.Min(RadialRefCamDist + AreaStartOffset - scaled, end - MinAreaRamp);
+        return density == 1f ? start : MathF.Min(start - (scaled - fogAmount), end - MinAreaRamp);
+    }
+
+    /// <inheritdoc cref="EffectiveStart(float, float, bool, bool, float, float)"/>
+    internal static float EffectiveStart(float start, float end, bool radial)
+        => EffectiveStart(start, end, radial, FrameInputs.HasAreaFogAmount, FrameInputs.FogAmount, Density(FrameInputs.Interior));
+
     /// <summary>The distance past which a fragment is FULLY fogged, and therefore the distance the cull may
     /// throw geometry away at (<see cref="CullPass.FogCull"/>); infinity stands the fog cull down. With the
     /// plain ramp that distance IS <c>FogEnd</c>, measured the way the fog is; the height falloff breaks that,
     /// so the cut is placed for geometry <see cref="CullZ"/> above the layer floor and higher is traded off.</summary>
     internal static float OpaqueDistance()
-        => OpaqueDistance(FrameInputs.FogOn, FrameInputs.FogStart, FrameInputs.FogEnd, EyeToPlayer(AlloyRenderer.EyePos));
+    {
+        float toPlayer = EyeToPlayer(AlloyRenderer.EyePos);
+        return OpaqueDistance(FrameInputs.FogOn, EffectiveStart(FrameInputs.FogStart, FrameInputs.FogEnd, toPlayer >= 0f),
+                              FrameInputs.FogEnd, toPlayer, Intensity(FrameInputs.Interior));
+    }
 
     /// <summary>How far a camera at <paramref name="eye"/> stands from the player; negative where the fog is not
     /// measured from the player, which is also what a view with no player passes.</summary>
@@ -144,24 +198,26 @@ internal static unsafe class SceneFog
         return radial ? Vector3.Distance(eye, origin) : -1f;
     }
 
-    private static float OpaqueDistance(bool on, float start, float end, float eyeToPlayer)
+    private static float OpaqueDistance(bool on, float start, float end, float eyeToPlayer, float intensity = 1f)
     {
-        if (FogVolume.On) return FogVolume.OpaqueDistance(on, start, end, VolumetricFog.Haze.V, eyeToPlayer);
-        if (!on || end <= 0f) return float.PositiveInfinity;
-        if (HeightK <= 0f) return end;
+        if (FogVolume.On) return FogVolume.OpaqueDistance(on, start, end, VolumetricFog.Haze.V, eyeToPlayer, intensity);
+        if (!on || end <= 0f || intensity <= 0f) return float.PositiveInfinity;
         float span = end - start;
         if (span <= 0f) return end;
-        return start + span * MathF.Exp(HeightK * MathF.Max(CullZ, 0f));
+        if (HeightK <= 0f && intensity == 1f) return end;
+        float effSpan = span / intensity;
+        float opaque = HeightK <= 0f ? start + effSpan : start + effSpan * MathF.Exp(HeightK * MathF.Max(CullZ, 0f));
+        return MathF.Max(opaque, 0f);
     }
 
     /// <summary>A world view's far plane, pushed out to where its fog is opaque. The engine puts the far plane at the
     /// fog's end, which hides the cut under full fog in its own metric, view depth; measured from the player, a point
     /// on that plane is up to <paramref name="eyeToPlayer"/> nearer and would be cut while still showing. Negative
     /// <paramref name="eyeToPlayer"/> = no player, and the fog is measured from the eye like the engine's.</summary>
-    internal static float FarForFog(float far, bool on, float start, float end, float eyeToPlayer)
+    internal static float FarForFog(float far, bool on, float start, float end, float eyeToPlayer, float intensity = 1f)
     {
         if (!OriginPlayer || eyeToPlayer < 0f) return far;
-        float opaque = OpaqueDistance(on, start, end, eyeToPlayer);
+        float opaque = OpaqueDistance(on, start, end, eyeToPlayer, intensity);
         return float.IsInfinity(opaque) ? far : MathF.Max(far, opaque + eyeToPlayer);
     }
 
@@ -180,7 +236,8 @@ internal static unsafe class SceneFog
         float opaque = OpaqueDistance();
         return (FogVolume.On ? "SUPERSEDED: the volumetric fog draws (vfog.enabled)  " : "")
              + (Fog.Enabled.V ? "" : "OFF (author's flat fog; every dial reads 0)  ") + $"sky {SkyMix:F2} ({(_haveSky ? "sky colour" : "NO SKY COLOUR -- author colour only")} " +
-               $"{_sky.X:F2},{_sky.Y:F2},{_sky.Z:F2})  sun {SunAmount:F2} exp {SunExp:F1}  " +
+               $"{_sky.X:F2},{_sky.Y:F2},{_sky.Z:F2})  ext {Fog.ExteriorIntensity.V:F2}/{Fog.ExteriorDensity.V:F2}  int {Fog.InteriorIntensity.V:F2}/{Fog.InteriorDensity.V:F2}  " +
+               $"sun {SunAmount:F2} exp {SunExp:F1}  " +
                $"height {HeightK:F3}/unit floor {FloorOffset:F1}  " +
                $"[opaque {(float.IsInfinity(opaque) ? "--" : opaque.ToString("F0"))} " +
                $"cullz {CullZ:F0} camfar {FrameInputs.CamFar:F0}]  origin {(OriginPlayer ? "player" : "camera")} skyband {SkyBand:F2}";
@@ -224,6 +281,24 @@ internal static unsafe class SceneFog
         check.Expect(MathF.Abs(rgb[0] - 0.5f) < 1e-4f,
           "no sky staged leaves the band on the author's colour whatever the mix says");
 
+        // Pure-black void skybox (skybl_001) stands down the sky term so fog.sky does not darken area fog to black,
+        // while a dark starry night dome still arms the sky term.
+        Vector3 accWas = _acc; float accWWas = _accW;
+        _haveSky = true; _sky = new Vector3(0.3f, 0.4f, 0.5f); _acc = default; _accW = 0f;
+        FoldSkyLinear(Vector3.Zero, 1f);
+        EndSky();
+        check.Expect(!TrySky(out _), "a pure-black void skybox clears the sky term instead of pulling fog toward black");
+        Fog.Sky.V = 0.75f;
+        SkyfadeTint(rgb);
+        check.Expect(MathF.Abs(rgb[0] - 0.5f) < 1e-4f && MathF.Abs(rgb[1] - 0.25f) < 1e-4f,
+          "...leaving the area's authored fog colour intact");
+        Vector3 nightDome = new(0.004f, 0.006f, 0.015f);
+        FoldSkyLinear(nightDome, 1f);
+        EndSky();
+        check.Expect(TrySky(out Vector3 gotNight) && Vector3.Distance(gotNight, nightDome) < 1e-6f,
+          "a real dark night skybox still arms the sky term");
+        _acc = accWas; _accW = accWWas;
+
         // The far plane: a 45 m engine clip on a 10..45 ramp, the camera 15 m from the player, is cut at 60 m.
         bool originWas = Fog.Origin.V;
         Fog.Height.V = 0f; Fog.Origin.V = true;
@@ -235,6 +310,23 @@ internal static unsafe class SceneFog
         Fog.Origin.V = false;
         check.Expect(FarForFog(45f, true, 10f, 45f, 15f) == 45f, "...and with the fog measured from the eye, as the engine's");
         Fog.Origin.V = originWas;
+
+        // Radial player-origin fog replaces live camera.GetDist() in Scene.FogStart with RadialRefCamDist (20 m)
+        // so zoom stays invariant while clear areas (FogAmount=0) keep a 30 m clear bubble around the player.
+        // Example: FogAmount=18, FogEnd=95, camDist=30 -> engine sets Scene.FogStart = 30 - 18 + 10 = 22,
+        // radial uses 20 + 10 - 18 = 12 regardless of camera zoom.
+        check.Expect(MathF.Abs(EffectiveStart(22f, 95f, radial: true, hasAreaAmount: true, fogAmount: 18f) - 12f) < 1e-4f,
+          "radial player-origin area fog anchors camDist at 20 m (30 - FogAmount), invariant to camera distance");
+        check.Expect(MathF.Abs(EffectiveStart(35f, 45f, radial: true, hasAreaAmount: true, fogAmount: 0f) - 30f) < 1e-4f,
+          "clear areas (FogAmount=0) keep a 30 m clear radius instead of pulling fog to 10 m");
+        check.Expect(MathF.Abs(EffectiveStart(-5f, 45f, radial: true, hasAreaAmount: true, fogAmount: 40f) - -10f) < 1e-4f,
+          "dense storm fog (FogAmount > 30) still produces a negative player-relative start");
+        check.Expect(EffectiveStart(22f, 95f, radial: false, hasAreaAmount: true, fogAmount: 18f) == 22f,
+          "eye-depth fog keeps the engine's raw eye-space FogStart");
+        check.Expect(EffectiveStart(22f, 95f, radial: true, hasAreaAmount: false, fogAmount: 18f) == 22f,
+          "non-area scenes keep their explicit FogStart untouched");
+        check.Expect(MathF.Abs(EffectiveStart(6.99f, 8f, radial: true, hasAreaAmount: true, fogAmount: 0f) - (8f - MinAreaRamp)) < 1e-4f,
+          "radial start still clamps to FogEnd - 1.01 when 30 - FogAmount exceeds FogEnd");
 
         // /fog origin 0 is the engine's metric: view depth, measured from the pass eye -- not a sphere
         // around wherever the player happens to stand.
@@ -248,6 +340,58 @@ internal static unsafe class SceneFog
         Origin(out radial);
         check.Expect(!radial, "...and origin 1 with no player position staged degrades to view depth, not to the world origin");
         Fog.Origin.V = origWas;
+
+        // Exterior / interior intensity and density knobs: defaults are 1 (no change), each area type is isolated,
+        // both scale EffectiveStart / OpaqueDistance / FarForFog, and both stand down to 1 when both masters are off.
+        float extIntWas = Fog.ExteriorIntensity.V, extDenWas = Fog.ExteriorDensity.V;
+        float intIntWas = Fog.InteriorIntensity.V, intDenWas = Fog.InteriorDensity.V;
+        bool interiorWas = FrameInputs.Interior, hasAmtWas = FrameInputs.HasAreaFogAmount;
+        float amtWas = FrameInputs.FogAmount;
+        check.Expect(Fog.ExteriorIntensity.Default == 1f && Fog.ExteriorDensity.Default == 1f
+                     && Fog.InteriorIntensity.Default == 1f && Fog.InteriorDensity.Default == 1f,
+          "exterior and interior fog intensity and density all default to 1");
+        Fog.ExteriorIntensity.V = 1.5f; Fog.ExteriorDensity.V = 1.5f;
+        Fog.InteriorIntensity.V = 0.5f; Fog.InteriorDensity.V = 0.25f;
+        check.Expect(Intensity(false) == 1.5f && Density(false) == 1.5f && Intensity(true) == 0.5f && Density(true) == 0.25f,
+          "exterior and interior fog knobs stay isolated per area type");
+        check.Expect(MathF.Abs(EffectiveStart(22f, 95f, radial: true, hasAreaAmount: true, fogAmount: 20f, density: 1.5f) - 0f) < 1e-4f,
+          "density 1.5 scales radial FogAmount 20 -> start 0 m");
+        check.Expect(MathF.Abs(EffectiveStart(35f, 45f, radial: true, hasAreaAmount: true, fogAmount: 0f, density: 2f) - 30f) < 1e-4f,
+          "density leaves clear FogAmount=0 areas at their 30 m clear bubble");
+        check.Expect(MathF.Abs(EffectiveStart(22f, 95f, radial: false, hasAreaAmount: true, fogAmount: 18f, density: 1.5f) - 13f) < 1e-4f,
+          "density scales non-radial eye-depth FogAmount symmetrically");
+        float prevStart = FrameInputs.FogStart, prevEnd = FrameInputs.FogEnd;
+        FrameInputs.FogOn = true; FrameInputs.FogStart = 15f; FrameInputs.FogEnd = 60f;
+        FrameInputs.HasAreaFogAmount = false; FrameInputs.Interior = false;
+        Fog.Height.V = 0f; Fog.Origin.V = true;
+        Fog.ExteriorIntensity.V = 2f;
+        check.Expect(MathF.Abs(OpaqueDistance() - 37.5f) < 1e-3f,
+          "intensity 2 halves the plain ramp's opaque span (15..60 -> 37.5 m)");
+        Fog.ExteriorIntensity.V = 0.5f;
+        check.Expect(MathF.Abs(OpaqueDistance() - 105f) < 1e-3f,
+          "intensity 0.5 doubles the plain ramp's opaque span (15..60 -> 105 m)");
+        check.Expect(MathF.Abs(FarForFog(45f, true, 15f, 60f, 15f, intensity: 0.5f) - 120f) < 1e-3f,
+          "FarForFog pushes out to match the reduced-intensity opaque distance");
+        Fog.ExteriorIntensity.V = 0f;
+        check.Expect(float.IsPositiveInfinity(OpaqueDistance()) && FarForFog(45f, true, 15f, 60f, 15f, intensity: 0f) == 45f,
+          "intensity 0 stands down fog culling and far-plane extension");
+        FrameInputs.FogStart = prevStart; FrameInputs.FogEnd = prevEnd;
+        Fog.ExteriorIntensity.V = 1.5f; Fog.InteriorIntensity.V = 0.5f;
+        Fog.Enabled.V = false; VolumetricFog.Enabled.V = false;
+        check.Expect(Intensity(false) == 1f && Intensity(true) == 1f && Density(false) == 1f && Density(true) == 1f,
+          "with both fog masters off, intensity and density stand down to 1");
+        VolumetricFog.Enabled.V = true;
+        check.Expect(Intensity(false) == 1.5f && Intensity(true) == 0.5f && Density(false) == 1.5f && Density(true) == 0.25f,
+          "with volumetric fog on, intensity and density stay active");
+        VolumetricFog.Enabled.V = false; Fog.Enabled.V = true;
+        check.Expect(ServerPolicy.Set("fog.extintensity", "1.25") && Fog.ExteriorIntensity.Enforced && Fog.ExteriorIntensity.V == 1.25f
+                     && ServerPolicy.Set("fog.intdensity", "0.5") && Fog.InteriorDensity.Enforced && Fog.InteriorDensity.V == 0.5f,
+          "a server may hold fog intensity and density knobs");
+        ServerPolicy.Set("fog.*", "");
+        Fog.ExteriorIntensity.V = extIntWas; Fog.ExteriorDensity.V = extDenWas;
+        Fog.InteriorIntensity.V = intIntWas; Fog.InteriorDensity.V = intDenWas;
+        FrameInputs.Interior = interiorWas; FrameInputs.HasAreaFogAmount = hasAmtWas; FrameInputs.FogAmount = amtWas;
+        Fog.Origin.V = originWas;
 
         // The master: off, every dial reads as 0 -- the author's flat colour, view depth, no cull -- whatever
         // the knobs hold, and the skyfade band is the author's colour byte for byte.

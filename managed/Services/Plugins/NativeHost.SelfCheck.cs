@@ -24,7 +24,7 @@ internal static unsafe class NativeHostSelfCheck
     {
         var check = new Checker(log, "NativeHost.SelfCheck");
         Manifests(check);
-        Points(check);
+        Points(check, log);
         Table(check);
         Servers(check);
         Shaders(check);
@@ -65,21 +65,21 @@ internal static unsafe class NativeHostSelfCheck
         return id == _t.SkipFrom ? HookPoints.VerdictSkip : 0;
     }
 
-    private static void Points(Checker check)
+    private static void Points(Checker check, ExtenderLog log)
     {
-        HookPoints.ResetForSelfCheck();
+        _ = HookPoints.ResetForSelfCheck();
         try
         {
             delegate* unmanaged[Cdecl]<void*, void*, int> cb = &Cb;
             int p = HookPoints.Declare("selfcheck.point");
             check.Expect(p >= HookPoints.Builtins.Length && HookPoints.Declare("selfcheck.point") == -1, "a point declares once, after the built-ins");
             check.Expect(!HookPoints.Hooked(p), "a fresh point holds nothing");
-            HookPoints.On(p, HookPoints.PhaseBefore, cb, (void*)1);
-            HookPoints.On(p, HookPoints.PhaseBefore, cb, (void*)2);
-            HookPoints.On(p, HookPoints.PhaseAfter, cb, (void*)3);
-            check.Expect(HookPoints.On(p, HookPoints.PhaseReplace, cb, (void*)4) == 0
-                         && HookPoints.On(p, HookPoints.PhaseReplace, cb, (void*)5) == -4, "one replace per point, first come");
-            check.Expect(HookPoints.On(p, 9, cb, null) == -2 && HookPoints.On(HookPoints.MaxPoints - 1, 0, cb, null) == -1,
+            HookPoints.On(p, HookPoints.PhaseBefore, cb, (void*)1, HookPoints.OwnerHost);
+            HookPoints.On(p, HookPoints.PhaseBefore, cb, (void*)2, HookPoints.OwnerHost);
+            HookPoints.On(p, HookPoints.PhaseAfter, cb, (void*)3, HookPoints.OwnerHost);
+            check.Expect(HookPoints.On(p, HookPoints.PhaseReplace, cb, (void*)4, HookPoints.OwnerHost) == 0
+                         && HookPoints.On(p, HookPoints.PhaseReplace, cb, (void*)5, HookPoints.OwnerHost) == -4, "one replace per point, first come");
+            check.Expect(HookPoints.On(p, 9, cb, null, HookPoints.OwnerHost) == -2 && HookPoints.On(HookPoints.MaxPoints - 1, 0, cb, null, HookPoints.OwnerHost) == -1,
                          "a bad phase or an undeclared point is refused");
             int ctx = 0;
             _t.Calls.Clear();
@@ -92,11 +92,11 @@ internal static unsafe class NativeHostSelfCheck
             skip = HookPoints.Before(p, null);
             check.Expect(skip && _t.Calls.ToString() == "1,", $"a before's skip stops the rest and the replace ({_t.Calls})");
             _t.SkipFrom = -1;
-            HookPoints.Close();
-            check.Expect(HookPoints.On(p, HookPoints.PhaseAfter, cb, null) == -5 && HookPoints.Declare("selfcheck.late") == -1,
+            HookPoints.Close(log);
+            check.Expect(HookPoints.On(p, HookPoints.PhaseAfter, cb, null, HookPoints.OwnerHost) == -5 && HookPoints.Declare("selfcheck.late") == -1,
                          "nothing registers after the last init");
         }
-        finally { HookPoints.ResetForSelfCheck(); }
+        finally { _ = HookPoints.ResetForSelfCheck(); }
     }
 
     private static byte* U(string s, Span<byte> buf)
@@ -153,7 +153,7 @@ internal static unsafe class NativeHostSelfCheck
         finally
         {
             NativeHost.ForgetSelfCheck();
-            HookPoints.ResetForSelfCheck();
+            _ = HookPoints.ResetForSelfCheck();
         }
     }
 

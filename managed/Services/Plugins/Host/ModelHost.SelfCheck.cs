@@ -28,7 +28,7 @@ internal static unsafe class ModelHostSelfCheck
         check.Expect(sizeof(FaceDef) == 48 && sizeof(ModelHost.Bounds) == 44 && sizeof(ModelHost.Ctx) == 16 + 8 + sizeof(nint)
                      && Marshal.OffsetOf<FaceDef>(nameof(FaceDef.PlaneNormal)) == 32,
                      "FaceDef, CxMeshBounds and CxModelCtx keep cx_model.h's layout");
-        HookPoints.ResetForSelfCheck();
+        _ = HookPoints.ResetForSelfCheck();
         try
         {
             var svc = new ModelHost();
@@ -41,7 +41,7 @@ internal static unsafe class ModelHostSelfCheck
             ModelDef m = Model();
             check.Expect(ModelHost.Parsed(m, "x", out string? why) && why == null && _t.Calls == 0, "with nothing hooked the seam passes the model through");
 
-            HookPoints.On(p, HookPoints.PhaseAfter, &Cb, null);
+            HookPoints.On(p, HookPoints.PhaseAfter, &Cb, null, HookPoints.OwnerHost);
             _t.Mode = Grow;
             check.Expect(ModelHost.Parsed(m, "selfcheck_box", out why) && why == null && _t.Calls == 1, $"an AFTER runs and the model stays ({why})");
             check.Expect(_t.Kind == (int)NodeKind.TriMesh && _t.Vertices == 3 && _t.Name == "me" && _t.NameLen == 4,
@@ -58,7 +58,7 @@ internal static unsafe class ModelHostSelfCheck
                          $"a mesh left with a half triangle refuses its model ({why})");
         }
         catch (Exception e) { check.Expect(false, $"threw -- {e}"); }
-        finally { HookPoints.ResetForSelfCheck(); }
+        finally { _ = HookPoints.ResetForSelfCheck(); }
         log.Info(check.Ok ? "ModelHost.SelfCheck: passed" : "ModelHost.SelfCheck: FAILED");
         return check.Ok;
     }

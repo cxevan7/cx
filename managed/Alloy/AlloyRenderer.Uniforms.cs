@@ -34,12 +34,16 @@ public sealed unsafe partial class AlloyRenderer
     }
 
     /// <summary>This frame's fog, packed the way every Alloy stage reads it -- enable, start, end and
-    /// 1/(end-start). Read out of <see cref="FrameInputs"/> (straight off <c>Scene+0x140</c>) rather than
+    /// intensity/(end-start). Read out of <see cref="FrameInputs"/> (straight off <c>Scene+0x140</c>) rather than
     /// <c>GLRender::m_fog</c>, so a frame where the engine drew nothing still fogs correctly.</summary>
-    private static Vector4 PackFog()
+    private static Vector4 PackFog(bool radial)
     {
-        float start = FrameInputs.FogStart, end = FrameInputs.FogEnd, span = end - start;
-        return new Vector4(FrameInputs.FogOn ? 1f : 0f, start, end, span != 0f ? 1f / span : 0f);
+        float intensity = SceneFog.Intensity(FrameInputs.Interior);
+        bool on = FrameInputs.FogOn && intensity > 0f;
+        float end = FrameInputs.FogEnd;
+        float start = SceneFog.EffectiveStart(FrameInputs.FogStart, end, radial);
+        float span = end - start;
+        return new Vector4(on ? 1f : 0f, start, end, on && span != 0f ? intensity / span : 0f);
     }
 
     /// <summary>Just the scene fog -- the ramp's terms, an eye position and the volume's two (<see cref="FogVolume"/>) --
@@ -47,10 +51,10 @@ public sealed unsafe partial class AlloyRenderer
     /// takes all of them from here, or two stages fog the same fragment differently.</summary>
     internal static void UploadFog(in FeatLoc loc)
     {
-        LooseBlock.Set(loc.Fog, PackFog());
+        Vector3 origin = SceneFog.Origin(out bool radial);
+        LooseBlock.Set(loc.Fog, PackFog(radial));
         UploadFogColour(loc.FogColor);
         LooseBlock.Set(loc.Eye, _eyePos);
-        Vector3 origin = SceneFog.Origin(out bool radial);
         LooseBlock.Set(loc.FogOrigin, origin.X, origin.Y, origin.Z, radial ? 1f : 0f);
         // The height layer is anchored to the player's feet: an area carries no ground plane to read, and
         // the runtime block is where the engine keeps the one position that tracks them.
@@ -370,7 +374,9 @@ public sealed unsafe partial class AlloyRenderer
                                      hasBorder ? (Renderer.BorderFade.V ? 2f : 1f) : 0f, borderIndoors ? 1f : 0f);
         // Vanilla AurSetTileColor (CNWCArea::SetGlobalLightDiffuse @0x802510 / UpdateTimeOfDay) sets tilecolor
         // to half the display-space area diffuse; default before any diffuse arrives is white (1, 1, 1).
-        blk->BorderColor = new Vector4(VanillaBorderColor(FrameInputs.HasAreaDiffuse, FrameInputs.AreaDiffuse), 0f);
+        // w carries light.fardist (0 during captures so probes see un-culled lights).
+        blk->BorderColor = new Vector4(VanillaBorderColor(FrameInputs.HasAreaDiffuse, FrameInputs.AreaDiffuse),
+                                       _capturing ? 0f : Lighting.FarDist.V);
         StagePlugParams(blk);
     }
 

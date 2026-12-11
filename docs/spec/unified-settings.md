@@ -399,6 +399,7 @@ copy.
 | ui.palette | Palette | D (open) | Slate / Ember / Moss / Wine / Ash / Custom / every `cxpal_<id>` found · Slate | U | L | Look | The colours of every CX window in the Flat colour look: a built-in set, Custom, or a palette file (the player's in override/, or the server's content). An id not found yet is kept and draws Slate. Server-holdable. |
 | ui.transition | Theme transition | T | on | U | L | Look | Animates a radial sweep across the screen when switching window style or colour palette. Server-holdable. |
 | ui.sounds | UI sound effects | T | on | U | L | Look | Plays classic interface click, toggle, and window open/close sounds across CX windows. Server-holdable. |
+| ui.stocksounds | Stock window sounds | T | off | A | L | Look | Use the stock sound files for window open/close. Smooch. Shown while UI sound effects is on. Server-holdable. |
 | ui.motion | UI animations | D | Full / Crisp / Off · Crisp | U | L | Look | Controls UI glides, fades, and smooth scrolling. Crisp snaps tightly; Off disables UI motion for an instant classic feel. Server-holdable. |
 | ui.custom_&lt;role&gt; | the role's label (Window, Accent, Text, ...) | Sw | slate's colour per role (opaque `ff`) | U | L | Custom palette (accordion) | 28 compact rows inside the Custom palette accordion directly under Colour palette (RGBA, including alpha); editable while Palette is Custom. Saved/copied palettes emit `#rrggbb` when opaque and `#rrggbbaa` when translucent. |
 | ui.customfrom / customsave / customcopy / custompaste | Copy from previous palette / Save to override folder / Copy palette to clipboard / Paste palette from clipboard | B | | U | | Custom palette (accordion) | Seed Custom from the last palette; write `override/cxpal_<customname>.txt`; copy the palette as file text; import palette text from the clipboard into Custom. |
@@ -824,6 +825,7 @@ is not drawing the world; bare `/alloy` prints the diagnostic `Status`.
 | quality.weather | Weather | D | (the preset ladder) | U | L | Areas | Rain and snow density, splashes, and the wet and snowed ground. |
 | quality.effects | Effects | D | (the preset ladder) | U | L | Areas | Particles, light halos and other glows. |
 | alloy.enabled | Enable Alloy renderer | T | on | **U** | R | — | Use CX's Vulkan renderer for modern lighting, shadows, grass, weather, and post-processing. Turn off to use the game's original OpenGL renderer instead. Requires a restart. Also mirrored in the always-visible sidebar Alloy card. |
+| alloy.lowlatency | Low-latency pacing | T | on | U | L | — | Keeps the CPU from queueing frames ahead of the GPU to lower input lag (uses NVIDIA low-latency or AMD Anti-Lag when supported; has no effect on other GPUs). |
 | alloy.highlight | Selection highlight | D | glow / outline · **outline** | U | L | — | How a selected or hovered object is marked: an outline with a light fill, or a soft glow around the object. |
 | alloy.borderfade | Smooth area border recession | T | on | U | L | — | Blend tiles outside the playable area smoothly into darkness indoors or horizon haze outdoors. Off uses the stock game's flat border darkening. |
 | alloy.lod | Skip models smaller than | S | 0–8 px step 0.5 · 1.0 | A | L | — | Distant models whose projected size is under this many pixels are not drawn at all. Ladders on `quality.detail`. |
@@ -837,9 +839,12 @@ is not drawing the world; bare `/alloy` prints the diagnostic `Status`.
 | alloy.authoredlod | authoredlod | T | on | H | L | — | cfg-only: authored `.lod` alternates are loaded and switched for every object, non-static placeables included, whatever the game's own LOD option says. Off is for debugging; the switch distances still follow the game's LOD scale setting. |
 | alloy.consts / framedump / bench / shaderdump / snap / hitbench | — | B | — | C | — | — | dumps and measurements (`bench` steps the GPU-cost settings and logs a `[bench]` table) |
 | lod.enabled | Automatic mesh detail | T | on | **C** | L | — | cfg-only: distant walls and floors are drawn from a simplified copy of their own mesh. Off draws every model at full detail at every distance, which is what the game does. |
-| lod.px1 | Full detail above | S | 50–2000 px step 10 · 500 | A | L | — | A mesh wider than this on screen is drawn exactly as authored. Ladders on `quality.detail`. |
-| lod.px2 | Lowest detail below | S | 10–1000 px step 10 · 150 | A | L | — | Below this a mesh is drawn from its smallest copy. Between the two it takes the middle one. Ladders on `quality.detail`. |
+| lod.px1 | Full detail above | S | 50–2000 px step 10 · 550 | A | L | — | Models wider than this on screen stay at full geometric detail. Higher values simplify models sooner for better performance. Ladders on `quality.detail`. |
+| lod.px2 | Lowest detail below | S | 10–1000 px step 10 · 240 | A | L | — | Models smaller than this on screen use the simplest version. Sizes in between use medium detail. Ladders on `quality.detail`. |
 | lod.bias | — | S | 0.25–4 · 1 | C | L | — | scales both thresholds |
+| lod.smallpx | Small prop cull size | S | 0–16 px step 0.5 · 3.5 | A | L | — | Small props and clutter whose screen radius falls below this size are culled in the distance. 0 disables small-prop culling. Ladders on `quality.detail`. |
+| lod.hlod | Distant tile chunk merging | T | on | A | L | — | Merges and simplifies distant 4x4 static tile chunks into coarse proxies to cut draw calls and shading cost on long horizon views. |
+| lod.hloddist | Tile chunk merge distance | S | 40–300 m step 10 · 90 | A | L | — | Distance from the camera past which static 4x4 tile chunks switch to simplified merged proxies. Ladders on `quality.detail`. |
 
 **Lighting** — groups `light` (310, *Lights*), `shadow` (312, *Shadows*), `ao` (314, *Ambient
 occlusion*), `lightmap` (316, *Baked lighting*), `effects` (318, *Effects*). `light`,
@@ -864,6 +869,7 @@ so it adds no submenu content.
 | light.probesize | Reflection capture size | D | 64 / 128 / 256 / 512 px · 64 | A | R | Reflections | Resolution the surroundings are captured at. Ladders on `quality.reflections`. |
 | light.ssrdetail | Screen-space reflection detail | D | full / half / quarter · half | A | L | Reflections | How many reflection rays are traced: one per pixel, per 2x2 or per 4x4 block. Lower is cheaper and noisier. Ladders on `quality.reflections`. |
 | light.ambientdir | Directional ambient | S | 0–1 step 0.05 · 0.5 | A | L | Materials | Ambient light takes its direction from the surroundings (sky above, ground below) at the area's own brightness. 0 is the stock sun-facing shading. |
+| light.fardist | Point-light distance | S | 0–400 m step 10 · 120 | A | L | Lights | Distance from the camera past which distant point lights smoothly fade out and stop costing GPU time. Wide area fill lights whose radius reaches closer stay lit. 0 disables distance fading. Ladders on `quality.lighting`. |
 | light.daylow / dayhigh / wrap / wrapndl / grazing / hot / hotsize / radius / falloff / fadeout / deferred / deferredtiles / deferredwave / lightrec / probegain / ssrrough / ssrplanarres / hidden / brdf / specaa / binreach / bincap / relevance / floor / fullmodel / reachfade | — | T, S, D | as declared | C | L | — | the lit stage's tuning: the day curve, the sphere-light shape, the deferred path, reflection cost, the modern BRDF (ADR 0026) and the cluster/relevance budgets |
 | shadow.enabled | Enable Alloy shadows | T | on | **C** | R | — | cfg-only: real-time sun cascades and point-light shadow cubes. Off, no surface takes a shadow from CX at all. |
 | shadow.dist | Sun shadow distance | S | 20–400 m step 10 · 120 | A | L | Sun | How far from you the sun casts shadows. Cost does not depend on area size. Ladders on `quality.shadows`. |
@@ -933,7 +939,7 @@ empty unless the device refused the effect, then "Depth of field is off for this
 | grass.lod | Full-density radius | S | 5–200 m · 40 | A | L | Detail | Every blade draws inside this. Ladders on `quality.grass`. |
 | grass.bladelod | Full-detail blade radius | S | 5–200 m · 18 | A | L | Detail | Procedural blades inside this are smooth curves; past it each is a single triangle. Ladders on `quality.grass`. |
 | grass.shade | Full-shading radius | S | 5–200 m · 40 | A | L | Detail | Past this blades skip light and shadow taps. Ladders on `quality.grass`. |
-| grass.snowthin / snowfall / snowlook / windspeed / lodmin / lodwidth / lodheight / castwidth / pushradius / pushextent / cull / cullshrink / cullmax / tuft / edge / rootao / gtint / width / clump / backlight / sheen / vlight / gviz | — | T, S | as declared | C | L | — | the winter look, the far-field ramp, the push field, the object cull, the blade shape and shading (`vlight` ladders on `quality.grass`) |
+| grass.snowthin / snowfall / snowlook / windspeed / lodmin / lodwidth / lodheight / castwidth / pushradius / pushextent / cull / cullshrink / cullmax / tuft / edge / rootao / gtint / width / clump / backlight / sheen / vlight / gviz / maxpatches | — | T, S | as declared | C | L | — | the winter look, the far-field ramp, the push field, the object cull, the blade shape and shading (`vlight` and `maxpatches` ladder on `quality.grass`) |
 | weather.enabled | Weather | T | on | U | L | — | Rain and snow drawn by CX: wind-leaning drops and flakes that stop under cover, and ground that wets, puddles and snows over. Off, the game's own rain and snow sheets fall instead. |
 | weather.density | Density | S | 0–3 step 0.1 · 1 | U | L | Precipitation | How much rain or snow falls, on top of the weather the area asks for. Ladders on `quality.weather`. |
 | weather.wet | Wet surfaces | S | 0–1 step 0.05 · 1 | U | L | Surfaces | Exposed ground and roofs darken and turn glossy in rain, reflecting the sky, and puddles pool in low ground. 0 = off. |
@@ -959,6 +965,10 @@ empty unless the device refused the effect, then "Depth of field is off for this
 | weather.flake / bright / opacity / rainspeed / snowspeed / windlean / snowangle / backscatter / soft / count / viz / waterroof / coversoft / coverrange / shelcache / arrive / splash / edgebreak / edgetaps / runoff / shorerim / snowalbedo / snowslope / snowpile / snowpilewidth / snowvary / snowdepth / snowsteps / snowbump / snowsparkle / snowwrap / snowsky / puddle / puddleedge / impactrange / map / mapres / mapcadence / basin / puddledepth / filmrough / filmlights / wetdark / rainrows / snowrows / snowskip / trackfill / stormchance | — | T, S, X | as declared | C | L | — | the fall's look and speed, the cover map, the shelter edge, the snow relief, the wetness map and its puddles, the footprint refill time, the `weathertypes.2da` row lists, and the thunderstorm lightning-chance override (`count`, `splash`, `edgetaps`, `snowsteps`, `mapres`, `mapcadence`, `filmlights` ladder on `quality.weather`) |
 | fog.enabled | Fog | T | on | U | L | — | Fog that takes the sky's colour, glows toward the sun and thins with height. Off, every dial below reads 0 and the area author's own flat fog colour draws, as the stock game shows it. |
 | fog.sky | Fog takes the sky colour | S | 0–1 step 0.05 · 0.75 | U | L | Colour | How far the fog colour moves from the area's flat colour toward the sky. 0 is the stock look. |
+| fog.extintensity | Exterior intensity | S | 0–3x step 0.05 · 1 | A | L | Strength | Multiplier on fog strength outdoors. 1 keeps the area's default fog; 0 disables exterior fog. |
+| fog.extdensity | Exterior density | S | 0–3x step 0.05 · 1 | A | L | Strength | Scales how closely authored fog rolls in outdoors. 1 keeps the area's default start distance; higher pulls foggy areas closer. |
+| fog.intintensity | Interior intensity | S | 0–3x step 0.05 · 1 | A | L | Strength | Multiplier on fog strength indoors. 1 keeps the area's default fog; 0 disables interior fog. |
+| fog.intdensity | Interior density | S | 0–3x step 0.05 · 1 | A | L | Strength | Scales how closely authored fog rolls in indoors. 1 keeps the area's default start distance; higher pulls foggy areas closer. |
 | fog.sun | Sun glow in fog | S | 0–2 step 0.05 · 0.35 | A | L | Colour | Fog brightens toward the sun. |
 | fog.sunexp | Sun glow tightness | S | 1–64 · 8 | A | L | Colour | Big = tight glow, small = half-sky wash. |
 | fog.skyband | Horizon band | S | 0–1 step 0.05 · 0.15 | A | L | Colour | How far above the horizon the sky dome is fogged. |
@@ -980,9 +990,23 @@ empty unless the device refused the effect, then "Depth of field is off for this
 | vfog.wind | Drift speed | S | 0–8 m/s step 0.1 · 1.5 | A | L | Shape | How fast the patches drift, along the area's wind. |
 | vfog.top | Fog bank height | S | 2–100 m step 1 · 15 | A | L | Shape | How far above the ground the fog reaches before it thins away: the sky shows above it, and tall things rise out of it. |
 | vfog.temporal / lightshadows / async | — | S, T | as declared | C | L | — | the share of past frames the volume keeps, lamps' shadows in the fog, and async-compute queue scheduling |
-| air.enabled | Air | T | off | U | L | — | What hangs in an area's air and how it moves: dust in crypts, mist by night water, motes in lamplight, pollen and leaves outdoors. It drifts on the wind, gusts when the wind changes and parts around walkers and blasts. Draws with Volumetric fog on or off. An area or server hold takes effect at the next area entry; the player's own switch is live. |
-| air.quality | Air detail | D | Low / Medium / High · Medium | A | L | — | How much of the air moves. At Low it drifts slowly, and gusts, blasts and walkers no longer stir it. Ladders on `quality.effects`; the one `air` key an area does not hold unless it names it. |
-| air.dust | Dust | S | 0–2 step 0.05 · 1 | A | L | — | How much dust lies on the floor where an area lays it. 0 lays none. A hold outside 0–2 is refused. |
+| air.enabled | Air & dust effects | T | off | U | L | — | Adds atmospheric air effects per biome: floor dust, forest haze, ground mist, wind wisps, lamplight motes, pollen, leaves, and ambient particles. Draws with Volumetric fog on or off. An area or server hold takes effect at the next area entry; the player's own switch is live. |
+| air.floordust | Floor dust & ground veils | T | on | U | L | Air effects (accordion) · Ground & mist | Low volumetric dust on crypt floors and ground-hugging sand, snow, ash, or sea mist veils in outdoor biomes. |
+| air.haze | Forest haze | T | on | U | L | Air effects (accordion) · Ground & mist | Soft volumetric atmospheric haze drifting among trees in forested areas. |
+| air.mist | Ground & night mist | T | on | U | L | Air effects (accordion) · Ground & mist | Low-lying mist that gathers over outdoor water at night, lingers in swamps, and pools from mist emitters. |
+| air.wisps | Wind wisps | T | on | U | L | Air effects (accordion) · Wind | Curling translucent wind ribbons that sweep and swirl across outdoor areas in the breeze. |
+| air.streaks | Wind streaks | T | on | U | L | Air effects (accordion) · Wind | Fast wispy spindrift streaks that race across outdoor terrain during breezy weather and gusts. |
+| air.windwaves | Wind waves | T | on | U | L | Air effects (accordion) · Wind | Travelling gusts and breathing wind waves that ripple through outdoor grass and surge airborne particles. |
+| air.motes | Lamp dust motes | T | on | U | L | Air effects (accordion) · Particles | Fine floating dust specks drifting through torchlight and lamp pools in dusty interiors. |
+| air.pollen | Pollen & seed fluff | T | on | U | L | Air effects (accordion) · Particles | Sunlit golden pollen specks and floating dandelion fluff drifting over outdoor meadows by day. |
+| air.leaves | Forest leaves | T | on | U | L | Air effects (accordion) · Particles | Tumbling leaves drifting down from forest trees and skittering along the ground in the wind. |
+| air.sand | Desert sand | T | on | U | L | Air effects (accordion) · Particles | Blowing sand grains drifting across desert areas. |
+| air.frost | Frost crystals | T | on | U | L | Air effects (accordion) · Particles | Falling ice crystals and shimmering frost glints in frozen areas. |
+| air.embers | Embers & ash | T | on | U | L | Air effects (accordion) · Particles | Rising glowing embers and falling ash flakes in volcanic and lava areas. |
+| air.spores | Swamp spores & fireflies | T | on | U | L | Air effects (accordion) · Particles | Drifting spores and blinking night fireflies in swamps and sewers. |
+| air.spray | Coastal sea spray | T | on | U | L | Air effects (accordion) · Particles | Wind-blown sea spray droplets drifting over coastal areas and ships. |
+| air.quality | Air motion detail | D | Low / Medium / High · Medium | A | L | — | How lively airborne particles are. Low drifts gently without reacting to gusts, spells, or footsteps. Ladders on `quality.effects`; the one `air` key an area does not hold unless it names it. |
+| air.dust | Floor dust amount | S | 0–2 step 0.05 · 1 | A | L | — | Amount of settling floor dust in dusty indoor spaces such as crypts. 0 disables floor dust. A hold outside 0–2 is refused. |
 | air.place | — | D | auto / none / crypt / city / forest / meadow / desert / frost / ash / swamp / coastal · auto | C | L | — | which place's air the area takes; `auto` reads its tileset and tiles. Only a hold (`cx.air.place` on an area, or a server's `PolicySet`) picks a place: the player's own value reads the area. |
 | silhouette.enabled | Silhouettes for creatures out of sight | T | **off** | U | L | — | A creature your character hears but does not see draws as a solid dark shape, so it reads apart from one under Invisibility. Off, the default, draws them see-through as the stock client does. |
 | water.enabled | Water | T | on | **C** | L | — | cfg-only: draw water (the stock water shader, reflecting the finished frame). Off, no water is drawn at all -- there is no stock water pass left behind it. |
@@ -1132,6 +1156,7 @@ mode supersedes the mode's `autotarget`. Header: "Left-clicking a hostile creatu
 | tabtarget.cast | Cast mode | D | Normal / Quick / Quick with preview · Quick | U | L | — | Normal: press the button, then click a target, as the game always did. Quick: the button fires at once at your locked target; with no target, or for a ground-only spell (or any area spell when Manual aim for area spells is on), the normal targeting cursor stays up. Quick with preview: hold the quickbar key to keep the targeting reticle up -- left-click to place manually, right-click or Escape to cancel, or release the key to fire at your locked target (or at the cursor when manual/ground-targeted). |
 | tabtarget.clickattack | Left-click attacks enemy | T | **on** | U | L | — | Left-clicking a hostile creature selects it as your target and starts attacking, matching stock left-click parity. Turn off for pure casters so a single click only locks them without entering melee, while double-left-clicking selectively attacks. |
 | tabtarget.manualarea | Manual aim for area spells | T | **off** | U | L | — | Spells, feats and items that can target the ground (such as Fireball, Grease or Web) always keep manual targeting up so you can place them without hitting allies. Pure single-target spells and abilities still quick-cast at your locked target. |
+| tabtarget.autotarget | Auto-target next enemy | T | **on** | U | L | — | Automatically locks onto the enemy you are attacking and switches to the next nearby enemy when your target dies. Turn off to keep melee attacks and tab-target selection independent. |
 | tabtarget.cyclekey | Cycle key | K | Tab | U | L | — | Tap to lock the candidate nearest the centre of the screen matching Target filter and step through others (Shift steps back). Hold while casting to temporarily switch between automatic and manual targeting without breaking your lock. Keys only, no thumb button. |
 | tabtarget.allykey | Cycle ally key | K | Unbound | U | L | — | Tap to cycle through party members (or non-hostile creatures when solo; Shift steps back) without changing Target filter. Hold while casting to temporarily switch between automatic and manual targeting without breaking your lock. Locked allies stay locked even off-camera. Keys only. |
 | tabtarget.attackkey | Attack target key | K | Unbound | U | L | — | Starts attacking your locked hostile target (or bashable object) with no mouse click. With no target locked, locks and attacks the nearest hostile creature. Keys only. |
@@ -1212,7 +1237,7 @@ the preset. Rungs, low / medium / high / ultra:
 
 **quality.lighting** → `light.binreach` 0.5 / 0.6 / 0.65 / 1 · `light.bincap` 16 / 24 / 0 / 0
 (0 = no cap) · `light.relevance` 0.03 / 0.02 / 0.01 / 0.005 · `light.floor` 0.001 / 0.0005 /
-0.0003 / 0.0003.
+0.0003 / 0.0003 · `light.fardist` 70 / 95 / 120 / 200 m.
 
 **quality.reflections** → `light.probe` off / on / on / on · `light.probesize` 64 / 64 / 64 /
 256 · `light.ssr` off / on / on / on · `light.ssrdetail` quarter / quarter / half / half ·
@@ -1222,12 +1247,13 @@ quarter.
 **quality.ao** → `ao.radius` 0.5 / 0.6 / 0.6 / 0.8 m · `ao.dirs` 1 / 1 / 1 / 2 · `ao.steps`
 2 / 2 / 3 / 4 · `ao.maxpx` 48 / 64 / 130 / 130 px.
 
-**quality.detail** → `lod.px1` 800 / 650 / 500 / 300 px · `lod.px2` 300 / 220 / 150 / 80 px ·
+**quality.detail** → `lod.px1` 900 / 700 / 550 / 360 px · `lod.px2` 420 / 320 / 240 / 140 px ·
+`lod.smallpx` 6 / 4.5 / 3.5 / 1.5 px · `lod.hloddist` 60 / 75 / 90 / 130 m ·
 `alloy.lod` 2 / 1.5 / 1 / 0.5 px.
 
 **quality.grass** → `grass.density` 0.75 / 1.25 / 2 / 3 · `grass.bladedensity` 3 / 5 / 8 / 12 ·
 `grass.lod` 15 / 25 / 40 / 60 m · `grass.bladelod` 8 / 14 / 18 / 28 m · `grass.shade` 15 / 25 /
-40 / 60 m · `grass.vlight` on / on / on / off.
+40 / 60 m · `grass.vlight` on / on / on / off · `grass.maxpatches` 64 / 96 / 128 / 224.
 
 **quality.weather** → `weather.density` 0.5 / 0.8 / 1 / 1.5 ·
 `weather.count` 60000 / 120000 / 200000 / 280000 · `weather.impacts` 0 / 0.35 / 0.6 / 1 ·

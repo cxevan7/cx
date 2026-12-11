@@ -179,6 +179,10 @@ mat4 CxConUnfoldVp(mat4 vp)
 #define texture9Bound  CxConPalBound(cxConDraw, 2)
 #define texture10Bound CxConPalBound(cxConDraw, 3)
 #define texNoiseBound 0
+#define texFBColor CxConUnit(0)
+#define texFBDepth CxConUnit(0)
+#define texFBColorBound 0
+#define texFBDepthBound 0
 #define envMapCube 1
 #define texEnvCubeBound 0
 #define texEnvBound 0
@@ -208,7 +212,7 @@ mat4 CxConUnfoldVp(mat4 vp)
 #define invScreenWidth (uPixel.x)
 #define invScreenHeight (uPixel.y)
 #define fAspectRatio (uPixel.z)
-#define fFOV 0.78539816
+#define fFOV (2.0 * atan(uEngProj[1][1] > 1e-4 ? 1.0 / uEngProj[1][1] : 0.414214))
 #define worldtimerTimeOfDay uTimeOfDay
 #define areaGlobalWind uAreaWind
 #define areaFlags uAreaFlags
@@ -301,7 +305,7 @@ void SetupViewToSurfaceNormal() { vViewToSurface_n = normalize(vPosView); }
 float GetFog(float d) { return uFogParams.x == 0.0 ? 0.0 : (d - uFogParams.y) * uFogParams.w; }
 #endif
 #ifndef CX_CON_HAS_SetupFog
-void SetupFog() { fFogFragCoord = GetFog(length(vPosView)); }
+void SetupFog() { fFogFragCoord = GetFog(uFogOrigin.w > 0.0 ? distance(vPosWorld, uFogOrigin.xyz) : length(vPosView)); }
 #endif
 // What Alloy does itself, in the fragment stage: the lights, the specular synthesis, the environment coordinates.
 #ifndef CX_CON_HAS_SetupLights

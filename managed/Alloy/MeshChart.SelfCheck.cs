@@ -21,6 +21,10 @@ internal static partial class MeshChart
         if (cube.Refused == Refusal.None)
         {
             check.Expect(cube.Out0N == cube.IdxCount, "the cube lost triangles in the chart");
+            check.Expect(cube.Out1N > 0 && cube.Out1N < cube.Out0N && cube.Out2N > 0 && cube.Out2N < cube.Out1N,
+              $"a 192-tri charted cube did not produce both LOD runs ({cube.Out1N / 3}/{cube.Out2N / 3} of {cube.Out0N / 3} tris)");
+            check.Expect(ValidRun(cube.Out1, cube.Out1N, cube.OutVerts) && ValidRun(cube.Out2, cube.Out2N, cube.OutVerts),
+              "the cube's LOD runs contain an out-of-range or degenerate triangle");
             check.Expect(cube.Charts == 6, $"a cube's six planar faces are {cube.Charts} charts, not six");
             check.Expect(cube.W > 0 && cube.H > 0, "the cube atlas has no size");
             check.Expect(Covered(cube, out int over) && over == 0, $"chart UVs fall outside the atlas, or {over} texels are drawn twice");
@@ -35,15 +39,24 @@ internal static partial class MeshChart
 
             var fresh = Cube(4);
             fresh.Content = ContentKey(fresh);
-            check.Expect(Deserialize(Serialize(cube), fresh) == null, "the ledger round trip refused its own bytes");
+            byte[] blob = Serialize(cube);
+            check.Expect(Deserialize(blob, fresh, out bool hasLods) == null && hasLods, "the ledger round trip refused its own bytes or missed cached LODs");
             check.Expect(fresh.OutVerts == cube.OutVerts && fresh.Out0N == cube.Out0N && fresh.Out1N == cube.Out1N && fresh.Out2N == cube.Out2N && fresh.W == cube.W
               && fresh.ChartUv.AsSpan(0, fresh.OutVerts * 2).SequenceEqual(cube.ChartUv.AsSpan(0, cube.OutVerts * 2))
               && fresh.Out1.AsSpan(0, fresh.Out1N).SequenceEqual(cube.Out1.AsSpan(0, cube.Out1N))
               && fresh.Out2.AsSpan(0, fresh.Out2N).SequenceEqual(cube.Out2.AsSpan(0, cube.Out2N)),
               "the ledger round trip changed the chart or LODs");
-            byte[] blob = Serialize(cube);
+            byte[] v3 = (byte[])blob.Clone(); BitConverter.GetBytes(3).CopyTo(v3, 4);
+            var upgraded = Cube(4);
+            upgraded.Content = ContentKey(upgraded);
+            check.Expect(Deserialize(v3, upgraded, out bool v3Lods) == null && !v3Lods
+              && upgraded.OutVerts == cube.OutVerts && upgraded.Out0N == cube.Out0N
+              && upgraded.Out1N == 0 && upgraded.Out2N == 0,
+              "a v3 chart file did not keep its cached xatlas chart while clearing stale LOD runs");
+            byte[] v1 = (byte[])blob.Clone(); BitConverter.GetBytes(1).CopyTo(v1, 4);
+            check.Expect(Deserialize(v1, fresh) == "version", "a v1 file is not refused as 'version'");
             byte[] old = (byte[])blob.Clone(); BitConverter.GetBytes(LedgerVersion + 1).CopyTo(old, 4);
-            check.Expect(Deserialize(old, fresh) == "version", "an older file is not refused as 'version'");
+            check.Expect(Deserialize(old, fresh) == "version", "a newer file is not refused as 'version'");
             fresh.Content ^= 1;
             check.Expect(Deserialize(blob, fresh) == "key", "another mesh's file is not refused as 'key'");
             fresh.Content ^= 1;
@@ -54,6 +67,25 @@ internal static partial class MeshChart
         var bad = new Job { VertCount = 3, IdxCount = 3, Pos = new float[9], Idx = new ushort[] { 0, 1, 2 } };
         try { Chart(bad, useLedger: false); check.Expect(bad.Refused != Refusal.None, "a degenerate mesh was charted"); }
         catch (Exception e) { check.Expect(false, $"a degenerate mesh threw ({e.GetType().Name})"); }
+
+        // a server's content picks every position: one quad 32771 x 16383 m overran xatlas's heap, a 1000 m
+        // square is past the surface cap, a NaN is not a position. Each is refused before xatlas runs, and
+        // the native entry refuses the oversized ones on its own.
+        var huge = Quad(32771f, 16383f);
+        Chart(huge, useLedger: false);
+        check.Expect(huge.Refused == Refusal.Size, $"a 32 km quad was not refused as 'size' ({RefusalName[(int)huge.Refused]})");
+        check.Expect(Unwrap(huge) == Refusal.Size, "cx_chart charted a 32 km quad past its own extent cap");
+        var square = Quad(1000f, 1000f);
+        Chart(square, useLedger: false);
+        check.Expect(square.Refused == Refusal.Size, $"a 1000 m square was not refused as 'size' ({RefusalName[(int)square.Refused]})");
+        check.Expect(Unwrap(square) == Refusal.Size, "cx_chart charted a 1000 m square past its own surface cap");
+        var nan = Quad(1f, 1f);
+        nan.Pos[4] = float.NaN;
+        Chart(nan, useLedger: false);
+        check.Expect(nan.Refused == Refusal.Input, $"a NaN position was not refused as 'input' ({RefusalName[(int)nan.Refused]})");
+        var room = Quad(300f, 300f);
+        Chart(room, useLedger: false);
+        check.Expect(room.Refused == Refusal.None, $"a 300 m quad, inside both caps, was refused ({RefusalName[(int)room.Refused]})");
 
         var jar = Fixture(log);
         if (jar == null) check.Expect(false, "the curved placeable fixture is missing from the image");
@@ -66,6 +98,8 @@ internal static partial class MeshChart
                 check.Expect(jar.Out0N == jar.IdxCount, "the curved placeable lost triangles");
                 check.Expect(Covered(jar, out int over) && over == 0, $"the curved placeable's chart overlaps ({over} texels)");
                 check.Expect(jar.OutVerts > jar.VertCount, "a closed curved mesh charted with no seam split at all");
+                check.Expect(ValidRun(jar.Out1, jar.Out1N, jar.OutVerts) && ValidRun(jar.Out2, jar.Out2N, jar.OutVerts),
+                  "the curved placeable's LOD runs contain an out-of-range or degenerate triangle");
             }
         }
 
@@ -170,6 +204,22 @@ internal static partial class MeshChart
         log.Info(check.Ok ? "MeshChart.SelfCheck: passed" : "MeshChart.SelfCheck: FAILED");
         return check.Ok;
     }
+
+    /// <summary>Every triangle in an optional LOD index run is in range and non-degenerate.</summary>
+    private static bool ValidRun(ushort[] idx, int n, int verts)
+    {
+        if (n < 0 || n % 3 != 0 || n > idx.Length) return false;
+        for (int i = 0; i < n; i += 3)
+        {
+            int a = idx[i], b = idx[i + 1], c = idx[i + 2];
+            if (a >= verts || b >= verts || c >= verts || a == b || b == c || a == c) return false;
+        }
+        return true;
+    }
+
+    /// <summary>One flat quad, <paramref name="w"/> by <paramref name="h"/> metres, as two triangles.</summary>
+    private static Job Quad(float w, float h)
+        => new() { VertCount = 4, IdxCount = 6, Pos = new[] { 0f, 0f, 0f, w, 0f, 0f, w, h, 0f, 0f, h, 0f }, Idx = new ushort[] { 0, 1, 2, 0, 2, 3 } };
 
     /// <summary>A cube of side 2 with each face an N x N grid, vertices shared within a face only.</summary>
     internal static Job Cube(int n)

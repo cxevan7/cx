@@ -682,22 +682,21 @@ internal static unsafe partial class EmitterSim
         {
             if (!pre.Def.IsChunk && AirScene.On())
             {
-                bool known = pre.Def.TryGetKnownMist(pre.Model, pre.Node.Name, out bool isMist);
-                if (!known || isMist)
+                if (!pre.Def.TryGetKnownMist(pre.Model, pre.Node.Name, out bool isMist))
                 {
-                    bool took = MistEmitters.Take(pre.Model.Name, pre.Node.Name, pre.Pos, pre.Radius);
-                    if (!known) pre.Def.RememberMist(pre.Model, pre.Node.Name, took);
-                    if (took)
+                    isMist = MistEmitters.Matches(pre.Model.Name, pre.Node.Name);
+                    pre.Def.RememberMist(pre.Model, pre.Node.Name, isMist);
+                }
+                if (isMist && MistEmitters.TakeMatched(pre.Pos, pre.Radius))
+                {
+                    if (hasSlot)
                     {
-                        if (hasSlot)
-                        {
-                            _tab[existSlot].Seen = _frame;
-                            cxrs_emitter_pool_touch_seen(_emitterPool, existSlot);
-                        }
-                        _inView++; _idle++;
-                        if (Census(part, "empty") && FillDbFromPre(in pre, ref e)) CensusParams(in e);
-                        return true;
+                        _tab[existSlot].Seen = _frame;
+                        cxrs_emitter_pool_touch_seen(_emitterPool, existSlot);
                     }
+                    _inView++; _idle++;
+                    if (Census(part, "empty") && FillDbFromPre(in pre, ref e)) CensusParams(in e);
+                    return true;
                 }
             }
             if (SceneDb.PartFade[part] < 1f)
@@ -1117,8 +1116,9 @@ internal static unsafe partial class EmitterSim
         return true;
     }
 
-    /// <summary>The engine's own draw order, backed by the Verus-verified insertion sort: ASCENDING squared camera
-    /// distance and, on Gob-local ties, ascending <c>MdlNodeEmitter</c> render order. Allocation-free.</summary>
+    /// <summary>The engine's own draw order (cx_core <c>sort_draw_keys</c>, O(n log n), the same result as vanilla's
+    /// stable insertion): ASCENDING squared camera distance and, on Gob-local ties, ascending <c>MdlNodeEmitter</c>
+    /// render order. Allocation-free.</summary>
     private static void SortDrawOrder()
     {
         TableState t = _tables;

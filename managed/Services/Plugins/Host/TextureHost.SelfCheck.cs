@@ -26,7 +26,7 @@ internal static unsafe class TextureHostSelfCheck
                               register: false);
         var svc = new TextureHost();
         svc.Prepare(null!, log);
-        HookPoints.ResetForSelfCheck();
+        _ = HookPoints.ResetForSelfCheck();
         int self = NativeHost.BeginSelfCheck(g);
         try
         {
@@ -39,9 +39,9 @@ internal static unsafe class TextureHostSelfCheck
                          "with nothing hooked no texture is offered and no map is provided");
             check.Expect(t->ProvideMaps(self, 0x8, 1) < 0, "a map bit the header does not name is refused");
             check.Expect(t->ProvideMaps(self, TextureHost.MapNormal | TextureHost.MapHeight, 42) == 0, "maps are provided in init");
-            check.Expect(HookPoints.On(TextureHost.OfferPoint, HookPoints.PhaseBefore, &Offer, null) == 0
-                         && HookPoints.On(TextureHost.UpscalePoint, HookPoints.PhaseReplace, &Upscale, null) == 0
-                         && HookPoints.On(TextureHost.MapsPoint, HookPoints.PhaseReplace, &Maps, null) == 0, "the three points take callbacks");
+            check.Expect(HookPoints.On(TextureHost.OfferPoint, HookPoints.PhaseBefore, &Offer, null, HookPoints.OwnerHost) == 0
+                         && HookPoints.On(TextureHost.UpscalePoint, HookPoints.PhaseReplace, &Upscale, null, HookPoints.OwnerHost) == 0
+                         && HookPoints.On(TextureHost.MapsPoint, HookPoints.PhaseReplace, &Maps, null, HookPoints.OwnerHost) == 0, "the three points take callbacks");
             NativeHost.EndInitForSelfCheck();
             check.Expect(t->ProvideMaps(self, TextureHost.MapNormal, 1) < 0 && TextureHost.MapsVariant == 42, "maps after init are refused");
             check.Expect(TextureHost.Upscales && TextureHost.MapsProvided == (TextureHost.MapNormal | TextureHost.MapHeight),
@@ -57,7 +57,7 @@ internal static unsafe class TextureHostSelfCheck
             _t.Table = null;
             TextureHost.ForgetSelfCheck();
             NativeHost.ForgetSelfCheck();
-            HookPoints.ResetForSelfCheck();
+            _ = HookPoints.ResetForSelfCheck();
         }
         log.Info(check.Ok ? "TextureHost.SelfCheck: passed" : "TextureHost.SelfCheck: FAILED");
         return check.Ok;

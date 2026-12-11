@@ -42,8 +42,8 @@ internal static unsafe class WaterHostSelfCheck
             var t = (CxWaterTable*)svc.Table("selfcheck");
             check.Expect(t->Version == 2 && t->Size == (uint)sizeof(CxWaterTable), "cx.water says its version and size");
             check.Expect(WaterHost.Tick >= 0 && WaterHost.Reset >= 0 && WaterHost.Tick != WaterHost.Reset, "cx.water declares its two points");
-            check.Expect(HookPoints.On(WaterHost.Tick, HookPoints.PhaseAfter, &OnTick, null) == 0
-                         && HookPoints.On(WaterHost.Reset, HookPoints.PhaseAfter, &OnReset, null) == 0, "a plugin hooks them");
+            check.Expect(HookPoints.On(WaterHost.Tick, HookPoints.PhaseAfter, &OnTick, null, HookPoints.OwnerHost) == 0
+                         && HookPoints.On(WaterHost.Reset, HookPoints.PhaseAfter, &OnReset, null, HookPoints.OwnerHost) == 0, "a plugin hooks them");
             WaterHost.Publish(0.1f, WaterHost.FlagActive | WaterHost.FlagSnow, 0.5f, 0.75f, 900f, 7);
             check.Expect(_seen.Ticks == 1 && _seen.Tick.Flags == (WaterHost.FlagActive | WaterHost.FlagSnow) && _seen.Tick.Density == 0.5f
                          && _seen.Tick.Snow == 0.75f && _seen.Tick.MeltSec == 900f && _seen.Tick.Frame == 7 && _seen.Tick.Dt == 0.1f,
@@ -74,7 +74,7 @@ internal static unsafe class WaterHostSelfCheck
         }
         finally
         {
-            HookPoints.ResetForSelfCheck();
+            _ = HookPoints.ResetForSelfCheck();
             WaterHost.ForgetSelfCheck();
         }
         log.Info(check.Ok ? "WaterHost.SelfCheck: passed" : "WaterHost.SelfCheck: FAILED");

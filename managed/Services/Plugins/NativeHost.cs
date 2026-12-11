@@ -114,7 +114,10 @@ internal static unsafe class NativeHost
         int rc;
         try { rc = ((delegate* unmanaged[Cdecl]<CxHostTable*, int, int>)init)(Table(), self); }
         finally { _s.Initializing = -1; }
-        loaded.Status = rc == 0 ? $"loaded, {p.Vouch}" : $"failed -- its init returned {rc}";
+        // a failed start leaves nothing hooked behind it
+        int revoked = rc == 0 ? 0 : HookPoints.Revoke(Owner(self));
+        loaded.Status = rc == 0 ? $"loaded, {p.Vouch}"
+            : $"failed -- its init returned {rc}" + (revoked > 0 ? $"; its {revoked} hook(s) taken back" : "");
         report.Add($"{p.Manifest.Id}: {loaded.Status}");
     }
 
@@ -122,9 +125,9 @@ internal static unsafe class NativeHost
     /// area loads. Nothing is wired when no plugin loaded.</summary>
     internal static void Finish(HookService hooks, ExtenderLog log)
     {
-        HookPoints.Close();
+        // the frame points join the frame walk here, and only when a plugin hooked one
+        HookPoints.Close(log);
         if (!_s.Plugins.Any(p => p.Status.StartsWith("loaded", StringComparison.Ordinal))) return;
-        HookPoints.RegisterFrames(log);
         _s.AreaSlot = hooks.ChainSendAreaLoaded(&OnAreaLoaded, AreaPriority);
     }
 
@@ -212,8 +215,11 @@ internal static unsafe class NativeHost
     {
         if (!InInit(self)) return -5;
         int id = HookPoints.Find(Str(point));
-        return id < 0 ? -1 : HookPoints.On(id, phase, fn, user);
+        return id < 0 ? -1 : HookPoints.On(id, phase, fn, user, Owner(self));
     }
+
+    /// <summary>A plugin's hook owner: CX's own callbacks hold <see cref="HookPoints.OwnerHost"/>, plugins the ids after.</summary>
+    private static int Owner(int self) => HookPoints.OwnerHost + 1 + self;
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static int HPointDeclare(int self, byte* name)
@@ -224,12 +230,12 @@ internal static unsafe class NativeHost
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static int HPointFire(int point, void* ctx)
-        => HookPoints.PluginFires(point) && HookPoints.Before(point, ctx) ? 1 : 0;
+        => HookPoints.ExtensionFires(point) && HookPoints.Before(point, ctx) ? 1 : 0;
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static int HPointAfter(int point, void* ctx)
     {
-        if (!HookPoints.PluginFires(point)) return -1;
+        if (!HookPoints.ExtensionFires(point)) return -1;
         HookPoints.After(point, ctx);
         return 0;
     }

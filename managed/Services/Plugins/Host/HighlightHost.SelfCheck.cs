@@ -56,7 +56,7 @@ internal static unsafe class HighlightHostSelfCheck
             return true;
         }
         var svc = new HighlightHost();
-        HookPoints.ResetForSelfCheck();
+        _ = HookPoints.ResetForSelfCheck();
         try
         {
             svc.Prepare(null!, log);
@@ -80,7 +80,7 @@ internal static unsafe class HighlightHostSelfCheck
 
             // A replace stages its own: the prism's outline, an outline of its own, and refuses a two-point one.
             delegate* unmanaged[Cdecl]<void*, void*, int> replace = &Replace;
-            check.Expect(HookPoints.On(point, HookPoints.PhaseReplace, replace, null) == 0, "a replace registers on cx.highlight.frame");
+            check.Expect(HookPoints.On(point, HookPoints.PhaseReplace, replace, null, HookPoints.OwnerHost) == 0, "a replace registers on cx.highlight.frame");
             e.Colour.W = 0f;
             TriggerHighlight.Enroll();
             check.Expect(_p.Triggers == 1 && _p.Submit == 0 && _p.Custom == 0 && _p.Short == -3 && _p.Staged == 2
@@ -90,24 +90,24 @@ internal static unsafe class HighlightHostSelfCheck
             check.Expect(t->Submit(0, 1f, 1f, 1f, 1f, 1f) == -1, "submit outside the point is refused");
 
             // A before that skips stages nothing, the stock choice included.
-            HookPoints.ResetForSelfCheck();
+            _ = HookPoints.ResetForSelfCheck();
             delegate* unmanaged[Cdecl]<void*, void*, int> skip = &Skip;
-            HookPoints.On(point, HookPoints.PhaseBefore, skip, null);
+            HookPoints.On(point, HookPoints.PhaseBefore, skip, null, HookPoints.OwnerHost);
             e.Colour.W = 0.5f;
             TriggerHighlight.Enroll();
             check.Expect(TriggerHighlight.Staged == 0 && TriggerHighlight.Enrolled == enrolled + 2, "a skipping before stages nothing");
 
             // An after adds to the stock choice, up to the cap.
-            HookPoints.ResetForSelfCheck();
+            _ = HookPoints.ResetForSelfCheck();
             delegate* unmanaged[Cdecl]<void*, void*, int> flood = &Flood;
-            HookPoints.On(point, HookPoints.PhaseAfter, flood, null);
+            HookPoints.On(point, HookPoints.PhaseAfter, flood, null, HookPoints.OwnerHost);
             TriggerHighlight.Enroll();
             check.Expect(TriggerHighlight.Staged == TriggerHighlight.MaxTriggers && _p.Custom == -2,
                          $"an after fills past the stock choice to the cap, then is refused ({TriggerHighlight.Staged}, {_p.Custom})");
         }
         finally
         {
-            HookPoints.ResetForSelfCheck();
+            _ = HookPoints.ResetForSelfCheck();
             DbTriggers.ClearForCheck();
             TriggerHighlight.Enroll();
         }
