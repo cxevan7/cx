@@ -194,6 +194,8 @@ internal static unsafe partial class DrawRecipe
         public readonly bool[] MtrOverridden = new bool[Max];
         public readonly string[] MtrOverrideName = new string[Max];
         public readonly bool[] Dynamic = new bool[Max];
+        /// <summary>Built for a tile or placeable part: only these take derived maps.</summary>
+        public readonly bool[] Scenery = new bool[Max];
         /// <summary>Each recipe's row in <see cref="ContentTable"/>, or -1 -- the value a content record carries in
         /// <c>feat.z</c>. Seeded -1, because a zero-filled column would hand the plain majority row 0 and retire it
         /// out from under whoever owns it.</summary>
@@ -673,27 +675,27 @@ internal static unsafe partial class DrawRecipe
     /// ask; -1 when the node draws nothing or the table is full. <paramref name="plan"/> says whether the PART
     /// asking was built through the merge plan: one model is placed both ways (a static placeable takes the tile
     /// path, a usable one of the same model the plain tree), so the two get separate recipes.</summary>
-    internal static int Intern(ModelDef model, int node, bool plan = true)
+    internal static int Intern(ModelDef model, int node, bool plan = true, bool scenery = false)
     {
         if ((uint)node >= (uint)model.Nodes.Length) return -1;
         if (_byNode.TryGetValue((model, plan ? ~node : node), out int r)) return r;
-        return InternCore(model, node, plan, mtrOverride: false, overrideMtr: null);
+        return InternCore(model, node, plan, mtrOverride: false, overrideMtr: null, scenery);
     }
 
     /// <summary>The recipe for node <paramref name="node"/> of <paramref name="model"/> under a runtime material
     /// override (<paramref name="mtr"/>, or null for an explicit drop of <c>materialname</c>). Interned per
     /// <c>(model, nodeKey, mtrName)</c> so instances swapped to the same material share one recipe without mutating
     /// un-swapped instances of the model.</summary>
-    internal static int InternOverride(ModelDef model, int node, MtrDef? mtr, bool plan = true)
+    internal static int InternOverride(ModelDef model, int node, MtrDef? mtr, bool plan = true, bool scenery = false)
     {
         if ((uint)node >= (uint)model.Nodes.Length) return -1;
         int nodeKey = plan ? ~node : node;
         string mtrKey = mtr?.Name ?? "";
         if (_own.ByNodeMtr.TryGetValue(new NodeMtrKey(model, nodeKey, mtrKey), out int r)) return r;
-        return InternCore(model, node, plan, mtrOverride: true, overrideMtr: mtr);
+        return InternCore(model, node, plan, mtrOverride: true, overrideMtr: mtr, scenery);
     }
 
-    private static int InternCore(ModelDef model, int node, bool plan, bool mtrOverride, MtrDef? overrideMtr)
+    private static int InternCore(ModelDef model, int node, bool plan, bool mtrOverride, MtrDef? overrideMtr, bool scenery)
     {
         NodeDef nd = model.Nodes[node];
         MeshDef? mesh = nd.Mesh;
@@ -719,6 +721,7 @@ internal static unsafe partial class DrawRecipe
         if (mtrOverride) _own.ByNodeMtr[new NodeMtrKey(model, nodeKey, mtrKey)] = r;
         else _byNode[(model, nodeKey)] = r;
         _own.Dynamic[r] = false;
+        _own.Scenery[r] = scenery;
         _own.MtrOverridden[r] = mtrOverride;
         _own.MtrOverrideName[r] = mtrKey;
         _model[r] = model; _node[r] = node; _mesh[r] = mesh;

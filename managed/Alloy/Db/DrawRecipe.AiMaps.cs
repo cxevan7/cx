@@ -23,9 +23,20 @@ internal static unsafe partial class DrawRecipe
     /// PLT diffuse, no content pair, not additive, no dangly or morphing motion, not a head by model or texture name (a
     /// face would crater; a recompiled head's root name can lose its <c>_head</c>) and not a portrait or screen texture.</summary>
     private static bool DerivesNormal(int r, NodeDef nd, int feat, bool additive)
-        => (TextureHost.MapsProvided & TextureHost.MapNormal) != 0 && !additive && feat == 0 && !string.IsNullOrEmpty(TexName(r, 0))
+        => (TextureHost.MapsProvided & TextureHost.MapNormal) != 0 && _own.Scenery[r] && !additive && feat == 0 && !string.IsNullOrEmpty(TexName(r, 0))
            && nd.Kind is not (NodeKind.Dangly or NodeKind.AnimMesh) && !_declWater[r] && !IsHead(_model[r]?.Name)
            && !TexRegistry.HeadTexture(TexName(r, 0)) && !TexRegistry.ScreenTexture(TexName(r, 0));
+
+    /// <summary>Does <paramref name="part"/> belong to a tile or a placeable (not a creature, a door, an item, a GUI
+    /// panel or the sky): the scenery derived maps are for.</summary>
+    internal static bool SceneryPart(int part)
+    {
+        if ((uint)part >= (uint)SceneDb.PartObj.Length) return false;
+        DbId obj = SceneDb.PartObj[part];
+        if (!SceneDb.Objects.Valid(obj)) return false;
+        ObjFlag f = SceneDb.ObjFlags[obj.Index];
+        return (f & (ObjFlag.Tile | ObjFlag.Placeable)) != 0 && (f & (ObjFlag.Creature | ObjFlag.Gui | ObjFlag.Sky)) == 0;
+    }
 
     /// <summary>A character's head model (<c>p??#_head###</c>): faces keep their own look, whatever armour around them takes.</summary>
     internal static bool IsHead(string? model) => model != null && model.Contains("_head", StringComparison.OrdinalIgnoreCase);

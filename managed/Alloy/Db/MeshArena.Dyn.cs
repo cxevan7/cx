@@ -147,7 +147,8 @@ internal static unsafe partial class DrawRecipe
     /// <summary>A private copy of node <paramref name="node"/>'s recipe pointing at <paramref name="range"/>;
     /// -1 when the node draws nothing or the table is full. Called from the game thread like the fold, so no
     /// second writer and the fixed-size table never reallocates.</summary>
-    internal static int InternDynamic(ModelDef model, int node, int range, bool mtrOverride = false, MtrDef? overrideMtr = null, MeshDef? meshOverride = null)
+    internal static int InternDynamic(ModelDef model, int node, int range, bool mtrOverride = false, MtrDef? overrideMtr = null, MeshDef? meshOverride = null,
+                                      bool scenery = false)
     {
         if ((uint)node >= (uint)model.Nodes.Length || range < 0) return -1;
         NodeDef nd = model.Nodes[node];
@@ -157,6 +158,7 @@ internal static unsafe partial class DrawRecipe
         if (r < 0) return -1;
         // Deliberately NOT filed in _byNode: another instance of this model must get its own.
         _own.Dynamic[r] = true;
+        _own.Scenery[r] = scenery;
         _own.MtrOverridden[r] = mtrOverride;
         _own.MtrOverrideName[r] = mtrOverride ? (overrideMtr?.Name ?? "") : "";
         _model[r] = model; _node[r] = node; _mesh[r] = mesh;

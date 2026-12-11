@@ -287,9 +287,10 @@ public static unsafe partial class DbFeed
         // a part draws plan geometry when the merge swallowed it or handed it the merged mesh in place of its own
         bool plan = SceneDb.PartMerged[p] || (SceneDb.PartMeshDef[p] is MeshDef pm && (uint)node < (uint)m.Nodes.Length
                                               && !ReferenceEquals(pm, m.Nodes[node].Mesh));
+        bool scenery = DrawRecipe.SceneryPart(p);
         r = SceneDb.PartMtrOverride[p]
-            ? DrawRecipe.InternOverride(m, node, SceneDb.PartMtr[p], plan)
-            : DrawRecipe.Intern(m, node, plan);
+            ? DrawRecipe.InternOverride(m, node, SceneDb.PartMtr[p], plan, scenery)
+            : DrawRecipe.Intern(m, node, plan, scenery);
         DrawRecipe.Assign(p, r);
         return r;
     }

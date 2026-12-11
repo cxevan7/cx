@@ -573,7 +573,7 @@ public static partial class TileBuild
             }
 
             int dyn = DrawRecipe.InternDynamic(cp.Model, cp.Node, range,
-                SceneDb.PartMtrOverride[cp.Part], SceneDb.PartMtr[cp.Part], meshOverride: stitched);
+                SceneDb.PartMtrOverride[cp.Part], SceneDb.PartMtr[cp.Part], meshOverride: stitched, scenery: DrawRecipe.SceneryPart(cp.Part));
             if (dyn < 0)
             {
                 MeshArena.Release(range);
@@ -645,9 +645,10 @@ public static partial class TileBuild
         if (!_stitch.Active.Remove(cp.Part, out StitchedPart had)) return;
         bool plan = SceneDb.PartMerged[cp.Part]
             || ((uint)cp.Node < (uint)cp.Model.Nodes.Length && !ReferenceEquals(cp.Mesh, cp.Model.Nodes[cp.Node].Mesh));
+        bool scenery = DrawRecipe.SceneryPart(cp.Part);
         int shared = SceneDb.PartMtrOverride[cp.Part]
-            ? DrawRecipe.InternOverride(cp.Model, cp.Node, SceneDb.PartMtr[cp.Part], plan)
-            : DrawRecipe.Intern(cp.Model, cp.Node, plan);
+            ? DrawRecipe.InternOverride(cp.Model, cp.Node, SceneDb.PartMtr[cp.Part], plan, scenery)
+            : DrawRecipe.Intern(cp.Model, cp.Node, plan, scenery);
         DrawRecipe.Assign(cp.Part, shared);
         DrawRecipe.RetireDynamic(had.Recipe, had.Gen);
         MarkPartRecipeChanged(cp.Part);

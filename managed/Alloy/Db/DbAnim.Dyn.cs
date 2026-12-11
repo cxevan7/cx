@@ -116,7 +116,8 @@ public static unsafe partial class DbAnim
                            + "draws its REST frame (it will not move). Counted on [dbanim].");
             return;
         }
-        int recipe = DrawRecipe.InternDynamic(m, node, range, SceneDb.PartMtrOverride[part], SceneDb.PartMtr[part]);
+        int recipe = DrawRecipe.InternDynamic(m, node, range, SceneDb.PartMtrOverride[part], SceneDb.PartMtr[part],
+                                              scenery: DrawRecipe.SceneryPart(part));
         if (recipe < 0)
         {
             MeshArena.Release(range);
