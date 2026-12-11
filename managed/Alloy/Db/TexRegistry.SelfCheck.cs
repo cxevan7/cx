@@ -15,8 +15,19 @@ internal static unsafe partial class TexRegistry
     {
         bool ok = PltCheck(log) & PaletteCheck(log) & RegistryCheck(log) & PltColors.SelfCheck(log)
                 & TexCoverageOf.SelfCheck(log) & MipChainApprovedExamples.SelfCheck(log) & SkyProfileApprovedExamplesSelfCheck(log) & UploadApprovedExamplesSelfCheck(log) & UploadHoldsTodaySelfCheck(log) & SkyProfileHoldsTodaySelfCheck(log) & DataTextureSelfCheck(log) & MipChain.SelfCheck(log) & UpscaleSelfCheck(log) & TxiCheck(log) & TxiSelfCheck(new Checker(log, "TexRegistry.TxiSelfCheck"))
-                & ArturoSelfCheck(new Checker(log, "TexRegistry.ArturoSelfCheck")) & ResidencyApprovedExamplesSelfCheck(log) & FullTableSelfCheck(log) & SlotsShortSelfCheck(log);
+                & ArturoSelfCheck(new Checker(log, "TexRegistry.ArturoSelfCheck")) & ResidencyApprovedExamplesSelfCheck(log) & FullTableSelfCheck(log) & SlotsShortSelfCheck(log) & PooledJobSelfCheck(log);
         log.Info(ok ? "TexRegistry.SelfCheck: passed" : "TexRegistry.SelfCheck: FAILED");
+        return ok;
+    }
+
+    /// <summary>A pooled job its last tenant left as a derived height-map upgrade comes out of <see cref="ResetJob"/> a plain
+    /// load: the synchronous path once decoded portraits as height maps through the stale flags.</summary>
+    private static bool PooledJobSelfCheck(ExtenderLog log)
+    {
+        var j = new Job { Normal = true, Height = true, Rough = true, Upgrade = true, Native = true, UpAsked = true, UpVariant = 7, UpSource = [1] };
+        ResetJob(j, 0, 1, 1, "po_cx_sc", TexKind.Auto, false, fast: false, urgent: true);
+        bool ok = !j.Normal && !j.Height && !j.Rough && !j.Upgrade && !j.Native && !j.UpAsked && j.UpVariant == 0 && j.UpSource == null;
+        if (!ok) log.Always("TexRegistry.SelfCheck: a pooled job keeps its last tenant's derived-map or upgrade flags past ResetJob");
         return ok;
     }
 

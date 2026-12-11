@@ -69,10 +69,9 @@ internal static unsafe partial class TexRegistry
     private static readonly UpLog _upLog = new();
     private const int UpgradeLogCap = 25;
 
-    /// <summary>Marks a fresh job as an upgrade or derived-map job by what slot <paramref name="i"/> holds.</summary>
+    /// <summary>Marks a fresh job (<see cref="ResetJob"/>) as a derived-map job by what slot <paramref name="i"/> holds.</summary>
     private static void OfferUp(Job j, int i)
     {
-        j.Native = false; j.Upgrade = false; j.UpSource = null; j.UpAsked = false; j.UpVariant = 0;
         j.Normal = _cell[i] is NormalCell or HeightCell or RoughCell;
         j.Height = _cell[i] == HeightCell;
         j.Rough = _cell[i] == RoughCell;

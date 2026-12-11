@@ -312,6 +312,7 @@ internal static unsafe partial class TexRegistry
         try
         {
             ResetJob(j, i, gen, rev, resref, reqKind, cuts, fast: false, urgent: true);
+            OfferUp(j, i);
             string? txi = ReadResourceText(resref, TextFontLoad.ResTxi);
             bool isRaw = false;
             if (txi != null)
@@ -503,6 +504,9 @@ internal static unsafe partial class TexRegistry
         j.Cov = TexCoverage.Unknown; j.CovHoles = 0; j.CovGraded = 0; j.PltLayers = 0; j.CovWhy = null;
         j.Mean = default; j.MeanOk = false;
         j.BumpyShiny = false; j.EnvMap = false;
+        // a pooled job keeps its last tenant's kind: a plain load must not decode as a derived map or an upgrade
+        j.Native = false; j.Upgrade = false; j.UpSource = null; j.UpAsked = false; j.UpVariant = 0;
+        j.Normal = false; j.Height = false; j.Rough = false;
     }
 
     private static void Offer(int i, bool fast, bool urgent = false)

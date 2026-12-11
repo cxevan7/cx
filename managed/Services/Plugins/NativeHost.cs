@@ -156,6 +156,27 @@ internal static unsafe class NativeHost
             }
             string hash = Convert.ToHexString(Sha256.HashData(all.ToArray()))[..16].ToLowerInvariant();
             string dir = Path.Combine(Path.GetTempPath(), CopyFolder, $"{p.Manifest.Id}-{hash}");
+            // a copy another process holds (a client left running, an antivirus scan) cannot be checked or replaced:
+            // this process's own folder then
+            if (WriteCopy(dir, names, files, out why)) return Path.Combine(dir, names[0]);
+            string own = $"{dir}-{Environment.ProcessId}";
+            if (WriteCopy(own, names, files, out string again)) { why = ""; return Path.Combine(own, names[0]); }
+            why = "its checked copy could not be written: " + why + "; nor its own: " + again;
+            return null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            why = "its checked copy could not be written: " + e.Message;
+            return null;
+        }
+    }
+
+    /// <summary><paramref name="files"/> under <paramref name="names"/> in <paramref name="dir"/>, each written unless an
+    /// identical one is there; false, and the system's reason, when one could not be read or written.</summary>
+    private static bool WriteCopy(string dir, string[] names, byte[][] files, out string why)
+    {
+        try
+        {
             Directory.CreateDirectory(dir);
             for (int i = 0; i < files.Length; i++)
             {
@@ -164,12 +185,12 @@ internal static unsafe class NativeHost
                     File.WriteAllBytes(path, files[i]);
             }
             why = "";
-            return Path.Combine(dir, names[0]);
+            return true;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            why = "its checked copy could not be written: " + e.Message;
-            return null;
+            why = e.Message;
+            return false;
         }
     }
 
