@@ -11,7 +11,8 @@ using CX.Rhi;
 namespace CX.Alloy;
 
 /// <summary>The area's water surface map the water stage reads as <c>uWaterSurf</c> (cx_water_grid.glsl): per 0.5 m
-/// texel the water's height, its key, metres to the nearest shore and that shore's sand share. Area-fixed, rebuilt
+/// texel the water's height, its key, metres to the nearest shore and that shore's sand share, and beside it in the
+/// same image (the right half of each row) the way the water moves (<see cref="Flow"/>). Area-fixed, rebuilt
 /// cold when the area's water or walkmesh changes; the per-frame path is a few integer compares and allocates nothing.</summary>
 internal static class WaterSurface
 {
@@ -203,7 +204,7 @@ internal static class WaterSurface
     /// <summary>Copy the falls: x, y = landing point (world m), z = the pool surface height there, w = strength
     /// 0..1 (from the falling sheet's width, 1 at <see cref="FallFullM"/> or wider). Returns the count. Allocates nothing.</summary>
     /// <summary>Texel (x, y)'s place in a row-major map <paramref name="side"/> wide.</summary>
-    private static int TexelIndex(int x, int y, int side) => y * side + x;
+    internal static int TexelIndex(int x, int y, int side) => y * side + x;
 
     /// <summary>The falls this map holds, for <see cref="FallAt"/>.</summary>
     internal static int FallCount => _s.Ready ? _s.FallCount : 0;
@@ -438,7 +439,7 @@ internal static class WaterSurface
         {
             s.Z = new float[n];
             s.Key = new int[n];
-            s.Packed = new Vector4[n];
+            s.Packed = new Vector4[2 * n];
         }
         Span<float> z = s.Z;
         Span<int> key = s.Key;
@@ -514,11 +515,23 @@ internal static class WaterSurface
         Dilate(z, key, side, DilateTexels, new sbyte[n]);
         Chamfer(key, sandDry, dist, near, side, TexelsPerM, MaxShoreM);
         Blur3(near, share, side);
+        var flow = new Vector4[n];
+        Flow(key, dist, side, TexelsPerM, flow);
+        int flowing = 0;
+        for (int i = 0; i < n; i++)
+            if (flow[i].W > 0.5f) flowing++;
+        // one image, the surface on the left half of each row and its flow on the right
         Span<Vector4> packed = s.Packed;
-        for (int i = 0; i < n; i++) packed[i] = new Vector4(z[i], key[i], dist[i], share[i]);
+        for (int j = 0; j < side; j++)
+        for (int i = 0; i < side; i++)
+        {
+            int at = j * side + i;
+            packed[TexelIndex(i, j, 2 * side)] = new Vector4(z[at], key[at], dist[at], share[at]);
+            packed[TexelIndex(side + i, j, 2 * side)] = flow[at];
+        }
         s.Ready = true;
         AlloyRenderer._log?.Info($"WaterSurface: rebuilt {side}x{side} -- {water} water texels, {s.Keys.Count} keys, "
-                               + $"{covered} under the ground, {sandTexels} sand texels, {s.FallCount} falls ({Ms(t0):F1} ms)");
+                               + $"{covered} under the ground, {flowing} flowing (north to south / west to east), {sandTexels} sand texels, {s.FallCount} falls ({Ms(t0):F1} ms)");
     }
 
     /// <summary>The falls onto the finished keys: the water parts' steep feet, the other falling sheets' and the
@@ -903,6 +916,145 @@ internal static class WaterSurface
         sand[at] = sand[from];
     }
 
+    /// <summary>Metres across a channel (between two opposite banks) where water starts to flow and where it no longer
+    /// does: a stream, a river; anything wider is a lake or the sea and makes waves instead.</summary>
+    internal const float FlowNarrowM = 14f, FlowWideM = 24f;
+
+    /// <summary>How much longer than wide a channel must be to flow (its banks' other pair over the near pair).</summary>
+    internal const float FlowLongLo = 1.4f, FlowLongHi = 2.5f;
+
+    /// <summary>The run (m) a channel needs along itself: a pond's corner is narrow but goes nowhere.</summary>
+    internal const float FlowRunLoM = 8f, FlowRunHiM = 14f;
+
+    /// <summary>The widths at 45 degrees over the narrowest, past which it is a corner of open water, not a channel
+    /// (a straight channel's are 1.41).</summary>
+    internal const float FlowSkewLo = 2f, FlowSkewHi = 2.6f;
+
+    /// <summary>A current's speed (m/s) in the narrowest channel and the widest that still flows.</summary>
+    internal const float FlowFastMps = 1.4f, FlowSlowMps = 0.5f;
+
+    /// <summary>The surf's push (m/s) toward the shore at the water's edge, and how far out (m) it reaches.</summary>
+    internal const float SurgeMps = 0.8f, SurgeReachM = 8f;
+
+    // the four probe axes, each paired with its opposite; axis k's perpendicular is axis (k + 2) % 4
+    private static readonly (int X, int Y)[] FlowAxes = { (1, 0), (1, 1), (0, 1), (-1, 1) };
+
+    /// <summary>The way the water moves at each texel, from the keys and the shore distance: water with land on two
+    /// opposite sides close in, and a longer run the other way, is a channel and flows along it; the rest is open
+    /// water, which the surf pushes toward the nearest shore. xy the movement (m/s), z the channel's width (m, 0 when
+    /// open), w how much the texel is a channel (0..1). A channel's sense is not in the area's data: it runs north to
+    /// south, or west to east where it lies east-west.</summary>
+    internal static void Flow(ReadOnlySpan<int> key, ReadOnlySpan<float> dist, int side, float texelsPerM, Span<Vector4> flow)
+    {
+        int n = side * side;
+        flow[..n].Clear();
+        // probed every metre, not every texel: the channels' scale is metres and the probes are the cost
+        int stride = Math.Max(1, (int)MathF.Round(texelsPerM));
+        int cs = (side + stride - 1) / stride;
+        var coarse = new Vector4[cs * cs];
+        var wet = new bool[cs * cs];
+        int reach = (int)MathF.Ceiling(FlowWideM * texelsPerM);
+        Span<float> width = stackalloc float[4];
+        Span<bool> edge = stackalloc bool[4];
+        for (int cj = 0; cj < cs; cj++)
+        for (int ci = 0; ci < cs; ci++)
+        {
+            int x = Math.Min(ci * stride + stride / 2, side - 1), y = Math.Min(cj * stride + stride / 2, side - 1);
+            if (key[TexelIndex(x, y, side)] <= 0) continue;
+            wet[TexelIndex(ci, cj, cs)] = true;
+            for (int a = 0; a < 4; a++)
+            {
+                (int ax, int ay) = FlowAxes[a];
+                float m = MathF.Sqrt(ax * ax + ay * ay) / texelsPerM;
+                int fore = Bank(key, side, x, y, ax, ay, reach), back = Bank(key, side, x, y, -ax, -ay, reach);
+                width[a] = fore < 0 || back < 0 ? float.PositiveInfinity : (fore + back - 1) * m;
+                edge[a] = fore == OffMap || back == OffMap;
+            }
+            int near = 0;
+            for (int a = 1; a < 4; a++)
+                if (width[a] < width[near]) near = a;
+            float across = width[near];
+            if (float.IsPositiveInfinity(across)) continue;
+            int along = (near + 2) % 4;
+            float run = width[along] / MathF.Max(across, 0.5f);
+            // a probe that ran off the map says nothing (a channel leaving the area)
+            float skew = MathF.Max(edge[(near + 1) % 4] ? 0f : width[(near + 1) % 4],
+                                   edge[(near + 3) % 4] ? 0f : width[(near + 3) % 4]) / MathF.Max(across, 0.5f);
+            float k = Smooth(FlowLongLo, FlowLongHi, run) * Smooth(FlowRunLoM, FlowRunHiM, width[along])
+                    * (1f - Smooth(FlowSkewLo, FlowSkewHi, skew)) * (1f - Smooth(FlowNarrowM, FlowWideM, across));
+            if (k <= 0f) continue;
+            (int fx, int fy) = FlowAxes[along];
+            // north to south (-y), or west to east (+x) when the channel lies east-west
+            if (fy > 0 || (fy == 0 && fx < 0)) { fx = -fx; fy = -fy; }
+            Vector2 dir = Vector2.Normalize(new Vector2(fx, fy));
+            float speed = FlowFastMps + (FlowSlowMps - FlowFastMps) * Math.Clamp(across / FlowWideM, 0f, 1f);
+            coarse[TexelIndex(ci, cj, cs)] = new Vector4(dir * (speed * k), across * k, k);
+        }
+        // the probes snap to eight headings: two box passes over the wet cells round the bends
+        var tmp = new Vector4[cs * cs];
+        for (int pass = 0; pass < 2; pass++)
+        {
+            for (int cj = 0; cj < cs; cj++)
+            for (int ci = 0; ci < cs; ci++)
+            {
+                if (!wet[TexelIndex(ci, cj, cs)]) { tmp[TexelIndex(ci, cj, cs)] = default; continue; }
+                Vector4 sum = default;
+                int cnt = 0;
+                for (int y = Math.Max(0, cj - 1); y <= Math.Min(cs - 1, cj + 1); y++)
+                for (int x = Math.Max(0, ci - 1); x <= Math.Min(cs - 1, ci + 1); x++)
+                    if (wet[TexelIndex(x, y, cs)]) { sum += coarse[TexelIndex(x, y, cs)]; cnt++; }
+                tmp[TexelIndex(ci, cj, cs)] = sum / cnt;
+            }
+            (coarse, tmp) = (tmp, coarse);
+        }
+        for (int j = 0; j < side; j++)
+        for (int i = 0; i < side; i++)
+        {
+            int at = j * side + i;
+            if (key[at] <= 0) continue;
+            Vector4 c = coarse[TexelIndex(Math.Min(i / stride, cs - 1), Math.Min(j / stride, cs - 1), cs)];
+            float k = Math.Clamp(c.W, 0f, 1f);
+            // the width was summed weighted by k; undo that so z reads in metres
+            float across = k > 1e-3f ? c.Z / k : 0f;
+            Vector2 move = new(c.X, c.Y);
+            float d = dist[at];
+            if (d < SurgeReachM && k < 1f)
+            {
+                // shoreward is down the distance field
+                Vector2 g = new(Sample(dist, side, i + 1, j, d) - Sample(dist, side, i - 1, j, d),
+                                Sample(dist, side, i, j + 1, d) - Sample(dist, side, i, j - 1, d));
+                if (g.LengthSquared() > 1e-6f)
+                    move -= Vector2.Normalize(g) * (SurgeMps * (1f - k) * (1f - Smooth(1f, SurgeReachM, d)));
+            }
+            flow[at] = new Vector4(move, across, k);
+        }
+    }
+
+    private const int OffMap = -2;
+
+    /// <summary>Texels from (x, y) along (ax, ay) to the first dry one; -1 when none lies within reach, and
+    /// <see cref="OffMap"/> when the map ends first (an area's edge is no bank).</summary>
+    private static int Bank(ReadOnlySpan<int> key, int side, int x, int y, int ax, int ay, int reach)
+    {
+        for (int s = 1; s <= reach; s++)
+        {
+            int px = x + ax * s, py = y + ay * s;
+            if ((uint)px >= (uint)side || (uint)py >= (uint)side) return OffMap;
+            if (key[TexelIndex(px, py, side)] <= 0) return s;
+        }
+        return -1;
+    }
+
+    private static float Sample(ReadOnlySpan<float> v, int side, int x, int y, float fallback)
+        => (uint)x < (uint)side && (uint)y < (uint)side ? v[TexelIndex(x, y, side)] : fallback;
+
+    private static float Smooth(float lo, float hi, float x)
+    {
+        if (float.IsPositiveInfinity(x)) return 1f;
+        float t = Math.Clamp((x - lo) / (hi - lo), 0f, 1f);
+        return t * t * (3f - 2f * t);
+    }
+
     /// <summary>A 3x3 box mean of <paramref name="src"/> into <paramref name="dst"/>, over the in-map neighbours.</summary>
     internal static void Blur3(ReadOnlySpan<float> src, Span<float> dst, int side)
     {
@@ -931,13 +1083,13 @@ internal static class WaterSurface
         if (!v.Img.IsNull && v.Side != s.Side) { vk.Destroy(v.Img); v.Img = default; }
         if (v.Img.IsNull)
         {
-            v.Img = vk.CreateImage(new ImageDesc(ImageKind.Tex2D, Format.Rgba32F, s.Side, s.Side, 1, 1, 1, 1,
+            v.Img = vk.CreateImage(new ImageDesc(ImageKind.Tex2D, Format.Rgba32F, 2 * s.Side, s.Side, 1, 1, 1, 1,
                                                  ImageUse.Sampled | ImageUse.CopyDst, "vk water surface map"));
             v.Side = s.Side;
             v.Uploaded = -1;
             if (v.Img.IsNull) return default;
         }
-        if (!vk.Upload(v.Img, 0, 0, MemoryMarshal.AsBytes(s.Packed.AsSpan(0, s.Side * s.Side)))) return default;
+        if (!vk.Upload(v.Img, 0, 0, MemoryMarshal.AsBytes(s.Packed.AsSpan(0, 2 * s.Side * s.Side)))) return default;
         v.Uploaded = s.Serial;
         return v.Img;
     }

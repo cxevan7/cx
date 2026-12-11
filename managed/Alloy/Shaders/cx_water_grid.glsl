@@ -7,18 +7,28 @@
 uniform vec4 uWaveGrid;          // xy: the grid's lower-left corner (world); z: metres a cell; w: cells a side, 0 = off
 uniform vec4 uWaveMap;           // xy: the surface map's lower-left corner (world); z: texels a metre; w: 1 = bound
 uniform vec4 uGridKeys;          // the surface keys the grid draws this frame (0 = none); stock water elsewhere keeps its own
-uniform sampler2D uWaterSurf;    // the area's water surface map, RGBA32F (WaterSurface.cs)
+uniform sampler2D uWaterSurf;    // the area's water surface map, RGBA32F (WaterSurface.cs): surface | flow per row
+
+/// The map's texel at world xy in the half `part` (0 the surface, 1 the flow); zero where unbound or off the map.
+vec4 CxWaterMapAt(vec2 xy, int part)
+{
+    if (uWaveMap.w <= 0.0) return vec4(0.0);
+    int side = textureSize(uWaterSurf, 0).y;
+    ivec2 t = ivec2(floor((xy - uWaveMap.xy) * uWaveMap.z));
+    if (any(lessThan(t, ivec2(0))) || any(greaterThanEqual(t, ivec2(side)))) return vec4(0.0);
+    return texelFetch(uWaterSurf, t + ivec2(part * side, 0), 0);
+}
 
 /// The surface map at world xy: r the water surface's height, g its key (0 = no water), b metres to the nearest
 /// shore (0..32), a the share of that shore that is sand (0..1). All zero where the map is not bound or off it.
-vec4 CxWaterSurf(vec2 xy)
-{
-    if (uWaveMap.w <= 0.0) return vec4(0.0);
-    ivec2 n = textureSize(uWaterSurf, 0);
-    ivec2 t = ivec2(floor((xy - uWaveMap.xy) * uWaveMap.z));
-    if (any(lessThan(t, ivec2(0))) || any(greaterThanEqual(t, n))) return vec4(0.0);
-    return texelFetch(uWaterSurf, t, 0);
-}
+vec4 CxWaterSurf(vec2 xy) { return CxWaterMapAt(xy, 0); }
+
+// CxWaterFlow is here (a plugin built for an older CX tests this)
+#define CX_WATER_FLOW 1
+
+/// The way the water moves at world xy: xy its movement (m/s; a channel's current, or the surf's push toward the
+/// shore on open water), z the channel's width (m, 0 on open water), w how much it is a channel (0..1).
+vec4 CxWaterFlow(vec2 xy) { return CxWaterMapAt(xy, 1); }
 
 #ifdef CX_WATER_GRID
 uniform int uOitGob;             // push: the grid draws no OIT, so its object-id slot carries this draw's key

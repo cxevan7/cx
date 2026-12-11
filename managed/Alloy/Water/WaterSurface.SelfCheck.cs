@@ -60,8 +60,51 @@ internal static class WaterSurfaceSelfCheck
         float west = At(share, 5.75f, 10.25f), east = At(share, 14.25f, 10.25f);
         check.Expect(west > 0.9f && east < 0.1f, $"sand share is ~1 by the sand bank ({west}) and ~0 by the grass ({east})");
         Covered(check);
+        Flows(check);
         Falls(check);
         log.Info(check.Ok ? "WaterSurface.SelfCheck: passed" : "WaterSurface.SelfCheck: FAILED");
+    }
+
+    /// <summary>On a 40 m map: a 4 m stream running north-south, one running east-west, a 5 m pond and a sea with
+    /// one shore. The streams flow south and east, the pond and the sea do not, and the sea pushes toward its shore.</summary>
+    private static void Flows(Checker check)
+    {
+        const int Side = 80;
+        const float Tpm = 2f;
+        var key = new int[Side * Side];
+        // north-south stream x 10..14 m, east-west stream y 30..34 m (x 20..40 m), pond 22..27 m square
+        Fill(key, Side, 20, 0, 28, 80);
+        Fill(key, Side, 40, 60, 80, 68);
+        Fill(key, Side, 44, 4, 54, 14);
+        Vector4 ns = FlowAt(key, Side, Tpm, 24, 30), ew = FlowAt(key, Side, Tpm, 70, 64), pond = FlowAt(key, Side, Tpm, 49, 9);
+        check.Expect(ns.W > 0.9f && ns.Y < -0.9f && MathF.Abs(ns.X) < 0.1f && ns.Z > 3f && ns.Z < 5f,
+            $"a 4 m north-south stream flows south ({ns})");
+        check.Expect(ew.W > 0.9f && ew.X > 0.9f && MathF.Abs(ew.Y) < 0.1f, $"an east-west stream flows east ({ew})");
+        check.Expect(pond.W < 0.05f, $"a pond does not flow ({pond})");
+        Vector4 corner = FlowAt(key, Side, Tpm, 45, 5);
+        check.Expect(corner.W < 0.05f, $"nor does a pond's corner ({corner})");
+        // the sea: everything west of x 30 m is water, the land to its east
+        var sea = new int[Side * Side];
+        Fill(sea, Side, 0, 0, 60, 80);
+        Vector4 open = FlowAt(sea, Side, Tpm, 20, 40), edge = FlowAt(sea, Side, Tpm, 57, 40);
+        check.Expect(open.W < 0.05f && open.LengthSquared() < 1e-6f, $"open sea far from shore is still ({open})");
+        check.Expect(edge.W < 0.05f && edge.X > 0.3f && MathF.Abs(edge.Y) < 0.05f, $"the surf pushes toward the shore ({edge})");
+    }
+
+    private static void Fill(int[] key, int side, int x0, int y0, int x1, int y1)
+    {
+        for (int y = y0; y < y1; y++)
+        for (int x = x0; x < x1; x++) key[WaterSurface.TexelIndex(x, y, side)] = 1;
+    }
+
+    private static Vector4 FlowAt(int[] key, int side, float tpm, int x, int y)
+    {
+        var dist = new float[side * side];
+        var sand = new float[side * side];
+        WaterSurface.Chamfer(key, new byte[side * side], dist, sand, side, tpm, WaterSurface.MaxShoreM);
+        var flow = new Vector4[side * side];
+        WaterSurface.Flow(key, dist, side, tpm, flow);
+        return flow[WaterSurface.TexelIndex(x, y, side)];
     }
 
     /// <summary>A sea sheet at z 1 over no ground, a seabed, a beach that rises through it and a bridge deck.</summary>
