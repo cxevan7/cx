@@ -187,7 +187,8 @@ internal sealed unsafe class SnowHost : IPluginHostService
         return faces;
     }
 
-    /// <summary>Every drawn triangle of the walk scene's tiles, world space. Cold: once per area.</summary>
+    /// <summary>Every drawn triangle of the walk scene's tiles, world space, less what the engine hides and water. Cold:
+    /// once per area.</summary>
     internal static int TileTris(void* user, delegate* unmanaged[Cdecl]<void*, CxSnowTri*, void> fn)
     {
         uint scene = WalkCells.Scene;
@@ -205,6 +206,9 @@ internal sealed unsafe class SnowHost : IPluginHostService
                 if (m == null || (uint)node >= (uint)m.Nodes.Length) continue;
                 NodeDef nd = m.Nodes[node];
                 if (nd.Kind != NodeKind.TriMesh || nd.Mesh is not { Render: true } mesh) continue;
+                // what the engine hid (a disabled node, a material that does not render) or water draws as no surface
+                if (!SceneDb.PartEnabled[p] || !SceneDb.PartMtl[p].Render) continue;
+                if (SceneDb.PartRecipe[p] is int r and >= 0 && DrawRecipe.Cls(r) == (int)AlloyClass.Water) continue;
                 Matrix4x4 world = SceneDb.PartWorld[p];
                 uint[] ix = mesh.Indices;
                 uint n = (uint)mesh.Positions.Length;
