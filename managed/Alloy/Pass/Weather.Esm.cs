@@ -20,6 +20,9 @@ internal static unsafe partial class Weather
     private const float SnowSoftZM = 0.22f;
     /// <summary>Vertical bias (metres) lifting sample height slightly above ground/roof surfaces.</summary>
     private const float SnowBaseLiftM = 0.30f;
+    /// <summary>The water roof in the snow field: metres above the water it sits (past the base lift plus the soft band,
+    /// so a bed just under the surface reads as under a roof), and how far above the water a sample still counts.</summary>
+    private const float WaterRoofLiftM = 0.9f, WaterRoofAboveM = 0.05f;
     /// <summary>Additional vertical slope compensation per tan(slope) proportional to blur sigma.</summary>
     private const float SnowSlopeLiftScale = 1.15f;
     /// <summary>Maps <see cref="CoverSoft"/> (metres feather) to separable Gaussian sigma (metres).</summary>
@@ -45,4 +48,23 @@ internal static unsafe partial class Weather
 
     /// <summary>A plain-depth copy of this cover bake is held, on whichever backend draws.</summary>
     private static bool CoverDepthOk => _vks.EsmValid;
+
+    /// <summary>The snow field's water roof: high enough over the water that a bed just under it reads as roofed, and
+    /// read from every gathered sample.</summary>
+    private static void WaterRoofSelfCheck(Checker check)
+    {
+        check.Expect(WaterRoofLiftM > SnowBaseLiftM + SnowSoftZM + WaterRoofAboveM && WaterRoofLiftM > SnowGapM,
+          "the water roof clears the base lift and soft band, and splits from the bed as its own mode");
+        string c = ShaderSource.Get("cx_wx_snowdn_c.glsl");
+        check.Expect(c.Contains("if (w.g <= 0.0 || p.z > w.r + uWaterLift.y) return d;")
+          && c.Contains("return min(d, c.z / c.w * 0.5 + 0.5);") && CountOf(c, "CxWaterRoof4(textureGather(") == 4,
+          "each of the four gathers lifts its samples at or under the water to the roof, and leaves the banks");
+    }
+
+    private static int CountOf(string s, string what)
+    {
+        int n = 0;
+        for (int at = s.IndexOf(what, StringComparison.Ordinal); at >= 0; at = s.IndexOf(what, at + what.Length, StringComparison.Ordinal)) n++;
+        return n;
+    }
 }

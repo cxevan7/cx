@@ -26,6 +26,7 @@ internal unsafe struct CxWaterTable
     public delegate* unmanaged[Cdecl]<long> SurfaceSerial;
     public delegate* unmanaged[Cdecl]<float*, byte*, int, float*, int> SurfaceCover;
     public delegate* unmanaged[Cdecl]<float*, int, int> SurfaceFalls;
+    public delegate* unmanaged[Cdecl]<float, float, float*, int> SurfaceFlow;
 }
 
 /// <summary>The <c>cx.water</c> service: the weather the area's standing water answers to, once per surface
@@ -35,7 +36,7 @@ internal unsafe struct CxWaterTable
 internal sealed unsafe class WaterHost : IPluginHostService
 {
     public string Name => "cx.water";
-    public uint Version => 2;
+    public uint Version => 3;
 
     /// <summary>sdk/services/cx_water.h <c>CX_WATER_*</c> flag bits.</summary>
     internal const int FlagActive = 1, FlagRain = 2, FlagSnow = 4, FlagSettled = 8;
@@ -98,6 +99,7 @@ internal sealed unsafe class WaterHost : IPluginHostService
         t->SurfaceSerial = &HSurfaceSerial;
         t->SurfaceCover = &HSurfaceCover;
         t->SurfaceFalls = &HSurfaceFalls;
+        t->SurfaceFlow = &HSurfaceFlow;
         _s.Table = t;
         return t;
     }
@@ -148,6 +150,15 @@ internal sealed unsafe class WaterHost : IPluginHostService
         int n = Math.Min(cap, CX.Alloy.WaterSurface.FallCount);
         for (int i = 0; i < n; i++) into[i] = CX.Alloy.WaterSurface.FallAt(i);
         return n;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int HSurfaceFlow(float x, float y, float* xyzw)
+    {
+        if (xyzw == null) return 0;
+        bool on = CX.Alloy.WaterSurface.FlowAt(x, y, out System.Numerics.Vector4 f);
+        *(System.Numerics.Vector4*)xyzw = f;
+        return on ? 1 : 0;
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

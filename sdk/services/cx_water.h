@@ -1,4 +1,4 @@
-/* cx.water (version 2): the weather the area's standing water answers to, the ice a plugin settles on, and (v2) the
+/* cx.water (version 3): the weather the area's standing water answers to, the ice a plugin settles on, and (v2) the
  * moving water surface: a fine grid CX draws over a window of the area's water, lifted by cx.shader's slot "wavez".
  *
  *   const CxWaterService* w = host->service(self, "cx.water", 1);
@@ -58,6 +58,10 @@ typedef struct CxWaterService
     /* v2: where falling water (a waterfall's sheet or splash) lands in a pool, four floats each: x, y, the pool's
      * surface height there, strength 0..1. Returns the count copied (at most cap); they change with the serial. */
     int32_t (*surface_falls)(float* xyzw, int32_t cap);
+    /* v3 (check version >= 3): the flow at world (x, y) into xyzw: xy the water's movement (m/s; a channel's current,
+     * or the surf's push toward the shore), z the channel's width (m, 0 on open water), w how much it is a channel
+     * (0..1). Returns 1 on the map, 0 (and zeros) off it or before it is built. No allocation. */
+    int32_t (*surface_flow)(float x, float y, float* xyzw);
 } CxWaterService;
 
 #endif

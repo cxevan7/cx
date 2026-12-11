@@ -40,7 +40,7 @@ internal static unsafe class WaterHostSelfCheck
         try
         {
             var t = (CxWaterTable*)svc.Table("selfcheck");
-            check.Expect(t->Version == 2 && t->Size == (uint)sizeof(CxWaterTable), "cx.water says its version and size");
+            check.Expect(t->Version == 3 && t->Size == (uint)sizeof(CxWaterTable), "cx.water says its version and size");
             check.Expect(WaterHost.Tick >= 0 && WaterHost.Reset >= 0 && WaterHost.Tick != WaterHost.Reset, "cx.water declares its two points");
             check.Expect(HookPoints.On(WaterHost.Tick, HookPoints.PhaseAfter, &OnTick, null, HookPoints.OwnerHost) == 0
                          && HookPoints.On(WaterHost.Reset, HookPoints.PhaseAfter, &OnReset, null, HookPoints.OwnerHost) == 0, "a plugin hooks them");
@@ -68,6 +68,9 @@ internal static unsafe class WaterHostSelfCheck
                          "no cells or a bad cell is off");
             t->SetSurface(0, 1f, 2f, 0.5f, 999);
             check.Expect(t->SurfaceSerial != null && t->SurfaceCover != null && t->SurfaceFalls != null, "v2 serves the surface map and its falls");
+            var flow = new System.Numerics.Vector4(7f);
+            check.Expect(t->SurfaceFlow != null && t->SurfaceFlow(1e6f, 1e6f, (float*)&flow) == 0 && flow == default,
+                         "v3's flow is zero and says so off the map");
             t->SetIce(0, 0.6f);
             WaterHost.Cleared();
             check.Expect(_seen.Resets == 1 && WaterHost.Ice == 0f, "a cleared surface fires reset and thaws the reported amount");

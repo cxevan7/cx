@@ -337,6 +337,7 @@ internal static unsafe partial class Weather
           "stock rows 1/2 map to rain/snow, row 0 and the fog row to none");
         RippleSelfCheck(check);
         SplashSelfCheck(check);
+        WaterRoofSelfCheck(check);
         TrackSelfCheck(check);
         SnowStepApprovedExamples(check);
         ExtenderLog? wasLog = _log;

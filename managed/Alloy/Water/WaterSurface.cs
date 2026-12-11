@@ -169,6 +169,19 @@ internal static class WaterSurface
         return (uint)i < (uint)s.Side && (uint)j < (uint)s.Side ? s.Key[j * s.Side + i] : 0;
     }
 
+    /// <summary>The flow at world xy: xy its movement (m/s), z the channel's width (m), w how much it is a channel;
+    /// false (and zero) off the map or before it is built.</summary>
+    internal static bool FlowAt(float x, float y, out Vector4 flow)
+    {
+        WaterSurfaceState s = _s;
+        flow = default;
+        if (!s.Ready) return false;
+        int i = (int)MathF.Floor((x - s.OriginX) * TexelsPerM), j = (int)MathF.Floor((y - s.OriginY) * TexelsPerM);
+        if ((uint)i >= (uint)s.Side || (uint)j >= (uint)s.Side) return false;
+        flow = s.Packed[TexelIndex(s.Side + i, j, 2 * s.Side)];
+        return true;
+    }
+
     /// <summary>The registry id of key <paramref name="key"/>'s diffuse (<see cref="SceneDb.PartTex(int,int)"/> slot 0); null off the table.</summary>
     internal static TexId TexIdOfKey(int key)
         => key >= 1 && key <= _s.Keys.Count ? _s.Keys[key - 1] : default;

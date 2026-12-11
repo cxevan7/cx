@@ -165,10 +165,11 @@ public sealed unsafe partial class AlloyRenderer
         VkDefStage dn = s.SnowDn!;
         VkWxOpen(dn);
         int at0;
-        try { Weather.WriteSnowDownVk(dn.Names, es); }
+        ImageId water = Weather.WaterRoof.V ? WaterSurface.VkImage(vk) : default;
+        try { Weather.WriteSnowDownVk(dn.Names, es, water.IsNull ? default : WaterSurface.MapUniform()); }
         finally { at0 = VkWxClose(cl, dn); }
         if (at0 < 0) { Weather.FilteredVk(bake, false); return; }
-        VkWxDispatch(cl, dn, at0, s.Esm1, s.CoverDepth, g, g);
+        VkWxDispatch(cl, dn, at0, s.Esm1, s.CoverDepth, g, g, water.IsNull ? default : (water, WaterSurface.VkSampler(vk)));
 
         VkDefStage bl = s.SnowBlur!;
         VkWxOpen(bl);
@@ -342,7 +343,8 @@ public sealed unsafe partial class AlloyRenderer
 
     /// <summary>One dispatch writing <paramref name="target"/> (storage binding 0), sampling <paramref name="cover"/>
     /// where the stage names <c>uCoverDepth</c>, then handed over for every later read.</summary>
-    private static void VkWxDispatch(CommandList cl, VkDefStage st, int loose, ImageId target, ImageId cover, int gx, int gy)
+    private static void VkWxDispatch(CommandList cl, VkDefStage st, int loose, ImageId target, ImageId cover, int gx, int gy,
+                                     (ImageId Img, SamplerId Smp) water = default)
     {
         VkColourState c = _vkc;
         VkWxSurfState s = _vkWxs;
@@ -369,6 +371,7 @@ public sealed unsafe partial class AlloyRenderer
                     if (nt < sampled.Length)
                         sampled[nt++] = o.Name == "uCoverDepth" && !cover.IsNull ? new ImageBinding(o.Binding, cover, s.Clamp)
                                       : o.Name == "uSrc" && !cover.IsNull ? new ImageBinding(o.Binding, cover, s.NearClamp)
+                                      : o.Name == "uWaterSurf" && !water.Img.IsNull ? new ImageBinding(o.Binding, water.Img, water.Smp)
                                       : new ImageBinding(o.Binding, c.Tex2D, c.Linear);
                     break;
             }
