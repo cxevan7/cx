@@ -146,7 +146,7 @@ public sealed unsafe partial class AlloyRenderer
         {
             vk.Destroy(s.CoverDepth);
             s.CoverDepth = vk.CreateImage(new ImageDesc(ImageKind.Tex2D, Format.D32F, mapSize, mapSize, 1, 1, 1, 1,
-                                                        ImageUse.Sampled | ImageUse.CopyDst, "vk weather cover depth"));
+                                                        ImageUse.Sampled | ImageUse.CopyDst | ImageUse.DepthTarget, "vk weather cover depth"));
             s.CoverSize = mapSize;
         }
         if (s.EsmSize != es || s.Esm0.IsNull)
@@ -159,17 +159,19 @@ public sealed unsafe partial class AlloyRenderer
         }
         if (sun.IsNull || s.CoverDepth.IsNull || s.Esm0.IsNull || s.Esm1.IsNull) { Weather.FilteredVk(bake, false); return; }
         cl.CopyImage(new CopyImageCmd(sun, new ImageRegion(0, 0, 0, layer), s.CoverDepth, new ImageRegion(0, 0, 0, 0), mapSize, mapSize, 1));
+        // the snow field's copy only: the water drawn again as a roof above itself, so a shallow bed sheds snow too
+        if (Weather.WaterRoof.V && CasterPass.CoverVp.M44 != 0f)
+            VkWaterCover(vk, cl, s.CoverDepth, 0, mapSize, Weather.WaterRoofLifted(CasterPass.CoverVp));
         ReadOnlySpan<ImageId> read = [sun, s.CoverDepth];
         cl.ReadImages(read);
         int g = (es + VkWxGroup - 1) / VkWxGroup;
         VkDefStage dn = s.SnowDn!;
         VkWxOpen(dn);
         int at0;
-        ImageId water = Weather.WaterRoof.V ? WaterSurface.VkImage(vk) : default;
-        try { Weather.WriteSnowDownVk(dn.Names, es, water.IsNull ? default : WaterSurface.MapUniform()); }
+        try { Weather.WriteSnowDownVk(dn.Names, es); }
         finally { at0 = VkWxClose(cl, dn); }
         if (at0 < 0) { Weather.FilteredVk(bake, false); return; }
-        VkWxDispatch(cl, dn, at0, s.Esm1, s.CoverDepth, g, g, water.IsNull ? default : (water, WaterSurface.VkSampler(vk)));
+        VkWxDispatch(cl, dn, at0, s.Esm1, s.CoverDepth, g, g);
 
         VkDefStage bl = s.SnowBlur!;
         VkWxOpen(bl);
@@ -343,8 +345,7 @@ public sealed unsafe partial class AlloyRenderer
 
     /// <summary>One dispatch writing <paramref name="target"/> (storage binding 0), sampling <paramref name="cover"/>
     /// where the stage names <c>uCoverDepth</c>, then handed over for every later read.</summary>
-    private static void VkWxDispatch(CommandList cl, VkDefStage st, int loose, ImageId target, ImageId cover, int gx, int gy,
-                                     (ImageId Img, SamplerId Smp) water = default)
+    private static void VkWxDispatch(CommandList cl, VkDefStage st, int loose, ImageId target, ImageId cover, int gx, int gy)
     {
         VkColourState c = _vkc;
         VkWxSurfState s = _vkWxs;
@@ -371,7 +372,6 @@ public sealed unsafe partial class AlloyRenderer
                     if (nt < sampled.Length)
                         sampled[nt++] = o.Name == "uCoverDepth" && !cover.IsNull ? new ImageBinding(o.Binding, cover, s.Clamp)
                                       : o.Name == "uSrc" && !cover.IsNull ? new ImageBinding(o.Binding, cover, s.NearClamp)
-                                      : o.Name == "uWaterSurf" && !water.Img.IsNull ? new ImageBinding(o.Binding, water.Img, water.Smp)
                                       : new ImageBinding(o.Binding, c.Tex2D, c.Linear);
                     break;
             }

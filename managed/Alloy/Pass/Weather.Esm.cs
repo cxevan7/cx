@@ -20,9 +20,9 @@ internal static unsafe partial class Weather
     private const float SnowSoftZM = 0.22f;
     /// <summary>Vertical bias (metres) lifting sample height slightly above ground/roof surfaces.</summary>
     private const float SnowBaseLiftM = 0.30f;
-    /// <summary>The water roof in the snow field: metres above the water it sits (past the base lift plus the soft band,
-    /// so a bed just under the surface reads as under a roof), and how far above the water a sample still counts.</summary>
-    private const float WaterRoofLiftM = 0.9f, WaterRoofAboveM = 0.05f;
+    /// <summary>Metres above the water the snow field's water roof sits: past the base lift plus the soft band, so a bed
+    /// just under the surface reads as under a roof. Rain still lands on the water itself (the cover layer is unlifted).</summary>
+    private const float WaterRoofLiftM = 0.9f;
     /// <summary>Additional vertical slope compensation per tan(slope) proportional to blur sigma.</summary>
     private const float SnowSlopeLiftScale = 1.15f;
     /// <summary>Maps <see cref="CoverSoft"/> (metres feather) to separable Gaussian sigma (metres).</summary>
@@ -49,22 +49,18 @@ internal static unsafe partial class Weather
     /// <summary>A plain-depth copy of this cover bake is held, on whichever backend draws.</summary>
     private static bool CoverDepthOk => _vks.EsmValid;
 
-    /// <summary>The snow field's water roof: high enough over the water that a bed just under it reads as roofed, and
-    /// read from every gathered sample.</summary>
+    /// <summary>The cover view with the world lowered <see cref="WaterRoofLiftM"/>: water drawn through it lands in the
+    /// map as a roof that far above itself.</summary>
+    internal static Matrix4x4 WaterRoofLifted(in Matrix4x4 coverVp) => Matrix4x4.CreateTranslation(0f, 0f, WaterRoofLiftM) * coverVp;
+
+    /// <summary>The snow field's water roof: high enough over the water that a bed just under it reads as roofed.</summary>
     private static void WaterRoofSelfCheck(Checker check)
     {
-        check.Expect(WaterRoofLiftM > SnowBaseLiftM + SnowSoftZM + WaterRoofAboveM && WaterRoofLiftM > SnowGapM,
+        check.Expect(WaterRoofLiftM > SnowBaseLiftM + SnowSoftZM && WaterRoofLiftM > SnowGapM,
           "the water roof clears the base lift and soft band, and splits from the bed as its own mode");
-        string c = ShaderSource.Get("cx_wx_snowdn_c.glsl");
-        check.Expect(c.Contains("if (w.g <= 0.0 || p.z > w.r + uWaterLift.y) return d;")
-          && c.Contains("return min(d, c.z / c.w * 0.5 + 0.5);") && CountOf(c, "CxWaterRoof4(textureGather(") == 4,
-          "each of the four gathers lifts its samples at or under the water to the roof, and leaves the banks");
-    }
-
-    private static int CountOf(string s, string what)
-    {
-        int n = 0;
-        for (int at = s.IndexOf(what, StringComparison.Ordinal); at >= 0; at = s.IndexOf(what, at + what.Length, StringComparison.Ordinal)) n++;
-        return n;
+        Matrix4x4 vp = Matrix4x4.CreateOrthographic(100f, 100f, -50f, 50f);
+        Vector4 at = Vector4.Transform(new Vector4(3f, 4f, 2f, 1f), WaterRoofLifted(vp));
+        Vector4 up = Vector4.Transform(new Vector4(3f, 4f, 2f + WaterRoofLiftM, 1f), vp);
+        check.Expect(Vector4.Distance(at, up) < 1e-4f, "the lifted view puts water where the same water that much higher would be");
     }
 }

@@ -25,8 +25,6 @@ internal static unsafe partial class Weather
         /// <summary>The cover bake the filtered copy holds, and the edge knob it was filtered at.</summary>
         public int FilteredBake = -1;
         public float FilteredSoft = float.NaN, FilteredRange = float.NaN;
-        /// <summary>The water surface the filtered copy roofed (<see cref="WaterSurface.Serial"/>; -1 = none).</summary>
-        public long FilteredWater = -1;
         public float SnowSoftZ, SnowBaseLift, SnowSlopeLift;
         /// <summary>The whole print field owes an upload: a new image holds nothing.</summary>
         public bool TrackAll = true;
@@ -94,28 +92,18 @@ internal static unsafe partial class Weather
         size = CasterPass.CoverMapSize; layer = CasterPass.CoverLayer;
         if (!Cover.V || !CasterPass.CoverFresh || size <= 0) return -1;
         int bake = CasterPass.CoverBakes;
-        return bake != _vks.FilteredBake || CoverSoft.V != _vks.FilteredSoft || CoverRange.V != _vks.FilteredRange
-            || WaterRoofSerial() != _vks.FilteredWater ? bake : -1;
+        return bake != _vks.FilteredBake || CoverSoft.V != _vks.FilteredSoft || CoverRange.V != _vks.FilteredRange ? bake : -1;
     }
 
     /// <summary>The bimodal snow field's side for a <paramref name="mapSize"/> cover map.</summary>
     internal static int EsmSizeFor(int mapSize) => Math.Min(mapSize, SnowFieldMax);
 
-    /// <summary>Pass 0 (4x4 downsample) uniforms for <c>cx_wx_snowdn_c</c>;
-    /// <paramref name="water"/> is the water surface map's <see cref="WaterSurface.MapUniform"/> (w 0 = no roof).</summary>
-    internal static void WriteSnowDownVk(Dictionary<string, int> n, int size, Vector4 water)
+    /// <summary>Pass 0 (4x4 downsample) uniforms for <c>cx_wx_snowdn_c</c>.</summary>
+    internal static void WriteSnowDownVk(Dictionary<string, int> n, int size)
     {
         LooseBlock.Set(Member(n, "uSize"), [size, size]);
         LooseBlock.Set(Member(n, "uGap"), SnowGapM / (CoverDepthRadii * MathF.Max(CoverRange.V, 1f)));
-        if (!Matrix4x4.Invert(CasterPass.CoverVp, out Matrix4x4 inv) || !WaterRoof.V) water = default;
-        LooseBlock.Set(Member(n, "uCoverVp"), CasterPass.CoverVp);
-        LooseBlock.Set(Member(n, "uCoverVpInv"), inv);
-        LooseBlock.Set(Member(n, "uWaterMap"), water);
-        LooseBlock.Set(Member(n, "uWaterLift"), [WaterRoofLiftM, WaterRoofAboveM]);
     }
-
-    /// <summary>The water surface the snow field roofs: its serial while <see cref="WaterRoof"/> is on, else -1.</summary>
-    internal static long WaterRoofSerial() => WaterRoof.V ? WaterSurface.Serial : -1;
 
     /// <summary>Pass 1/2 separable bimodal Gaussian blur uniforms for <c>cx_wx_snowblur_c</c>.</summary>
     internal static void WriteSnowBlurVk(Dictionary<string, int> n, int size, bool horizontal)
@@ -139,7 +127,7 @@ internal static unsafe partial class Weather
     /// snow field terms follow it.</summary>
     internal static void FilteredVk(int bake, bool ok)
     {
-        _vks.FilteredBake = bake; _vks.FilteredSoft = CoverSoft.V; _vks.FilteredRange = CoverRange.V; _vks.FilteredWater = WaterRoofSerial();
+        _vks.FilteredBake = bake; _vks.FilteredSoft = CoverSoft.V; _vks.FilteredRange = CoverRange.V;
         _vks.EsmValid = ok; _vks.ShelValid = false;
         if (!ok) return;
         EsmTerms(MathF.Max(CoverRange.V, 1f));
