@@ -109,7 +109,7 @@
     <EmbeddedResource Include="Alloy/Shaders/*.glsl" LogicalName="%(Filename)%(Extension)" />
     <!-- The native plugins' GLSL, the files each plugin embeds itself: PluginShaders.SelfCheck splices them through
          cx.shader and cx.pass and compiles every program they reach. No .glsl suffix, so no stage or library reads them. -->
-    <EmbeddedResource Include="../plugins-src/**/glsl/*.glsl" LogicalName="plugsrc/%(RecursiveDir)%(Filename)" WithCulture="false" />
+    <EmbeddedResource Include="../plugins-haze/plugins/**/glsl/*.glsl" LogicalName="plugsrc/%(RecursiveDir)%(Filename)" WithCulture="false" />
   </ItemGroup>
 
   <!-- funchook is linked IN, not shipped beside us: DirectPInvoke turns the DllImport("funchook") calls in

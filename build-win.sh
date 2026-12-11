@@ -159,9 +159,12 @@ done
 BUILDS=$(awk -F'\t' '$1 == "name" { printf "%s%s", sep, $2; sep = ", " }' managed/Framework/Builds/*.tsv)
 sed "s/@VERSION@/$CX_VERSION/g; s/@BUILDS@/$BUILDS/g" packaging/README-win.txt > "$OUT/README.txt"
 packaging/licenses.sh "$OUT/LICENSES.txt"
-# ADR 0900: every plugin in plugins-src/, built as its own library with its helpers, in the plugins folder the
-# player drops beside cx.cfg. Each still starts off; unsigned ones load only in developer mode.
-tools/plugins/build-win.sh "$OUT/plugins"
+# ADR 0900: every plugin in the plugins-haze submodule, built as its own library with its helpers, in the plugins
+# folder the player drops beside cx.cfg. Each still starts off; unsigned ones load only in developer mode. The plugins
+# build against the SDK they vendor, so it must be this tree's.
+[ -f plugins-haze/tools/build-win.sh ] || { echo "!! no plugins-haze: git submodule update --init plugins-haze" >&2; exit 1; }
+diff -rq sdk plugins-haze/sdk -x CX_REVISION >/dev/null || { echo "!! plugins-haze/sdk differs from sdk/: copy sdk/ there first" >&2; exit 1; }
+plugins-haze/tools/build-win.sh "$(pwd)/$OUT/plugins" "$(pwd)"
 # Contents, not the folder: the README says "unpack here" and that has to be true.
 python3 -c "import shutil; shutil.make_archive('$OUT', 'zip', '$OUT')"
 echo ">> artifacts ($OUT/, $OUT.zip):"; ls -1 "$OUT"

@@ -24,7 +24,7 @@ loaded and why anything was refused.
 A plugin loads only when `index.txt` is signed by a key built into CX (`packaging/plugin_signers`, under the
 `cx-plugins` namespace) and lists the SHA-512 of its `plugin.json` and of its stage or library and each helper, at its exact version.
 One signature from any listed key is enough. A
-maintainer reviews a plugin, adds its lines and signs the index with `tools/plugins/sign-index.sh`.
+maintainer reviews a plugin, adds its lines and signs the index with `plugins-haze/tools/sign-index.sh`.
 
 `plugins.developer` (off) loads unsigned plugins too, for authors testing their own; the panel and `cx.log` mark
 each as UNSIGNED.
@@ -95,7 +95,7 @@ server the player is on and swaps when they reach another, starting at the knob'
 | `frame.postpresent` | `CxFrameCtx` | after the present |
 | `area.loaded` | `CxAreaCtx` | after an area finishes loading, per-server rows already swapped |
 | `model.parsed` | `CxModelCtx` (`sdk/services/cx_model.h`) | after a model parses, before the cache files it; loader thread |
-| `frame.compute` | `CxPassRec` (`sdk/services/cx_pass.h` v2) | a plugin's compute step, after the light clusters and before the depth prepass; never in a capture. Declared with `cx.pass` `compute()`, not `on` ([wake.md](plugins/wake.md)) |
+| `frame.compute` | `CxPassRec` (`sdk/services/cx_pass.h` v2) | a plugin's compute step, after the light clusters and before the depth prepass; never in a capture. Declared with `cx.pass` `compute()`, not `on` ([wake.md](../../plugins-haze/docs/wake.md)) |
 
 A BEFORE callback returning `CX_SKIP` skips the work and any REPLACE. A point takes one REPLACE. Each point holds up
 to 16 callbacks per phase.
@@ -105,7 +105,7 @@ to 16 callbacks per phase.
 ### Look slots (cx.shader, cx.look)
 
 Each is `managed/Alloy/Shaders/cx_plug_<slot>.glsl`; its head comment is the contract and its default does nothing.
-`plugins-src/looks` fills them all ([looks.md](plugins/looks.md)).
+`plugins-haze/plugins/looks` fills them all ([looks.md](../../plugins-haze/docs/looks.md)).
 
 | slot | function | stage |
 |---|---|---|
@@ -118,7 +118,7 @@ Each is `managed/Alloy/Shaders/cx_plug_<slot>.glsl`; its head comment is the con
 | `wlook` | `void CxPlugWaterLook(CxDraw d, vec3 V, inout vec3 N, inout vec3 albedo, inout float film, inout float filmRough, inout float filmF0)` | lit |
 | `water` | `CxPlugWaterNormal`, `CxPlugWaterAlpha`, `CxPlugWaterSpec`, `CxPlugWaterShore` | owned water |
 | `tblend` | `vec3 CxPlugTileBlend(ivec2 px, vec2 size)` | reflection history (parameters loose) |
-| `wake` | `vec3 CxPlugWakeNormal(vec3 N, vec2 surf, vec3 surfN, out float foam)`, `vec3 CxPlugWakeFoam(vec3 lit, float foam, float ice, vec3 light)` | owned water; `plugins-src/wake` fills it ([wake.md](plugins/wake.md)) |
+| `wake` | `vec3 CxPlugWakeNormal(vec3 N, vec2 surf, vec3 surfN, out float foam)`, `vec3 CxPlugWakeFoam(vec3 lit, float foam, float ice, vec3 light)` | owned water; `plugins-haze/plugins/wake` fills it ([wake.md](../../plugins-haze/docs/wake.md)) |
 
 The per-draw data these slots read is the record's look lanes (`CxDraw.leaf.xy`), filled by the one classifier a
 plugin registers through `cx.look` (`sdk/services/cx_look.h`).
@@ -138,7 +138,7 @@ A slot may also sample the one image a `cx.pass` v2 compute step publishes, thro
   CX's or with another slot's, and a function the stage cannot reach (a fragment-only builtin in a vertex slot) fails
   that program's compile.
 
-The in-tree plugins keep their GLSL in `plugins-src/<id>/glsl/`, embedded into the plugin. `PluginShaders.SelfCheck`
+The in-tree plugins keep their GLSL in `plugins-haze/plugins/<id>/glsl/`, embedded into the plugin. `PluginShaders.SelfCheck`
 (`tools/selfcheck/run.sh`) embeds the same files, registers every plugin's slots, parameters, pass and compute texts
 at once through the real `cx.shader` and `cx.pass` paths, and compiles every Alloy program, graphics and compute, to
 SPIR-V. A new plugin text belongs in its `glsl/` folder and in that check's table.

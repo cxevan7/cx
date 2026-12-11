@@ -1,8 +1,0 @@
-{
-  "id": "bakebounce",
-  "version": "1.0.0",
-  "kind": "native",
-  "name": "Lightmap bounce light",
-  "license": "MIT",
-  "library": "cx_bakebounce.dll"
-}

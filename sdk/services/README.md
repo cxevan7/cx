@@ -26,7 +26,7 @@ Rules: hot seams (per frame, per draw, per record) allocate nothing and lock not
 
 ## Porting a feature (plugin side)
 
-1. The plugin's source lives in `plugins-src/<id>/`: `<Id>.csproj` importing `../../sdk/dotnet/CxPlugin.props`,
+1. The plugin's source lives in `plugins-haze/plugins/<id>/`: `<Id>.csproj` importing `../../sdk/dotnet/CxPlugin.props`,
    `plugin.json` (`"kind": "native"`, `"library": "cx_<id>.dll"`), and the code.
 2. The entry point:
    ```csharp
@@ -46,4 +46,4 @@ Rules: hot seams (per frame, per draw, per record) allocate nothing and lock not
 
 - `tools/selfcheck/run.sh --build-only` (fast compile) and `tools/selfcheck/run.sh` (all self-checks)
 - `tools/gates/run.sh`, and `./check-shaders.py` when GLSL changed
-- `dotnet build plugins-src/<id>` to compile the plugin (never `dotnet publish`, `./build.sh` or `./build-win.sh`)
+- `dotnet build plugins-haze/plugins/<id>` to compile the plugin (never `dotnet publish`, `./build.sh` or `./build-win.sh`)

@@ -1,8 +1,0 @@
-{
-  "id": "looks",
-  "version": "1.0.0",
-  "kind": "native",
-  "name": "Looks",
-  "license": "MIT",
-  "library": "cx_looks.dll"
-}

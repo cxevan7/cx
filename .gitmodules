@@ -2,3 +2,7 @@
 	path = third_party/funchook
 	url = https://github.com/kubo/funchook.git
 	ignore = dirty
+[submodule "plugins-haze"]
+	path = plugins-haze
+	url = https://github.com/cxevan7/nwncx-plugins-haze
+	branch = main

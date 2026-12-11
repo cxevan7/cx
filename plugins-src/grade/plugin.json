@@ -1,8 +1,0 @@
-{
-  "id": "grade",
-  "version": "1.0.0",
-  "kind": "native",
-  "name": "Grade & haze",
-  "license": "MIT",
-  "library": "cx_grade.dll"
-}

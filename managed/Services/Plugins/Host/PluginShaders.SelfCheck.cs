@@ -10,7 +10,7 @@ using Vortice.ShaderCompiler;
 namespace CX.Services.Plugins.Host;
 
 /// <summary>Every native plugin's shader text through CX's own shader path, all plugins at once, as a player can enable
-/// them together. The texts are the plugins' own files (plugins-src/&lt;id&gt;/glsl, embedded here under <c>plugsrc/</c>),
+/// them together. The texts are the plugins' own files (plugins-haze/plugins/&lt;id&gt;/glsl, embedded here under <c>plugsrc/</c>),
 /// spliced and declared through cx.shader and cx.pass as each plugin's init does; then every CX program a slot reaches,
 /// and the plugins' own pass and compute programs, are translated and compiled for Vulkan. Oracles: shaderc's verdict
 /// on each stage, and the slot graph read out of the embedded libraries, against which <see cref="Stages"/> is checked.</summary>
@@ -28,7 +28,7 @@ internal static unsafe class PluginShadersSelfCheck
                                      (string Name, string Vs, string Fs, string Sampler)? Pass = null,
                                      (string Name, string Cs, string Image)? Compute = null);
 
-    /// <summary>plugins-src, plugin by plugin. A plugin with no GLSL is listed so a new file of its is not left out.</summary>
+    /// <summary>The plugins-haze submodule's plugins, plugin by plugin. A plugin with no GLSL is listed so a new file of its is not left out.</summary>
     private static readonly PluginGlsl[] Plugins =
     [
         new("aitex", ["aitex"], [("ai", "ai")]),
@@ -137,7 +137,7 @@ internal static unsafe class PluginShadersSelfCheck
         void Use(string id, string name)
         {
             string key = id + "/" + name;
-            check.Expect(files.ContainsKey(key), $"plugins-src/{id}/glsl/{name}.glsl is embedded");
+            check.Expect(files.ContainsKey(key), $"plugins-haze/plugins/{id}/glsl/{name}.glsl is embedded");
             if (!used.Add(key) || !files.TryGetValue(key, out string? text)) return;
             foreach (string line in text.Split('\n'))
             {
@@ -154,7 +154,7 @@ internal static unsafe class PluginShadersSelfCheck
             if (p.Compute is { } c) Use(p.Id, c.Cs);
         }
         foreach (string key in files.Keys)
-            check.Expect(used.Contains(key), $"plugins-src/{key.Replace("/", "/glsl/")}.glsl is registered by its plugin as this check lists it");
+            check.Expect(used.Contains(key), $"plugins-haze/plugins/{key.Replace("/", "/glsl/")}.glsl is registered by its plugin as this check lists it");
         check.Expect(files.Count > 0, "the plugins' GLSL is embedded under plugsrc/");
     }
 

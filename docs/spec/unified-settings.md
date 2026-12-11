@@ -918,7 +918,7 @@ empty unless the device refused the effect, then "Depth of field is off for this
 | dof.neverblur | Never blur the player | T | on | U | L | — | Keeps your character inside the sharp band, wherever the focus is. |
 
 **World** — groups `grass` (340), `weather` (342), `fog` (344), `vfog` (345, *Volumetric fog*), `silhouette` (347,
-*Silhouettes*). Area transitions moved to the `transitions` plugin (`docs/spec/plugins/transitions.md`). `water` (346) declares a ChatOnly master and two diagnostics, so it has no submenu.
+*Silhouettes*). Area transitions moved to the `transitions` plugin (`plugins-haze/docs/transitions.md`). `water` (346) declares a ChatOnly master and two diagnostics, so it has no submenu.
 
 | key | label | kind | range · default | tier | eff | section | help |
 |---|---|---|---|---|---|---|---|

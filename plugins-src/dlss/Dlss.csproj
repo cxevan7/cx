@@ -1,7 +1,0 @@
-<Project Sdk="Microsoft.NET.Sdk">
-  <Import Project="../../sdk/dotnet/CxPlugin.props" />
-  <PropertyGroup>
-    <AssemblyName>cx_dlss</AssemblyName>
-    <RootNamespace>CX.Plugins.Dlss</RootNamespace>
-  </PropertyGroup>
-</Project>

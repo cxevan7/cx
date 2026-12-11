@@ -13,7 +13,7 @@
  * tick the player arrived into weather already running (weather.arrive): cover snaps to settled rather than growing.
  *
  * The look is the plugin's own GLSL through cx.shader: slot "ice" (the water stage, cx_plug_ice.glsl) and slot
- * "icepaint" (painted water in the lit stage, cx_plug_icepaint.glsl); docs/spec/plugins/ice.md has their functions.
+ * "icepaint" (painted water in the lit stage, cx_plug_icepaint.glsl); plugins-haze/docs/ice.md has their functions.
  * set_ice() only tells CX the amount, for its weather stats line.
  */
 #ifndef CX_WATER_H
