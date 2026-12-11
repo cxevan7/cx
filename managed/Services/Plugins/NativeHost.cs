@@ -43,9 +43,9 @@ internal static unsafe class NativeHost
     /// <summary>The one export a plugin defines.</summary>
     internal const string InitExport = "cx_plugin_init";
     /// <summary>A knob tier's flag bit (sdk/cx_plugin.h <c>CX_KNOB_PER_SERVER</c>): the row keeps a value per server.</summary>
-    internal const int PerServerFlag = 0x100;
+    internal const int PerServerFlag = 0x100;   // not-an-offset: plugin ABI flag bits (sdk/)
     /// <summary>A knob tier's flag bit (sdk/cx_plugin.h <c>CX_KNOB_SERVER</c>): a server may hold the row through cx_policy.</summary>
-    internal const int ServerHoldFlag = 0x200;
+    internal const int ServerHoldFlag = 0x200;   // not-an-offset: plugin ABI flag bits (sdk/)
     /// <summary>The most bytes a plugin library may weigh.</summary>
     internal const int MaxLibraryBytes = 64 * 1024 * 1024;
     /// <summary>The most bytes one helper file may weigh (an inference model can be large).</summary>
@@ -107,7 +107,15 @@ internal static unsafe class NativeHost
         if (p.Library == null) { loaded.Status = "refused -- no library"; return; }
         string? path = CheckedCopy(p, out string why);
         if (path == null) { loaded.Status = "refused -- " + why; report.Add($"{p.Manifest.Id}: {loaded.Status}"); return; }
-        if (!NativeLibrary.TryLoad(path, out IntPtr lib)) { loaded.Status = "failed -- the library does not load on this system"; report.Add($"{p.Manifest.Id}: {loaded.Status}"); return; }
+        IntPtr lib;
+        // Windows' own reason goes in the report: a missing runtime and an antivirus block read alike otherwise
+        try { lib = NativeLibrary.Load(path); }
+        catch (Exception e) when (e is DllNotFoundException or BadImageFormatException)
+        {
+            loaded.Status = $"failed -- the library does not load on this system ({e.Message.Trim()})";
+            report.Add($"{p.Manifest.Id}: {loaded.Status}");
+            return;
+        }
         if (!NativeLibrary.TryGetExport(lib, InitExport, out IntPtr init))
         { loaded.Status = $"failed -- no {InitExport} export"; report.Add($"{p.Manifest.Id}: {loaded.Status}"); return; }
         _s.Initializing = self;

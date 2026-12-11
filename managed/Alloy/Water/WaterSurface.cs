@@ -504,7 +504,7 @@ internal static class WaterSurface
                           Vector3.Transform(mesh.Positions[f.V1], world), Vector3.Transform(mesh.Positions[f.V2], world), f.Surface);
             }
         }
-        int covered = DryCovered(z, key, top);
+        int covered = DryCovered(z, key, top, surf);
         var sandDry = new byte[n];
         int sandTexels = 0;
         for (int i = 0; i < n; i++)
@@ -824,12 +824,13 @@ internal static class WaterSurface
     /// mean of the 8-neighbours already holding one. <paramref name="stamp"/> is scratch of the map's size.</summary>
     /// <summary>Turn the water texels the walkmesh's <paramref name="top"/> covers into dry ground: a tileset's sea
     /// sheet runs on under the beach, and its shore is where the sand rises through it. Returns the texels turned.</summary>
-    internal static int DryCovered(Span<float> z, Span<int> key, ReadOnlySpan<float> top)
+    internal static int DryCovered(Span<float> z, Span<int> key, ReadOnlySpan<float> top, ReadOnlySpan<int> surf)
     {
         int turned = 0;
         for (int i = 0; i < key.Length; i++)
         {
-            if (key[i] == 0) continue;
+            // a walkmesh face the area calls water is a bed you wade, however high it sits
+            if (key[i] == 0 || TileBuild.Water(surf[i])) continue;
             float over = top[i] - z[i];
             if (over <= CoverM || over >= DeckM) continue;
             key[i] = 0;

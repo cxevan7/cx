@@ -107,15 +107,22 @@ internal static class WaterSurfaceSelfCheck
         return flow[WaterSurface.TexelIndex(x, y, side)];
     }
 
-    /// <summary>A sea sheet at z 1 over no ground, a seabed, a beach that rises through it and a bridge deck.</summary>
+    /// <summary>A sea sheet at z 1 over no ground, a seabed, a beach that rises through it and a bridge deck; then a
+    /// stream whose water walkmesh sits just over its sheet.</summary>
     private static void Covered(Checker check)
     {
         float[] z = { 1f, 1f, 1f, 1f };
         int[] key = { 1, 1, 1, 1 };
         float[] top = { float.NegativeInfinity, 0.5f, 1.5f, 5f };
-        int turned = WaterSurface.DryCovered(z, key, top);
+        int[] surf = { -1, 4, 4, 4 };
+        int turned = WaterSurface.DryCovered(z, key, top, surf);
         check.Expect(turned == 1 && key[0] == 1 && key[1] == 1 && key[2] == 0 && z[2] == 0f && key[3] == 1,
             $"only the beach over the sheet dries it ({turned} turned; keys {key[0]} {key[1]} {key[2]} {key[3]})");
+        // a stream's walkmesh, marked water (surfacemat 6), a little over its sheet stays water
+        float[] zs = { 1f };
+        int[] ks = { 1 };
+        int bed = WaterSurface.DryCovered(zs, ks, new[] { 1.05f }, new[] { 6 });
+        check.Expect(bed == 0 && ks[0] == 1, $"a water walkmesh over the sheet is a bed, not ground ({bed} turned)");
     }
 
     /// <summary>Falls onto the 10 m pond at z 1 (texels 10..29). A sheet's foot midpoint lands on the texel under it:
