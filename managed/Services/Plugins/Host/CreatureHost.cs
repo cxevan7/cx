@@ -40,7 +40,9 @@ internal sealed unsafe class CreatureHost : IPluginHostService
     public uint Version => 2;
 
     /// <summary>cx_creature.h flags.</summary>
-    internal const int FlagFresh = 1, FlagDown = 2;
+    internal const int FlagFresh = 1, FlagDown = 2, FlagLevel = 4;
+    /// <summary>Where the damage level row sits in the flags (bits 8..15), valid with <see cref="FlagLevel"/>.</summary>
+    internal const int LevelShift = 8;
     /// <summary>The <c>damagelevels.2da</c> row the server sends for a dead creature (<see cref="EngineLayout.StatsDamage"/>).</summary>
     internal const byte DeadLevel = 5;
     /// <summary>Bodies whose last sample a velocity is taken from, direct-mapped by id: a bucket that changes hands
@@ -162,7 +164,7 @@ internal sealed unsafe class CreatureHost : IPluginHostService
         _s.Lo[slot] = lo;
         _s.Hi[slot] = hi;
         out_[slot] = new CxCreature { Id = id, Pos = p, Vel = Velocity(id, p, now, out bool fresh),
-                                      Flags = (fresh ? FlagFresh : 0) | (Down(SceneDb.Objects.IdAt(root)) ? FlagDown : 0) };
+                                      Flags = (fresh ? FlagFresh : 0) | LevelFlags(SceneDb.Objects.IdAt(root)) };
         Size(ref out_[slot], lo, hi);
     }
 
@@ -191,16 +193,21 @@ internal sealed unsafe class CreatureHost : IPluginHostService
         return -1;
     }
 
-    /// <summary>True when the server's damage level for body <paramref name="body"/> reads dead: the creature the game
-    /// tied to the body's gob (<c>SetExternalData</c>, kind 5), through its stats. CX reads no hit points (ADR-0060).</summary>
-    private static bool Down(DbId body)
+    /// <summary>Body <paramref name="body"/>'s damage level row as flags: the row in bits 8..15 with <see cref="FlagLevel"/>,
+    /// and <see cref="FlagDown"/> on the dead row; 0 when the body has no creature behind it. The row is the server's, read
+    /// from the creature the game tied to the body's gob (<c>SetExternalData</c>, kind 5) through its stats; a server's own
+    /// damagelevels.2da may add rows (bleed stages), which plugins read raw. CX reads no hit points (ADR-0060).</summary>
+    internal static int LevelFlags(DbId body)
     {
-        if (FacadeParts.ExternalDataType(body) != EngineLayout.GobKindCreature) return false;
+        if (FacadeParts.ExternalDataType(body) != EngineLayout.GobKindCreature) return 0;
         nint game = FacadeParts.ExternalData(body);
-        if (game == 0) return false;
+        if (game == 0) return 0;
         CNWCCreatureStats stats = new CNWCCreature(game).Stats;
-        return !stats.IsNull && stats.Damage >= DeadLevel;
+        return stats.IsNull ? 0 : Level(stats.Damage);
     }
+
+    /// <summary>Damage level row <paramref name="row"/> as flags.</summary>
+    internal static int Level(byte row) => FlagLevel | row << LevelShift | (row == DeadLevel ? FlagDown : 0);
 
     /// <summary>Attachment hops walked from a part to its creature, as the renderer's own walk takes.</summary>
     private const int MaxHops = 8;

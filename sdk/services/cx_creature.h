@@ -13,9 +13,10 @@
  * so call it once a frame from one place. CX_CREATURE_FRESH marks a body with no usable previous sample (first seen,
  * or not sampled for 0.5 s): its velocity is 0. A second call inside the same millisecond keeps the velocity.
  *
- * CX_CREATURE_DOWN (v2) marks a body whose damage level, as the server sent it (the damagelevels.2da row the game's own
- * injury caption reads), is the dead row. CX reads no hit points: a server that sends no damage level, or sends a
- * living row for a dying creature, leaves the flag clear.
+ * CX_CREATURE_LEVEL (v2) marks a body whose damage level CX read: the damagelevels.2da row the server sent (the row the
+ * game's own injury caption reads) is CX_CREATURE_LEVEL_OF(flags). A server's own 2da may add rows past the stock 0..5
+ * (bleed-out stages, say), so a plugin decides which rows mean what. CX_CREATURE_DOWN (v2) marks the stock dead row, 5.
+ * CX reads no hit points.
  *
  * set_coat(id, amount) (v2) sets a listed body's coat, 0..1 (clamped), and returns 0, or -1 when id is no live body.
  * CX carries it, unread, in the draw records of the body's lit opaque and cutout parts and of whatever rides it (head,
@@ -34,7 +35,9 @@
 #include "../cx_plugin.h"
 
 #define CX_CREATURE_FRESH 1 /* no previous sample: the velocity is 0 */
-#define CX_CREATURE_DOWN 2  /* v2: the server's damage level for it is the dead row */
+#define CX_CREATURE_DOWN 2  /* v2: the server's damage level for it is the stock dead row (5) */
+#define CX_CREATURE_LEVEL 4 /* v2: the damage level row is known: CX_CREATURE_LEVEL_OF(flags) */
+#define CX_CREATURE_LEVEL_OF(flags) (((flags) >> 8) & 0xFF)
 
 typedef struct CxCreature
 {

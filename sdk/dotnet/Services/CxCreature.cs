@@ -8,8 +8,12 @@ namespace CX.PluginSdk;
 public static class CxCreatureAbi
 {
     public const int Fresh = 1;
-    /// <summary>v2: the server's damage level for the body is the dead row.</summary>
+    /// <summary>v2: the server's damage level for the body is the stock dead row (5).</summary>
     public const int Down = 2;
+    /// <summary>v2: the damage level row is known; <see cref="LevelOf"/> reads it.</summary>
+    public const int Level = 4;
+    /// <summary>The damagelevels.2da row in <paramref name="flags"/> (valid with <see cref="Level"/>).</summary>
+    public static int LevelOf(int flags) => flags >> 8 & 0xFF;
 }
 
 [StructLayout(LayoutKind.Sequential)]

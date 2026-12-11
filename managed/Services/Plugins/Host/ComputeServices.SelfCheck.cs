@@ -192,6 +192,11 @@ internal static unsafe class ComputeServicesSelfCheck
         check.Expect(t->Version == 2 && t->Size == (uint)sizeof(CxCreatureTable), "cx.creature says its version and size");
         check.Expect(t->SetCoat != null && t->SetCoat(0u, 0.5f) == -1 && t->SetCoat(0xFFFFFu, 0.5f) == -1,
                      "set_coat refuses an id that is no live creature");
+        int dead = CreatureHost.Level(CreatureHost.DeadLevel), bleed = CreatureHost.Level(17), well = CreatureHost.Level(0);
+        check.Expect((dead & CreatureHost.FlagDown) != 0 && (dead >> CreatureHost.LevelShift & 0xFF) == 5
+                     && (bleed & CreatureHost.FlagDown) == 0 && (bleed >> CreatureHost.LevelShift & 0xFF) == 17
+                     && (well & CreatureHost.FlagLevel) != 0 && (well >> CreatureHost.LevelShift & 0xFF) == 0 && (well & CreatureHost.FlagDown) == 0,
+                     "the damage level row rides in flags bits 8..15 with LEVEL set, DOWN only on the stock dead row");
         CxCreature* out_ = stackalloc CxCreature[4];
         check.Expect(t->Nearby(0f, 0f, 10f, null, 4) == 0 && t->Nearby(0f, 0f, 0f, out_, 4) == 0 && t->Nearby(float.NaN, 0f, 10f, out_, 4) == 0,
                      "no list, no radius or a point that is not one lists nothing");
