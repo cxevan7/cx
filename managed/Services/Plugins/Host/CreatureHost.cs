@@ -4,6 +4,8 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using CX.Alloy;
 using CX.Alloy.Db;
+using CX.Alloy.Seam;
+using CX.Engine;
 using CX.Framework;
 
 namespace CX.Services.Plugins.Host;
@@ -24,18 +26,23 @@ internal unsafe struct CxCreatureTable
 {
     public uint Version, Size;
     public delegate* unmanaged[Cdecl]<float, float, float, CxCreature*, int, int> Nearby;
+    /// <summary>Version 2.</summary>
+    public delegate* unmanaged[Cdecl]<uint, float, int> SetCoat;
 }
 
 /// <summary>The <c>cx.creature</c> service: the creatures standing near a point as CX's scene database holds them (the
 /// pass scene's visible creature bodies: their root position and hit box), with a velocity CX keeps from each body's
-/// previous sample. No engine read of its own: the same records the grass push reads.</summary>
+/// previous sample, and (v2) whether the server's damage level reads dead; set_coat hands a body's coat to its parts'
+/// records (<see cref="CreatureCoat"/>).</summary>
 internal sealed unsafe class CreatureHost : IPluginHostService
 {
     public string Name => "cx.creature";
-    public uint Version => 1;
+    public uint Version => 2;
 
     /// <summary>cx_creature.h flags.</summary>
-    internal const int FlagFresh = 1;
+    internal const int FlagFresh = 1, FlagDown = 2;
+    /// <summary>The <c>damagelevels.2da</c> row the server sends for a dead creature (<see cref="EngineLayout.StatsDamage"/>).</summary>
+    internal const byte DeadLevel = 5;
     /// <summary>Bodies whose last sample a velocity is taken from, direct-mapped by id: a bucket that changes hands
     /// restarts at no velocity.</summary>
     internal const int Buckets = 256;
@@ -76,6 +83,7 @@ internal sealed unsafe class CreatureHost : IPluginHostService
         t->Version = Version;
         t->Size = (uint)sizeof(CxCreatureTable);
         t->Nearby = &HNearby;
+        t->SetCoat = &HSetCoat;
         _s.Table = t;
         return t;
     }
@@ -84,6 +92,9 @@ internal sealed unsafe class CreatureHost : IPluginHostService
     private static int HNearby(float x, float y, float radius, CxCreature* out_, int cap)
         => out_ == null || cap <= 0 || !float.IsFinite(x) || !float.IsFinite(y) || !(radius > 0f) ? 0
          : Nearby(new Vector2(x, y), radius, out_, cap, Stopwatch.GetTimestamp());
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int HSetCoat(uint id, float amount) => CreatureCoat.Set(id, amount) ? 0 : -1;
 
     /// <summary>Up to <paramref name="cap"/> creature bodies of the pass scene within <paramref name="radius"/> metres of
     /// <paramref name="at"/>, the nearest kept when there are more. Hot: no allocation past the candidate list's rare growth.</summary>
@@ -150,7 +161,8 @@ internal sealed unsafe class CreatureHost : IPluginHostService
         else n++;
         _s.Lo[slot] = lo;
         _s.Hi[slot] = hi;
-        out_[slot] = new CxCreature { Id = id, Pos = p, Vel = Velocity(id, p, now, out bool fresh), Flags = fresh ? FlagFresh : 0 };
+        out_[slot] = new CxCreature { Id = id, Pos = p, Vel = Velocity(id, p, now, out bool fresh),
+                                      Flags = (fresh ? FlagFresh : 0) | (Down(SceneDb.Objects.IdAt(root)) ? FlagDown : 0) };
         Size(ref out_[slot], lo, hi);
     }
 
@@ -177,6 +189,17 @@ internal sealed unsafe class CreatureHost : IPluginHostService
             c = SceneDb.ObjAttachTo[c.Index];
         }
         return -1;
+    }
+
+    /// <summary>True when the server's damage level for body <paramref name="body"/> reads dead: the creature the game
+    /// tied to the body's gob (<c>SetExternalData</c>, kind 5), through its stats. CX reads no hit points (ADR-0060).</summary>
+    private static bool Down(DbId body)
+    {
+        if (FacadeParts.ExternalDataType(body) != EngineLayout.GobKindCreature) return false;
+        nint game = FacadeParts.ExternalData(body);
+        if (game == 0) return false;
+        CNWCCreatureStats stats = new CNWCCreature(game).Stats;
+        return !stats.IsNull && stats.Damage >= DeadLevel;
     }
 
     /// <summary>Attachment hops walked from a part to its creature, as the renderer's own walk takes.</summary>

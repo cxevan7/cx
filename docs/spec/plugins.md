@@ -105,7 +105,7 @@ to 16 callbacks per phase.
 ### Look slots (cx.shader, cx.look)
 
 Each is `managed/Alloy/Shaders/cx_plug_<slot>.glsl`; its head comment is the contract and its default does nothing.
-`plugins-haze/plugins/looks` fills them all ([looks.md](../../plugins-haze/docs/looks.md)).
+`plugins-haze/plugins/looks` fills them all ([looks.md](../../plugins-haze/docs/looks.md)) but `coat`, which `plugins-haze/plugins/snow` fills.
 
 | slot | function | stage |
 |---|---|---|
@@ -115,6 +115,7 @@ Each is `managed/Alloy/Shaders/cx_plug_<slot>.glsl`; its head comment is the con
 | `seam` | `vec3 CxPlugSeam(vec3 N, vec3 dp1, vec3 dp2, vec3 world, int draw)` | lit |
 | `detail` | `vec3 CxPlugDetail(vec3 N, vec2 uv, vec2 tapDx, vec2 tapDy, vec3 dp1, vec3 dp2, vec2 du1, vec2 du2, int feat, int slots, int draw)` | lit |
 | `contact` | `float CxPlugContact(vec3 world, vec3 ng, float viewW)` | lit |
+| `coat` | `void CxPlugCoat(CxDraw d, float coat, vec3 world, vec3 Ng, vec3 V, inout vec3 N, inout vec3 albedo, inout float rough, inout float spec, inout float metal, inout vec3 specColor, inout float envLevel)` | lit; a creature's parts and riders, `coat` from `cx.creature` `set_coat` (`CxDraw.leaf.w`) |
 | `wlook` | `void CxPlugWaterLook(CxDraw d, vec3 V, inout vec3 N, inout vec3 albedo, inout float film, inout float filmRough, inout float filmF0)` | lit |
 | `water` | `CxPlugWaterNormal`, `CxPlugWaterAlpha`, `CxPlugWaterSpec`, `CxPlugWaterShore` | owned water |
 | `tblend` | `vec3 CxPlugTileBlend(ivec2 px, vec2 size)` | reflection history (parameters loose) |

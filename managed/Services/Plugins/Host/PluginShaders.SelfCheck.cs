@@ -40,7 +40,7 @@ internal static unsafe class PluginShadersSelfCheck
             [("sway", "sway"), ("leaf", "leaf"), ("wlook", "wlook"), ("rim", "rim"), ("seam", "seam"), ("detail", "detail"),
              ("contact", "contact"), ("water", "water"), ("tblend", "tblend"), ("nosnow", "nosnow")]),
         new("meshsmooth", [], []),
-        new("snow", [], [], Pass: ("snowlayer", "snow_vs", "snow_fs", "uSnowGround")),
+        new("snow", [], [("coat", "coat_slot")], Pass: ("snowlayer", "snow_vs", "snow_fs", "uSnowGround")),
         new("transitions", [], []),
         new("wake", ["wake", "wakelook", "wakez", "wakesea", "wakefa", "wakefb", "wakeba", "wakebb", "wakebr"], [("wake", "wake_slot"), ("wakelit", "wake_paint"), ("wavez", "wake_z")], Compute: ("wake", "wake_cs", "wake")),
     ];

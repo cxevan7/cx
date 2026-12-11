@@ -7,7 +7,7 @@
  * once per recipe when its class settles (and again when its diffuse lands), never per draw, and returns the two lanes.
  * CX writes them on lit scenery records only (a creature's, an effect's or an unlit part's record carries 0, 0) and
  * reads nothing in them: the plugin's cx.shader slots (sway, leaf, wlook) decode them. leaf.z is CX's own (the
- * AI-map flag); leaf.w is unused.
+ * AI-map flag); leaf.w is the cx.creature coat (cx_creature.h set_coat).
  *
  * classifier(): one plugin; only inside cx_plugin_init. 0 on success.
  * reclassify(): asks the classifier again for every recipe and rewrites the records -- call it when a setting the

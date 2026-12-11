@@ -469,7 +469,8 @@ public sealed unsafe partial class AlloyRenderer
             && (uint)o < (uint)SceneDb.MaxObjects && SceneDb.ObjUnseen[o].Amount == 0f && !SceneDb.ObjUnseen[o].In
             && _oBone[i] < 0 && DbAnim.ComposeCount[o] == s.ComposeGen
             && SceneDb.Parts.MarkAt(part) <= s.PartClock
-            && SceneDb.Objects.MarkAt(o) <= s.ObjClock;
+            && SceneDb.Objects.MarkAt(o) <= s.ObjClock
+            && CoatHeld(i);
     }
 
     /// <summary>The stage's outputs for a settled slot: its row, with only the camera-dependent level redone.</summary>

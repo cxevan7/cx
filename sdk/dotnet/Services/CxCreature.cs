@@ -8,6 +8,8 @@ namespace CX.PluginSdk;
 public static class CxCreatureAbi
 {
     public const int Fresh = 1;
+    /// <summary>v2: the server's damage level for the body is the dead row.</summary>
+    public const int Down = 2;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -24,4 +26,6 @@ public unsafe struct CxCreatureService
 {
     public uint Version, Size;
     public delegate* unmanaged[Cdecl]<float, float, float, CxCreature*, int, int> Nearby;
+    /// <summary>Version 2.</summary>
+    public delegate* unmanaged[Cdecl]<uint, float, int> SetCoat;
 }
