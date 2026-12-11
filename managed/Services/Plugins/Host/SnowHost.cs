@@ -84,7 +84,62 @@ internal sealed unsafe class SnowHost : IPluginHostService
     /// <summary>Snow standing over (<paramref name="x"/>, <paramref name="y"/>), metres: the providing plugin's answer, or 0.</summary>
     internal static float DepthAt(float x, float y) => _s.DepthFn == null ? 0f : _s.DepthFn(_s.DepthUser, x, y);
 
-    public void Prepare(HookService hooks, ExtenderLog log) => _s.Stride = HookPoints.DeclareHost("cx.snow.stride");
+    public void Prepare(HookService hooks, ExtenderLog log)
+    {
+        _s.Stride = HookPoints.DeclareHost("cx.snow.stride");
+        CommandRegistry.Global.Register("/snowtop", "List the tile triangles over the focus (or /snowtop x y), highest first, and whether cx.snow hands each over",
+            args => { string r = TopReport(args); log.Info(r); return r; });
+    }
+
+    /// <summary>/snowtop: every tile triangle of the walk scene over a point, highest first, with its model, node and the
+    /// flags <see cref="TileTris"/> filters on. Cold: a diagnostic.</summary>
+    internal static string TopReport(string args)
+    {
+        Vector2 at = FocusNow;
+        string[] w = args.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (w.Length == 2 && float.TryParse(w[0], System.Globalization.CultureInfo.InvariantCulture, out float x)
+            && float.TryParse(w[1], System.Globalization.CultureInfo.InvariantCulture, out float y)) at = new Vector2(x, y);
+        uint scene = WalkCells.Scene;
+        var hits = new List<(float Z, string Say)>();
+        for (int o = 0; o < SceneDb.MaxObjects; o++)
+        {
+            if (!SceneDb.Objects.LiveAt(o) || (SceneDb.ObjFlags[o] & ObjFlag.Tile) == 0 || SceneDb.ObjScene[o].Value != scene) continue;
+            int first = SceneDb.ObjPartFirst[o], count = SceneDb.ObjPartCount[o];
+            for (int p = first; p < first + count; p++)
+            {
+                ModelDef? m = SceneDb.PartModel[p];
+                int node = SceneDb.PartNode[p];
+                if (m == null || (uint)node >= (uint)m.Nodes.Length) continue;
+                NodeDef nd = m.Nodes[node];
+                if (nd.Kind != NodeKind.TriMesh || nd.Mesh is not { } mesh) continue;
+                Matrix4x4 world = SceneDb.PartWorld[p];
+                uint[] ix = mesh.Indices;
+                uint n = (uint)mesh.Positions.Length;
+                float best = float.NegativeInfinity;
+                for (int k = 0; k + 2 < ix.Length; k += 3)
+                {
+                    if (ix[k] >= n || ix[k + 1] >= n || ix[k + 2] >= n) continue;
+                    Vector3 a = Vector3.Transform(mesh.Positions[ix[k]], world), b = Vector3.Transform(mesh.Positions[ix[k + 1]], world);
+                    Vector3 c = Vector3.Transform(mesh.Positions[ix[k + 2]], world);
+                    float area = (b.X - a.X) * (c.Y - a.Y) - (c.X - a.X) * (b.Y - a.Y);
+                    if (MathF.Abs(area) < 1e-8f) continue;
+                    float wa = ((b.X - at.X) * (c.Y - at.Y) - (c.X - at.X) * (b.Y - at.Y)) / area;
+                    float wb = ((c.X - at.X) * (a.Y - at.Y) - (a.X - at.X) * (c.Y - at.Y)) / area;
+                    if (wa < 0f || wb < 0f || wa + wb > 1f) continue;
+                    best = MathF.Max(best, wa * a.Z + wb * b.Z + (1f - wa - wb) * c.Z);
+                }
+                if (float.IsNegativeInfinity(best)) continue;
+                int r = SceneDb.PartRecipe[p];
+                bool kept = mesh.Render && SceneDb.PartEnabled[p] && SceneDb.PartMtl[p].Render && SceneDb.PartMtl[p].TileFade is not (1 or 2)
+                            && !(r >= 0 && DrawRecipe.Cls(r) == (int)AlloyClass.Water);
+                hits.Add((best, $"{best:F2} {m.Name}/{nd.Name} render {(mesh.Render ? 1 : 0)}{(SceneDb.PartMtl[p].Render ? 1 : 0)} enabled {(SceneDb.PartEnabled[p] ? 1 : 0)} "
+                               + $"tilefade {SceneDb.PartMtl[p].TileFade} fade {SceneDb.PartFade[p]:F1} alpha {SceneDb.PartAlpha[p]:F1} class {(r >= 0 ? ((AlloyClass)DrawRecipe.Cls(r)).ToString() : "none")} "
+                               + (kept ? "HANDED" : "left out")));
+            }
+        }
+        hits.Sort((l, r) => r.Z.CompareTo(l.Z));
+        return $"snowtop at ({at.X:F2}, {at.Y:F2}): " + (hits.Count == 0 ? "no tile triangle" : string.Join(" | ", hits.ConvertAll(h => h.Say).GetRange(0, Math.Min(6, hits.Count))));
+    }
 
     public void* Table(string pluginId)
     {
