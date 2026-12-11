@@ -100,7 +100,7 @@ internal sealed unsafe class WeatherHost : IPluginHostService
             SnowStrength = Weather.SnowStrength?.V ?? 0f,
             WindX = wind.X,
             WindY = wind.Y,
-            Flags = (Weather.Drawn ? FlagOn : 0) | (FrameInputs.Interior ? FlagInterior : 0) | (Weather.TilesetSkipsSnow ? FlagTilesetOwnSnow : 0),
+            Flags = (Weather.Drawn ? FlagOn : 0) | (FrameInputs.Indoors ? FlagInterior : 0) | (Weather.TilesetSkipsSnow ? FlagTilesetOwnSnow : 0),
         };
     }
 

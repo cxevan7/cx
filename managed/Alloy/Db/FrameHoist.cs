@@ -20,6 +20,7 @@ public struct FrameHoist
     /// <summary><c>CNWCArea</c> flags bit 0 -- interior/underground, so no sun. <c>SceneIsWorld</c> is a
     /// different question (a tile grid) and answering with it lost every outdoor area its sun.</summary>
     public bool Interior;
+    public bool Underground;
     /// <summary>The area's tile grid in world units (<c>tileWidth/Height * TileSize</c>).</summary>
     public Vector2 Extent;
     /// <summary>The area is on its NIGHT palette.</summary>
@@ -60,7 +61,7 @@ public struct FrameHoist
         h.HaveArea = !a.IsNull;
         if (a.IsNull)
         {
-            h.Interior = false; h.Extent = default; h.Night = false;
+            h.Interior = false; h.Underground = false; h.Extent = default; h.Night = false;
             h.Ambient = default; h.Diffuse = default; h.FogColour = default; h.FogAmount = 0;
             h.HaveAreaScene = false; h.AreaFogStart = 0f; h.AreaFogEnd = 0f;
             h.PlaceableLights = 0;
@@ -69,6 +70,7 @@ public struct FrameHoist
         else
         {
             h.Interior = (a.Flags & InteriorFlag) != 0;
+            h.Underground = (a.Flags & UndergroundFlag) != 0;
             h.Extent = new Vector2(a.TileWidth * AreaBorder.TileSize, a.TileHeight * AreaBorder.TileSize);
             bool night = a.IsNight != 0;
             h.Night = night;
@@ -87,6 +89,8 @@ public struct FrameHoist
 
     /// <summary><c>CNWCArea</c> flags bit 0: the area is interior/underground, so it has no sun.</summary>
     private const uint InteriorFlag = 1;
+    /// <summary><c>CNWCArea</c> flags bit 1: underground, roofed whatever bit 0 says (the sound scene reads it too).</summary>
+    private const uint UndergroundFlag = 2;
 
     private static Vector3 Triple(Span<float> c) => new(c[0], c[1], c[2]);
 

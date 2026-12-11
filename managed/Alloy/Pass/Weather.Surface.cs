@@ -145,7 +145,9 @@ internal static unsafe partial class Weather
         long now = Stopwatch.GetTimestamp();
         float dt = _surfTicks == 0 ? 0f : MathF.Min((float)(now - _surfTicks) / Stopwatch.Frequency, 0.25f);
         _surfTicks = now;
-        if (_off || !Enabled.V || _arr.AwaitingPlacement) { _wet = _snow = _puddle = 0f; SurfaceCleared(dt); PublishWater(dt, 0, frame); return; }
+        // indoors with nothing falling nothing lies, whatever a module-wide server depth says; scripted weather indoors still runs
+        bool falling = CurrentKind != Kind.None && Density > 0f;
+        if (_off || !Enabled.V || _arr.AwaitingPlacement || FrameInputs.Indoors && !falling) { _wet = _snow = _puddle = 0f; SurfaceCleared(dt); PublishWater(dt, 0, frame); return; }
         bool rain = CurrentKind == Kind.Rain && Density > 0f, snow = CurrentKind == Kind.Snow && Density > 0f;
         bool settled = false, arrived = false;
         if (_arr.PendingArrive && (rain || snow))
@@ -387,6 +389,14 @@ internal static unsafe partial class Weather
         TickSurface(7);
         check.Expect(_wet > 0f && VeilShare > 0f && CoverWanted && SurfacesVk && StageVk(Vector2.Zero, out _, out _) > 0,
           $"an interior-flagged area receiving rain runs Alloy precipitation, veil, cover, and surface wetting like vanilla (wet {_wet:F4})");
+        // underground with nothing falling: what lay (a server's held snow) goes
+        bool ugWas = FrameInputs.Underground;
+        FrameInputs.Interior = false; FrameInputs.Underground = true;
+        CurrentKind = Kind.None; Density = 0f; _snow = 1f; _wet = 1f;
+        _surfTicks = Stopwatch.GetTimestamp() - Stopwatch.Frequency / 10;
+        TickSurface(8);
+        check.Expect(_snow == 0f && _wet == 0f, $"an underground area with nothing falling keeps no snow or wetness (snow {_snow:F3}, wet {_wet:F3})");
+        FrameInputs.Underground = ugWas;
         FrameInputs.Interior = intWas; Cover.V = covWas; _vks.MapWetted = mapWetWas; Viz.V = vizWas;
         _off = offWas; _failed = failWas; DensityScale.V = dsWas; MaxCount.V = maxWas;
         _count = cntWas; _drips = dripWas; _drawn = drawnWas; _ticks = tickWas;

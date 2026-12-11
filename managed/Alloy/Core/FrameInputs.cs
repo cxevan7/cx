@@ -104,6 +104,10 @@ public static class FrameInputs
     /// rendering there. Recomputed once per frame by <see cref="SceneInputs"/> (which walks the engine's
     /// own area chain); false until an area is known, which is the exterior-shaped default.</summary>
     public static bool Interior { get => _cur.Interior; set => _cur.Interior = value; }
+    /// <summary>Current area carries the ARE underground flag; false until an area is known.</summary>
+    public static bool Underground { get => _cur.Underground; set => _cur.Underground = value; }
+    /// <summary>Interior or underground: roofed, so no weather falls or lies there.</summary>
+    public static bool Indoors => _cur.Interior || _cur.Underground;
     /// <summary>The area is on its night palette: the area directional is the moon. False until an area is known.</summary>
     public static bool Night { get => _cur.Night; set => _cur.Night = value; }
     /// <summary>The current area's world XY extent in metres -- its tile grid times
@@ -261,6 +265,7 @@ public static class FrameInputs
         public float[] LocalLightRange = new float[InitialLights];
         public Vector3[] LocalLightColor = new Vector3[InitialLights];
         public bool Interior;
+        public bool Underground;
         public bool Night;
         public Vector2 AreaExtent;
         public IntPtr AreaPtr;

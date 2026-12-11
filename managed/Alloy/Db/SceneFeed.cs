@@ -283,6 +283,7 @@ public static class SceneFeed
             _log?.Info($"SceneFeed: area is {(_interior ? "INTERIOR -- no sun shadows" : "exterior -- sun shadows on")}");
         }
         FrameInputs.Interior = h.Interior;
+        FrameInputs.Underground = h.Underground;
         FrameInputs.Night = h.Night;
         FrameInputs.AreaPtr = h.Area;
         FrameInputs.AreaExtent = h.Extent;
