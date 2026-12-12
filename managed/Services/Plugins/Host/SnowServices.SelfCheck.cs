@@ -48,6 +48,9 @@ internal static unsafe class SnowServicesSelfCheck
 
     private static void Weather(Checker check)
     {
+        check.Expect(SnowHost.Solid((int)AlloyClass.Opaque) && SnowHost.Solid((int)AlloyClass.Cutout) && !SnowHost.Solid((int)AlloyClass.Blended)
+                     && !SnowHost.Solid((int)AlloyClass.Additive) && !SnowHost.Solid((int)AlloyClass.Water),
+                     "tile_tris hands opaque and cutout parts over, never blended foliage cards, glows or water");
         var t = (CxWeatherTable*)new WeatherHost().Table("selfcheck");
         check.Expect(t->Version == 1 && t->Size == (uint)sizeof(CxWeatherTable), "cx.weather says its version and size");
         CxWeatherState st = default;

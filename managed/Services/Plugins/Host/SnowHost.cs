@@ -91,6 +91,10 @@ internal sealed unsafe class SnowHost : IPluginHostService
             args => { string r = TopReport(args); log.Info(r); return r; });
     }
 
+    /// <summary>Does a part of draw class <paramref name="cls"/> stand as a surface: opaque or alpha-tested. A blended part
+    /// (foliage cards, mostly clear), an additive glow or water is no surface to hang from or lift snow onto.</summary>
+    internal static bool Solid(int cls) => cls is (int)AlloyClass.Opaque or (int)AlloyClass.Cutout;
+
     /// <summary>/snowtop: every tile triangle of the walk scene over a point, highest first, with its model, node and the
     /// flags <see cref="TileTris"/> filters on. Cold: a diagnostic.</summary>
     internal static string TopReport(string args)
@@ -131,7 +135,7 @@ internal sealed unsafe class SnowHost : IPluginHostService
                 if (float.IsNegativeInfinity(best)) continue;
                 int r = SceneDb.PartRecipe[p];
                 bool kept = mesh.Render && SceneDb.PartEnabled[p] && SceneDb.PartMtl[p].Render && SceneDb.PartMtl[p].TileFade is not (1 or 2)
-                            && !(r >= 0 && DrawRecipe.Cls(r) == (int)AlloyClass.Water);
+                            && !(r >= 0 && !Solid(DrawRecipe.Cls(r)));
                 hits.Add((best, $"{best:F2} {m.Name}/{nd.Name} render {(mesh.Render ? 1 : 0)}{(SceneDb.PartMtl[p].Render ? 1 : 0)} enabled {(SceneDb.PartEnabled[p] ? 1 : 0)} "
                                + $"tilefade {SceneDb.PartMtl[p].TileFade} fade {SceneDb.PartFade[p]:F1} alpha {SceneDb.PartAlpha[p]:F1} class {(r >= 0 ? ((AlloyClass)DrawRecipe.Cls(r)).ToString() : "none")} "
                                + (kept ? "HANDED" : "left out")));
@@ -242,7 +246,7 @@ internal sealed unsafe class SnowHost : IPluginHostService
         return faces;
     }
 
-    /// <summary>Every drawn triangle of the walk scene's tiles, world space, less what the engine hides, tilefade parts and water. Cold:
+    /// <summary>Every drawn triangle of the walk scene's tiles, world space, less what the engine hides, tilefade parts and what is not solid (blended, additive, water). Cold:
     /// once per area.</summary>
     internal static int TileTris(void* user, delegate* unmanaged[Cdecl]<void*, CxSnowTri*, void> fn)
     {
@@ -265,7 +269,7 @@ internal sealed unsafe class SnowHost : IPluginHostService
                 if (!SceneDb.PartEnabled[p] || !SceneDb.PartMtl[p].Render) continue;
                 // tilefade 1 (a part that fades when it blocks the camera) and 2 (its cap) vanish when you come near: no surface to hang from
                 if (SceneDb.PartMtl[p].TileFade is 1 or 2) continue;
-                if (SceneDb.PartRecipe[p] is int r and >= 0 && DrawRecipe.Cls(r) == (int)AlloyClass.Water) continue;
+                if (SceneDb.PartRecipe[p] is int r and >= 0 && !Solid(DrawRecipe.Cls(r))) continue;
                 Matrix4x4 world = SceneDb.PartWorld[p];
                 uint[] ix = mesh.Indices;
                 uint n = (uint)mesh.Positions.Length;
