@@ -772,7 +772,12 @@ public static unsafe partial class MeshArena
         public readonly Queue<LodJob> Pending = new();
         public readonly ConcurrentQueue<LodJob> Done = new();
         public bool Started;
+        public int Epoch;
     }
+
+    /// <summary>Monotonic stamp bumped whenever off-thread LOD simplification installs new LOD1/LOD2 runs
+    /// (or on check reset), so static batch caches and settled rows never stay pinned to LOD0.</summary>
+    public static int LodEpoch => Volatile.Read(ref _lod.Epoch);
 
     private static readonly LodState _lod = new();
 
@@ -822,7 +827,11 @@ public static unsafe partial class MeshArena
             if (j.N1 > 0 && j.I1 != null && PlaceRun(j.I1, j.N1, out rr.Off1, out rr.Cnt1, out rr.IA1)) { any = true; added += rr.Cnt1; }
             if (j.N2 > 0 && j.I2 != null && PlaceRun(j.I2, j.N2, out rr.Off2, out rr.Cnt2, out rr.IA2)) { any = true; added += rr.Cnt2; }
             if (added > 0 && cxrs_arena_book_refs(_book, j.Id) > 0) _live.Indices += added;
-            if (any) PublishOne(j.Id);
+            if (any)
+            {
+                PublishOne(j.Id);
+                Interlocked.Increment(ref _lod.Epoch);
+            }
         }
     }
 
@@ -1301,6 +1310,7 @@ public static unsafe partial class MeshArena
             _logLeft = LogCap;
             Array.Clear(_refusedBy);
             Interlocked.Increment(ref _live.ReclaimEpoch);
+            Interlocked.Increment(ref _lod.Epoch);
             Publish();
             return true;
         }
@@ -1366,6 +1376,43 @@ public static unsafe partial class MeshArena
     internal static (int Base, nint Off0, int Cnt0) PlaceForCheck(int range)
     {
         lock (_gate) return Alive(range) ? (_ranges[range].Base, _ranges[range].Off0, _ranges[range].Cnt0) : (-1, 0, 0);
+    }
+
+    /// <summary>Copy one live range's LOD-0 CPU vertex mirror and index run into caller-owned scratch arrays
+    /// for offline/one-time geometry subdivision (e.g. fluid water). Returns false if the range is dead or empty.</summary>
+    internal static bool CopyRangeMirror(int range, ref float[] verts, out int strideFloats, out int vertCount,
+                                         ref ushort[] indices, out int idxCount)
+    {
+        strideFloats = 0;
+        vertCount = 0;
+        idxCount = 0;
+        lock (_gate)
+        {
+            if (range <= 0 || range >= _ranges.Length || !Alive(range)) return false;
+            ref Range rr = ref _ranges[range];
+            if (rr.NV <= 0 || rr.Cnt0 <= 0) return false;
+            Section sec = _sect[(int)rr.Format];
+            int stride = StrideOf[(int)rr.Format];
+            int nv = rr.NV;
+            long floatCountL = (long)nv * stride;
+            long vStartL = (long)rr.Base * stride;
+            long iStartL = (long)rr.Off0 / sizeof(ushort);
+            int ic = rr.Cnt0;
+            if (floatCountL <= 0 || vStartL < 0 || vStartL + floatCountL > sec.Mirror.Length
+                || iStartL < 0 || iStartL + ic > _idx.Mirror.Length)
+                return false;
+            int floatCount = (int)floatCountL;
+            int vStart = (int)vStartL;
+            int iStart = (int)iStartL;
+            if (verts.Length < floatCount) verts = new float[Math.Max(floatCount, verts.Length * 2)];
+            if (indices.Length < ic) indices = new ushort[Math.Max(ic, indices.Length * 2)];
+            sec.Mirror.AsSpan(vStart, floatCount).CopyTo(verts.AsSpan(0, floatCount));
+            _idx.Mirror.AsSpan(iStart, ic).CopyTo(indices.AsSpan(0, ic));
+            strideFloats = stride;
+            vertCount = nv;
+            idxCount = ic;
+            return true;
+        }
     }
 
     /// <summary>The interleaved vertex this range uploaded, for a bring-up dump: position, normal and the UV

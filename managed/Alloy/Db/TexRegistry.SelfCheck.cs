@@ -44,13 +44,56 @@ internal static unsafe partial class TexRegistry
             log.Always($"TexRegistry.SelfCheck: {what}");
         }
         const string Water = "bumpyshinytexture ttr01__env\r\nbumpmaptexture shinywater\r\n\r\nproceduretype arturo\r\n";
-        Expect(TxiNamesBumpyShiny(Water), "the stock water .txi does not read as bumpy-shiny");
+        Expect(TxiBumpyShinyTarget(Water) == "ttr01__env", "the stock water .txi does not name its bumpyshinytexture target");
         Expect(!TxiNamesEnvMap(Water), "the stock water .txi reads as env-mapped as well");
         Expect(TxiNamesEnvMap("envmaptexture tm_coinbase01\r\nalphamean 0.75\r\n"), "an env-map .txi does not read as env-mapped");
-        Expect(TxiNamesBumpyShiny("BumpyShinyTexture TM_Refl_Glass4\r\n"),
+        Expect(!TxiNamesEnvMap("#envmaptexture dlag__ref01\r\n"), "a commented envmaptexture line reads as env-mapped");
+        Expect(!TxiNamesEnvMap("envmaptexture NULL\r\n"), "envmaptexture NULL reads as env-mapped");
+        Expect(TxiBumpyShinyTarget("BumpyShinyTexture TM_Refl_Glass4\r\n") == "TM_Refl_Glass4",
                "the keyword is compared case-sensitively (the engine uses strcasecmp)");
-        Expect(!TxiNamesBumpyShiny(null), "a texture with no .txi at all reads as bumpy-shiny");
+        Expect(TxiBumpyShinyTarget("#bumpyshinytexture ttr01__env\r\n") == null,
+               "a commented bumpyshinytexture line reads as active");
+        Expect(TxiBumpyShinyTarget("bumpyshinytexture NULL\r\n") == null,
+               "bumpyshinytexture NULL reads as active");
+        Expect(TxiBumpyShinyTarget("bumpyshinytexture ttr01__env\r\nbumpyshinytexture NULL\r\n") == null,
+               "a later bumpyshinytexture NULL does not clear an earlier target");
+        Expect(TxiBumpyShinyTarget(null) == null, "a texture with no .txi at all reads as bumpy-shiny");
         Expect(!TxiNamesEnvMap(null), "a texture with no .txi at all reads as env-mapped");
+        Expect(TxiIsCubeMap("cube 1\r\nfilerange 6\r\n") && TxiIsCubeMap("cube true\r\n")
+            && !TxiIsCubeMap("cube 1\r\ncube 0\r\n") && !TxiIsCubeMap("#cube 1\r\n") && !TxiIsCubeMap(null),
+            "cube parsing does not match CAurTextureBasic::ParseField");
+        StandInRead? prevStandIn = ResourceStandIn;
+        try
+        {
+            bool busy = true;
+            ResourceStandIn = (string resref, ushort resType, out string? why) =>
+            {
+                why = null;
+                if (resType != TextFontLoad.ResTxi) return null;
+                if (resref.Equals("ttr01__env", StringComparison.OrdinalIgnoreCase))
+                    return System.Text.Encoding.ASCII.GetBytes("cube 1\r\nfilerange 6\r\n");
+                if (resref.Equals("tm_coinbase01", StringComparison.OrdinalIgnoreCase))
+                    return System.Text.Encoding.ASCII.GetBytes("# 2D env map\r\nmipmap 0\r\n");
+                if (resref.Equals("cx_busy_env", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (busy) { why = "busy"; return null; }
+                    return System.Text.Encoding.ASCII.GetBytes("cube 1\r\n");
+                }
+                return null;
+            };
+            Expect(IsCubeMapTarget(TxiBumpyShinyTarget(Water)),
+                   "a bumpyshinytexture target whose .txi declares cube 1 does not resolve as water");
+            Expect(!IsCubeMapTarget(TxiBumpyShinyTarget("BumpyShinyTexture TM_Refl_Glass4\r\n")),
+                   "a 2D glass reflection target with no .txi resolves as a cubemap (water)");
+            Expect(!IsCubeMapTarget("tm_coinbase01"),
+                   "a target whose .txi lacks cube 1 resolves as a cubemap (water)");
+            Expect(!IsCubeMapTarget("cx_busy_env"),
+                   "a transient read failure resolves as a cubemap");
+            busy = false;
+            Expect(IsCubeMapTarget("cx_busy_env"),
+                   "a transient read failure poisoned the cubemap cache");
+        }
+        finally { ResourceStandIn = prevStandIn; }
         // The ctor's state CAurTextureBasic starts every texture in: repeat, mipmapped, linear.
         bool clamp = false, nearest = false, mip = true;
         TxiSamplerWords("clamp 3\r\nmipmap 0\r\nfilter 0\r\n", ref clamp, ref nearest, ref mip);
@@ -573,7 +616,7 @@ internal static unsafe partial class TexRegistry
         var waiting = _waiting.ToArray();
         long resident = cxrs_tex_resident_bytes(_tbl), idle = cxrs_tex_idle_bytes(_tbl);
         uint oldRevision = cxrs_tex_slot_revision(_tbl, floor.Index);
-        var late = new Landed(floor, oldRevision, 40, 41, 64, TexCoverage.Opaque, false, false, null);
+        var late = new Landed(floor, oldRevision, 40, 41, 64, TexCoverage.Opaque, null, false, null);
         QueueReset("CX_RESET_FLOOR");
         QueueReset(source);
         ApplyResets();
@@ -732,11 +775,14 @@ internal static unsafe partial class TexRegistry
     private static bool BusyRetryAndWorkerTxiCheck(ExtenderLog log)
     {
         var check = new Checker(log, "TexRegistry.BusyRetryAndWorkerTxi.SelfCheck");
-        Clock wasClk = UseRetryClock(Clock.Stepped());
+        Clock stepped = Clock.Stepped();
+        Clock wasClk = UseRetryClock(stepped);
         var savedBusy = _busyRetry.Pending.ToArray();
         var savedWaiting = _waiting.ToArray();
+        long savedUrgPromos = _urg.UrgentPromotions;
         _busyRetry.Pending.Clear();
         TexId t = Insert("cx_busy_retry", TexKind.Plain);
+        TexId permFail = Insert("cx_busy_perm_fail", TexKind.Plain);
         int i = t.Index;
         try
         {
@@ -744,17 +790,51 @@ internal static unsafe partial class TexRegistry
             for (int attempt = 1; attempt <= MaxBusyRetries; attempt++)
             {
                 lock (_lock) cxrs_tex_set_pend(_tbl, i, PendFlight);
-                FileArrival(new Landed(t, rev, 0, 0, 0, TexCoverage.Unknown, false, false,
+                FileArrival(new Landed(t, rev, 0, 0, 0, TexCoverage.Unknown, null, false,
                                        "NWSync store was locked (SQLITE_BUSY)", Retry: true, AutoRetry: true));
-                check.Expect(StateOf(t) == TexState.Loading && _busyRetry.Pending.Count == 1,
+                check.Expect(StateOf(t) == TexState.Loading && _busyRetry.Pending.Count == 1 && _busyRetry.Scheduled[i],
                              $"busy attempt {attempt} should keep slot Loading and queue backoff retry");
+
+                // Overlapping duplicate busy arrival while backoff is already scheduled must NOT burn another attempt.
+                FileArrival(new Landed(t, rev, 0, 0, 0, TexCoverage.Unknown, null, false,
+                                       "NWSync store was locked (SQLITE_BUSY)", Retry: true, AutoRetry: true));
+                check.Expect(_busyRetry.Pending.Count == 1 && _busyRetry.Attempts[i] == attempt,
+                             $"duplicate busy arrival on attempt {attempt} burned an extra retry ({_busyRetry.Attempts[i]}) or queued twice ({_busyRetry.Pending.Count})");
+
+                // Calling PromoteUrgent every frame (as DbGui.Parts does for HUD portraits) must respect backoff
+                // instead of burning MaxBusyRetries in 5 frames, and mark the pending retry urgent for when due.
+                long promosBefore = _urg.UrgentPromotions;
+                PromoteUrgent(t);
+                check.Expect(_urg.UrgentPromotions == promosBefore && !_urg.Queued[i] && _busyRetry.Urgent[i],
+                             $"PromoteUrgent bypassed busy backoff on attempt {attempt} (promos {_urg.UrgentPromotions - promosBefore}, queued {_urg.Queued[i]})");
+
                 _busyRetry.Pending.Clear();
+                lock (_lock) { _busyRetry.Scheduled[i] = false; _busyRetry.Urgent[i] = false; }
             }
             lock (_lock) cxrs_tex_set_pend(_tbl, i, PendFlight);
-            FileArrival(new Landed(t, rev, 0, 0, 0, TexCoverage.Unknown, false, false,
+            FileArrival(new Landed(t, rev, 0, 0, 0, TexCoverage.Unknown, null, false,
                                    "NWSync store was locked (SQLITE_BUSY)", Retry: true, AutoRetry: true));
-            check.Expect(StateOf(t) == TexState.Failed && _busyRetry.Attempts[i] == 0,
-                         "exhausted busy retries should transition to Failed (retryable on Acquire)");
+            check.Expect(StateOf(t) == TexState.Failed && _busyRetry.Attempts[i] == 0 && !_busyRetry.Scheduled[i],
+                         "exhausted busy retries should transition to Failed (retryable)");
+
+            // Already-mounted GUI portraits never re-Acquire: PromoteUrgent must respect RetryMs, then resurrect
+            // the held retryable Failed slot back to Loading (preserving refs) instead of staying invisible forever.
+            int refsBefore = cxrs_tex_slot_refs(_tbl, i);
+            PromoteUrgent(t);
+            check.Expect(StateOf(t) == TexState.Failed,
+                         "PromoteUrgent resurrected a retryable Failed slot before RetryMs elapsed");
+            stepped.Step(RetryMs);
+            PromoteUrgent(t);
+            check.Expect(StateOf(t) == TexState.Loading && cxrs_tex_slot_refs(_tbl, i) == refsBefore,
+                         $"PromoteUrgent did not resurrect a held retryable Failed GUI slot after RetryMs (state={StateOf(t)}, refs={cxrs_tex_slot_refs(_tbl, i)}/{refsBefore})");
+
+            // Non-retryable Failed slot (genuine missing resource) stays Failed even after RetryMs.
+            LoadFailedOnce("cx_busy_perm_fail");
+            Fail(permFail.Index, "genuine missing resource", retry: false);
+            stepped.Step(RetryMs * 2);
+            PromoteUrgent(permFail);
+            check.Expect(StateOf(permFail) == TexState.Failed,
+                         "PromoteUrgent resurrected a non-retryable permanently Failed slot");
 
             // Stale worker .txi parse after an override reset must not overwrite the new revision's sampler/material.
             QueueReset("cx_busy_retry");
@@ -766,12 +846,16 @@ internal static unsafe partial class TexRegistry
         }
         finally
         {
+            _urg.UrgentPromotions = savedUrgPromos;
             _busyRetry.Attempts[i] = 0;
+            _busyRetry.Scheduled[i] = false;
+            _busyRetry.Urgent[i] = false;
             _busyRetry.Pending.Clear();
             foreach (BusyRetryEntry e in savedBusy) _busyRetry.Pending.Add(e);
             _waiting.Clear();
             foreach (int w in savedWaiting) _waiting.Enqueue(w);
             if (Valid(t)) Retire(i);
+            if (Valid(permFail)) Retire(permFail.Index);
             UseRetryClock(wasClk);
         }
         log.Info(check.Ok ? "TexRegistry.BusyRetryAndWorkerTxi.SelfCheck: passed" : "TexRegistry.BusyRetryAndWorkerTxi.SelfCheck: FAILED");
@@ -867,9 +951,9 @@ internal static unsafe partial class TexRegistry
                          "Finish() published a late failure for an already-resident slot");
 
             long failedBefore = _failed;
-            FileArrival(new Landed(syncSlot, syncRev, 0x7999u, 0xC0FF7999u, 1024, TexCoverage.Opaque, false, false, null));
-            FileArrival(new Landed(syncSlot, syncRev, 0x799Au, 0xC0FF799Au, 0, TexCoverage.Opaque, false, false, null, Preview: true));
-            FileArrival(new Landed(syncSlot, syncRev, 0, 0, 0, TexCoverage.Unknown, false, false, "late error", Retry: true));
+            FileArrival(new Landed(syncSlot, syncRev, 0x7999u, 0xC0FF7999u, 1024, TexCoverage.Opaque, null, false, null));
+            FileArrival(new Landed(syncSlot, syncRev, 0x799Au, 0xC0FF799Au, 0, TexCoverage.Opaque, null, false, null, Preview: true));
+            FileArrival(new Landed(syncSlot, syncRev, 0, 0, 0, TexCoverage.Unknown, null, false, "late error", Retry: true));
             check.Expect(StateOf(syncSlot) == TexState.Resident && _name[syncSlot.Index] == syncName && _failed == failedBefore,
                          "late arrivals corrupted an already sync-landed slot or incremented _failed");
             check.Expect(_graveyard.Contains(0x7999u) && _graveyard.Contains(0x799Au)
@@ -906,7 +990,7 @@ internal static unsafe partial class TexRegistry
             urgPrevSlot = Insert("cx_urg_prev", TexKind.Plain);
             uint urgRev = cxrs_tex_slot_revision(_tbl, urgPrevSlot.Index);
             lock (_lock) { _urg.Queued[urgPrevSlot.Index] = true; cxrs_tex_set_pend(_tbl, urgPrevSlot.Index, PendFlight); }
-            FileArrival(new Landed(urgPrevSlot, urgRev, 0x7300u, 0xC0FF7300u, 0, TexCoverage.Opaque, false, false, null, Preview: true));
+            FileArrival(new Landed(urgPrevSlot, urgRev, 0x7300u, 0xC0FF7300u, 0, TexCoverage.Opaque, null, false, null, Preview: true));
             check.Expect(_preview[urgPrevSlot.Index] && _urg.Queued[urgPrevSlot.Index]
                          && cxrs_tex_get_pend(_tbl, urgPrevSlot.Index) == PendNone,
                          "preview arrival while urgent job was queued unexpectedly re-offered or dropped _urg.Queued");

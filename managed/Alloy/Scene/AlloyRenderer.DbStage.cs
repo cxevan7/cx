@@ -1,6 +1,7 @@
 using CX.Engine;
 using System;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using CX.Alloy.Db;
 using CX.Framework;
 using CX.Graphics;
@@ -14,8 +15,8 @@ namespace CX.Alloy;
 public sealed unsafe partial class AlloyRenderer
 {
     private const int RecWhyModel = 0, RecWhyPrev = 1, RecWhyDissolve = 2, RecWhyAlpha = 3, RecWhyAmb = 4, RecWhyDif = 5,
-                      RecWhyEmi = 6, RecWhySlots = 7, RecWhyFeat = 8, RecWhyStale = 9, RecWhyReveal = 10, RecWhyCount = 11;
-    private static readonly string[] RecWhyName = { "model", "prev", "dissolve", "alpha", "amb", "dif", "emi", "slots", "feat", "stale", "reveal" };
+                      RecWhyEmi = 6, RecWhySlots = 7, RecWhyFeat = 8, RecWhyStale = 9, RecWhyReveal = 10, RecWhyWet = 11, RecWhyCount = 12;
+    private static readonly string[] RecWhyName = { "model", "prev", "dissolve", "alpha", "amb", "dif", "emi", "slots", "feat", "stale", "reveal", "wet" };
     /// <summary>Per-period counts of the record fields that differed when a DB record was rewritten (one record
     /// can count under several), and one sample of a non-moving rewrite. Diagnostic for the per-frame churn.</summary>
     private static readonly long[] _recWhy = new long[RecWhyCount];
@@ -354,12 +355,22 @@ public sealed unsafe partial class AlloyRenderer
         // an unexplored interior tile toward black (RenderDrawBucket @0x46d060: fog colour x f^2, fog end x f)
         // rather than fading its alpha, which is why this is a fog term and PartFade stays plain alpha.
         ref DrawRecordBlock r = ref _dData[i];
-        // HIDDEN, not reveal -- see RevealFloat: an unwritten lane is 0 and 0 must mean explored.
-        float hidden = 1f - SceneDb.PartReveal[part];
-        bool revealMoved = r.Ext.Ext2.W != hidden;
-        r.Ext.Ext2.W = hidden;
+        float prevExt2Y = r.Ext.Ext2.Y;
+        float prevExt2W = r.Ext.Ext2.W;
         bool stale = _gate[i].RecGen != _recEpoch || _gate[i].RecEnroll != _gate[i].EnrollGen;
         if (stale) DbWriteStable(ref r, i);
+        // Write AFTER DbWriteStable (which copies p.Ext and would otherwise zero Ext2.W on stale lit records).
+        // HIDDEN, not reveal -- see RevealFloat: an unwritten lane is 0 and 0 must mean explored.
+        float hidden = 1f - SceneDb.PartReveal[part];
+        bool revealMoved = prevExt2W != hidden;
+        r.Ext.Ext2.W = hidden;
+        bool wetMoved = false;
+        if (lit)
+        {
+            float wantExt2Y = FluidWater.PackExt2Y(_oParam[i].Ext.Ext2.Y, WetRootObj(o));
+            wetMoved = prevExt2Y != wantExt2Y;
+            r.Ext.Ext2.Y = wantExt2Y;
+        }
         bool leafMoved = DbWriteLeaf(ref r, i);
         // #302, as the engine path: the mover level wants GEOMETRY motion compared before the write consumes it,
         // not "the record was re-sent" -- alpha, ambient and reveal rewrites charged as movers re-bake shadows.
@@ -367,12 +378,12 @@ public sealed unsafe partial class AlloyRenderer
         bool roll = _gate[i].RecFrame != _frameSeq;
         bool trackWhy = StaleAuditOn;
         int why = (trackWhy || wasSettled)
-            ? RecWhy(in r, in f, moverMoved) | (stale ? 1 << RecWhyStale : 0) | (revealMoved ? 1 << RecWhyReveal : 0)
+            ? RecWhy(in r, in f, moverMoved) | (stale ? 1 << RecWhyStale : 0) | (revealMoved ? 1 << RecWhyReveal : 0) | (wetMoved ? 1 << RecWhyWet : 0)
             : 0;
         if (trackWhy && why != 0 && (roll || (why & ~(1 << RecWhyPrev)) != 0))
             NoteRecWhy(why, part, in r, in f);
         bool rec = WritePerFrame(ref r, in f, roll: roll, fresh: stale);
-        rec |= stale | revealMoved | attrRewrote | leafMoved;
+        rec |= stale | revealMoved | wetMoved | attrRewrote | leafMoved;
         if (rec)
         {
             DbWriteWorldBox(i, recipe, in f.Model);
@@ -447,7 +458,7 @@ public sealed unsafe partial class AlloyRenderer
     {
         public BatchRow Row;
         public long PartClock, ObjClock;
-        public int RecGen, Enroll, Part, ComposeGen;
+        public int RecGen, Enroll, Part, ComposeGen, LodEpoch;
         public bool Valid;
     }
     /// <summary>One per ownership slot, so the worst case is resident rather than allocated in the walk.</summary>
@@ -467,10 +478,22 @@ public sealed unsafe partial class AlloyRenderer
             && s.RecGen == _recEpoch && g.RecGen == _recEpoch && s.Enroll == g.EnrollGen && g.RecEnroll == g.EnrollGen
             && _recTexStamp[i] == _stageTexSerial && _recTexStamp[i] != 0
             && (uint)o < (uint)SceneDb.MaxObjects && SceneDb.ObjUnseen[o].Amount == 0f && !SceneDb.ObjUnseen[o].In
-            && _oBone[i] < 0 && DbAnim.ComposeCount[o] == s.ComposeGen
+            && _oBone[i] < 0 && DbAnim.ComposeCount[o] == s.ComposeGen && s.LodEpoch == MeshArena.LodEpoch
             && SceneDb.Parts.MarkAt(part) <= s.PartClock
             && SceneDb.Objects.MarkAt(o) <= s.ObjClock
+            && ((!FluidWater.HasAnyWet && ((int)_dData[i].Ext.Ext2.Y >> 4) == 0)
+                || !_oLit[i]
+                || _dData[i].Ext.Ext2.Y == FluidWater.PackExt2Y(_oParam[i].Ext.Ext2.Y, WetRootObj(o)))
             && CoatHeld(i);
+    }
+
+    /// <summary>Root object carrying shared submersion wetness for <paramref name="o"/> (creature body for
+    /// attached armour/head/cloak/weapon riders, or <paramref name="o"/> itself for standalone objects).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int WetRootObj(int o)
+    {
+        DbId root = SceneDb.ObjRunRoot[o];
+        return SceneDb.Objects.Valid(root) ? root.Index : o;
     }
 
     /// <summary>The stage's outputs for a settled slot: its row, with only the camera-dependent level redone.</summary>
@@ -498,6 +521,7 @@ public sealed unsafe partial class AlloyRenderer
         s.Row = row;
         s.PartClock = _settledAt.Part; s.ObjClock = _settledAt.Obj;
         s.RecGen = g.RecGen; s.Enroll = g.RecEnroll; s.Part = row.Item; s.ComposeGen = DbAnim.ComposeCount[o];
+        s.LodEpoch = MeshArena.LodEpoch;
         s.Valid = true;
     }
 

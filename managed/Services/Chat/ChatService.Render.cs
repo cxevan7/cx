@@ -66,6 +66,7 @@ public sealed unsafe partial class ChatService
         OnMouseWheel = OnMouseWheel,
         OnKey = (key, mods) => OnChatKey(above, key, mods),
         OnText = InsertUtf8,
+        OnFocusLost = above ? null : CancelActiveInputOnFocusLost,
         HitTestOverride = (px, py) => MouseOverUi((int)px, (int)py, above),
         PopupOpen = () => PopupOpen(above),
         EscArea = () => _settings.Open && SettingsAbove() == above ? (_settings.X, _settings.Y, _settings.W, _settings.H) : null,
@@ -166,10 +167,10 @@ public sealed unsafe partial class ChatService
         if (_wasInModule && !inModule) ResetSession();
         _wasInModule = inModule;
 
-        if (IsTyping && _layout != null && (GameGate.ScreenFade || Hidden(_layout.Focused)))
+        if (Owns(IsTyping, _settings) && _layout != null && UnusableTypingReason(_layout.Focused) is string closeWhy)
         {
-            _log?.Info(GameGate.ScreenFade ? "[chat] screen fade active -- closing typing line" : "[chat] a NUI window covers the typing line -- closing it");
-            CloseChat(false);
+            _log?.Info($"[chat] {closeWhy} -- closing typing line");
+            CloseActiveInput();
         }
 
         DesktopNotify.Poll();   // the Windows notification icon goes once the game has focus again
@@ -235,6 +236,8 @@ public sealed unsafe partial class ChatService
             RouteIncomingTell(line);
 
         ChatWindow[] wins = _layout.Windows;   // snapshot: concurrent add/close swaps the array
+        // Flag hidden tabs for a received tell, on every window -- not only those whose showing tab has the line.
+        TellRouter.MarkUnread(wins, line, TellRouter.IsIncoming(line, _playerResolver?.LocalIngestId()));
         int fi = _layout.FocusedIndex;
         for (int i = 0; i < wins.Length; i++)
         {
@@ -244,13 +247,6 @@ public sealed unsafe partial class ChatService
             float grow = WindowRenderer.MeasureBlock(wins[i], line, WindowAtlas(wins[i], atlas)) + WindowRenderer.MsgGap;
             if (active.ScrollPx == 0f && i == fi && wins[i].AnimEnabled && UiMotion.Enabled) ChatAnim.AddResidual(grow);
             else if (active.ScrollPx != 0f) active.ScrollPx += grow;
-
-            // Mark non-active ephemeral tabs that match this line as unread.
-            var tabs = wins[i].Tabs;
-            int at = wins[i].ActiveTab;
-            for (int ti = 0; ti < tabs.Count; ti++)
-                if (ti != at && tabs[ti].Ephemeral && tabs[ti].Matches(line))
-                    tabs[ti].Unread = true;
         }
         _ingest.Pending = true;
     }

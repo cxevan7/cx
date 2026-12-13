@@ -704,6 +704,8 @@ def programs(g):
         # CX-188: the deferred twin -- the same two defines Programs.WithDeferred injects, in the same place
         "clustered lit (deferred twin)": (g["cx_ownlit_vs"], g["cx_ownlit_fs"].replace("#version 460 core\n", "#version 460 core\n#define CX_DEFERRED 1\n#define CX_GBUF_OUT 1\n", 1)),
         "clustered lit (decal layer writer)": (g["cx_ownlit_vs"], g["cx_ownlit_fs"].replace("#version 460 core\n", "#version 460 core\n#define CX_DECAL_WRITE 1\n", 1)),
+        "clustered lit (blended)": (g["cx_ownlit_vs"], define(define(nosun(g["cx_ownlit_fs"]), "CX_NO_HOT 1"), "CX_BLENDED_LIT 1")),
+        "clustered lit (glow)": (g["cx_ownlit_vs"], define(define(define(nosun(g["cx_ownlit_fs"]), "CX_NO_HOT 1"), "CX_BLENDED_LIT 1"), "CX_GLOW_WRITE 1")),
         "coverage layer seed": (g["cx_fullscreen_v"], g["cx_a2cseed_f"]),
         "coverage layer depth": (g["cx_fullscreen_v"], g["cx_a2cdepth_f"]),
         "coverage layer resolve": (g["cx_fullscreen_v"], g["cx_a2cres_f"]),
@@ -753,6 +755,20 @@ def programs(g):
         "highlight composite": (g["cx_fullscreen_v"], g["cx_hilitecomp_f"]),
         "highlight resolve": (g["cx_fullscreen_v"], g["cx_hiliteres_f"]),
         "owned water": (g["cx_water_vs"], g["cx_water_fs"]),
+        "fluid water": (g["cx_flwater_vs"], g["cx_flwater_fs"]),
+        "fluid fft init": (g["cx_flfft_init_cs"],),
+        "fluid fft spec": (g["cx_flfft_spec_cs"],),
+        "fluid fft h": (g["cx_flfft_h_cs"],),
+        "fluid fft v": (g["cx_flfft_v_cs"],),
+        "fluid fft pack": (g["cx_flfft_pack_cs"],),
+        "fluid obstacle": (g["cx_flobs_cs"],),
+        "fluid flow iter": (g["cx_flflow_it_cs"],),
+        "fluid flow grad": (g["cx_flflow_gr_cs"],),
+        "fluid ripples": (g["cx_flrip_cs"],),
+        "fluid ground wet": (g["cx_flwet_cs"],),
+        "fluid particles (compute)": (g["cx_flpart_cs"],),
+        "fluid splash": (g["cx_flpart_vs"], g["cx_flpart_fs"]),
+        "fluid underwater": (g["cx_post_vs"], g["cx_flunder_fs"]),
         "instanced grass": (g["cx_grass_vs"], g["cx_grass_fs"]),
         "grass depth prepass": (define(g["cx_grass_vs"], "CX_GRASS_UNLIT 1"), g["cx_grassdepth_f"]),
         "grass scatter": (g["cx_grass_c"],),
@@ -830,7 +846,7 @@ def check_early_z(progs):
             return sorted({m.group(0).split("(")[0].strip() for m in SIDE_EFFECTS.finditer(r.stdout)})
         bad = 0
         for name, want in (("clustered lit", False), ("clustered lit (deferred twin)", False),
-                           ("owned water", False), ("grass blades", False)):
+                           ("owned water", False), ("fluid water", False), ("grass blades", False)):
             got = effects(name)
             ok = bool(got) == want
             print(f"early-z: {name}: {'ok' if ok else 'FAILED'} ({'side effects: ' + ', '.join(got) if got else 'no side effects'})")

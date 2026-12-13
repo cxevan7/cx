@@ -41,7 +41,7 @@ internal static unsafe partial class TexRegistry
         j.Cuts = false;
         bool plt = j.Kind == TexKind.Plt;
         // water is found by its .txi, after the recipe asked: its own ripple maps are the surface
-        if (j.BumpyShiny) { j.Why = "water takes no derived normal map"; return; }
+        if (IsCubeMapTarget(j.BumpyShinyTarget)) { j.Why = "water takes no derived normal map"; return; }
         byte[] src;
         int w, h;
         DdsReader.Fmt fmt = DdsReader.Fmt.None;
@@ -143,7 +143,7 @@ internal static unsafe partial class TexRegistry
         u.Data = null; u.Chained = false; u.Cuts = false; u.DataTexture = false; u.Why = null;
         u.W = w; u.H = h; u.Levels = 0; u.Bytes = 0; u.Channels = 0; u.GlFmt = 0;
         u.Compressed = true; u.GenMips = false; u.Clamp = j.Clamp; u.Nearest = j.Nearest; u.Mip = j.Mip;
-        u.Cov = j.Cov; u.CovWhy = j.CovWhy; u.Mean = default; u.MeanOk = false; u.BumpyShiny = false; u.EnvMap = false;
+        u.Cov = j.Cov; u.CovWhy = j.CovWhy; u.Mean = default; u.MeanOk = false; u.BumpyShinyTarget = null; u.EnvMap = false;
         u.Fast = false; u.Tail = false; u.Native = false; u.GridX = 1; u.GridY = 1; u.FullW = 0; u.Cycle = false;
         u.Pixels = null; u.Arturo = default; u.Ripple = null;
         u.Upgrade = true; u.Normal = true; u.Height = j.Height; u.Rough = j.Rough; u.UpSource = src; u.UpFmt = fmt; u.UpKey = key;

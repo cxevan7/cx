@@ -346,6 +346,9 @@ internal static unsafe partial class TexRegistry
     {
         _src.Loc[i] = default; _src.LooseStamp[i] = 0;
         _urg.Queued[i] = false;
+        _busyRetry.Scheduled[i] = false;
+        _busyRetry.Urgent[i] = false;
+        _busyRetry.Attempts[i] = 0;
         _kind[i] = _requestedKind[i];
         _meanOk[i] = false; _cov[i] = TexCoverage.Unknown; _holes[i] = 0; _graded[i] = 0; _pltLayers[i] = 0;
         _bumpyShiny[i] = false; _envMap[i] = false; _txiBlend[i] = 0; _txiDecal[i] = false;
@@ -389,6 +392,7 @@ internal static unsafe partial class TexRegistry
             _resetApplied.UnionWith(_resetNames);
             _resetNames.Clear();
         }
+        _cubeCache.ByName.Clear();
         OverrideReset.Apply(_resetApplied, reloaded);
     }
 
@@ -898,6 +902,7 @@ internal static unsafe partial class TexRegistry
     internal static void SessionBegins()
     {
         lock (_loudOnce) _loudOnce.Clear();
+        _cubeCache.ByName.Clear();
         _urg.SyncLoads = 0;
         _urg.UrgentPromotions = 0;
     }

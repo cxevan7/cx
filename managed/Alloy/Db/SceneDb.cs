@@ -135,6 +135,8 @@ public sealed unsafe class DbTable : IDisposable
     private readonly long[] _markAt;
     private readonly long[]? _poseClock;
     private long _markClock;
+    private long _reMarkClock;
+    private long _takeMarkClock;
     private long _poseSeq;
     private IntPtr _tbl;
 
@@ -185,6 +187,7 @@ public sealed unsafe class DbTable : IDisposable
             int idx = id.Index;
             _gen[idx] = g;
             _markAt[idx] = unchecked(++_markClock);
+            _reMarkClock = unchecked(_reMarkClock + 1);
             if (_poseClock != null) _poseClock[idx] = 0;
         }
     }
@@ -248,10 +251,18 @@ public sealed unsafe class DbTable : IDisposable
     public void Mark(int i, Dirty d)
     {
         cxrs_db_table_mark(_tbl, i, (uint)d);
-        if ((uint)i < (uint)_markAt.Length) _markAt[i] = unchecked(++_markClock);
+        if ((uint)i < (uint)_markAt.Length)
+        {
+            if (_markAt[i] > _takeMarkClock) _reMarkClock = unchecked(_reMarkClock + 1);
+            _markAt[i] = unchecked(++_markClock);
+        }
         if (_poseClock != null && (d & (Dirty.Anim | Dirty.Xform | Dirty.Tree)) != 0 && (uint)i < (uint)_poseClock.Length)
             _poseClock[i] = unchecked(++_poseSeq);
     }
+
+    /// <summary>Monotonic clock bumped whenever a slot is re-marked within the current dirty epoch or freed,
+    /// so incremental dirty-tail readers know to revisit earlier dirty-list entries.</summary>
+    public long ReMarkClock => _reMarkClock;
 
     /// <summary>Monotonic clock bumped only on pose/xform/tree marks when backed by a pose-clock array.</summary>
     public long PoseSeq => _poseSeq;
@@ -271,7 +282,11 @@ public sealed unsafe class DbTable : IDisposable
     public long DirtyMark => ((long)DirtyTakes << 32) | (uint)DirtyCount;
 
     /// <summary>Close the frame's dirty set: the consumer has visited <see cref="DirtyIndex"/>(0..<see cref="DirtyCount"/>).</summary>
-    public void TakeDirty() => cxrs_db_table_take_dirty(_tbl);
+    public void TakeDirty()
+    {
+        _takeMarkClock = _markClock;
+        cxrs_db_table_take_dirty(_tbl);
+    }
 }
 
 /// <summary>ADR 0028: <b>CX's scene database</b> -- struct-of-arrays tables indexed by <see cref="DbId"/>,
@@ -608,6 +623,12 @@ public static partial class SceneDb
     /// (<c>Camera+0x4c4</c>); an angle of 0 or less is the ORTHO branch, which is every GUI camera.</summary>
     public static readonly float[] CamNear = new float[MaxCameras], CamFar = new float[MaxCameras],
                                    CamViewAngle = new float[MaxCameras];
+    /// <summary>Effective far clip the last published world view rendered with after
+    /// <c>RenderSnapshot.ReachFog</c> pushed past <see cref="CamFar"/>; 0 when no world view has
+    /// extended this camera. Kept separate from <see cref="CamFar"/> so <c>Camera::GetClipDist</c>
+    /// still hands the engine back the clip it set while <c>DbCamera.PickSegment</c> reaches every
+    /// object rendered on screen.</summary>
+    public static readonly float[] CamRenderFar = new float[MaxCameras];
     /// <summary>The object the camera rides (<c>SetFollow</c>/<c>AttachToObject</c>/<c>AttachToPart</c>) and
     /// the part index it hangs from, -1 for the object's root.</summary>
     public static readonly DbId[] CamFollow = new DbId[MaxCameras], CamAttachTo = new DbId[MaxCameras];

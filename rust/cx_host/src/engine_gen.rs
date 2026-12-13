@@ -502,6 +502,7 @@ pub enum LayoutId {
     QuickCatChildren,
     QuickCatChildCount,
     StreamThreadStop,
+    StreamInternalSource,
     AreaTileSet,
     AreaTiles,
     TileStride,
@@ -1059,7 +1060,7 @@ pub enum LayoutId {
     MdlcModelAnimScale,
 }
 
-pub const LAYOUT_META: [LayoutMeta; 1031] = [
+pub const LAYOUT_META: [LayoutMeta; 1032] = [
     LayoutMeta { row: "ModulePredictYawImpulse", class_name: "CNWCModule", field_name: "predictYawImpulse", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ModulePredictPitchImpulse", class_name: "CNWCModule", field_name: "predictPitchImpulse", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "RtModuleMinutesPerHour", class_name: "ShaderExposedRuntimeData", field_name: "moduleMinutesPerHour", probe: ProbeKind::None, embedded: false, count: 0 },
@@ -1536,6 +1537,7 @@ pub const LAYOUT_META: [LayoutMeta; 1031] = [
     LayoutMeta { row: "QuickCatChildren", class_name: "CQuickChat_Category", field_name: "children", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "QuickCatChildCount", class_name: "CQuickChat_Category", field_name: "childCount", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "StreamThreadStop", class_name: "CExoSoundStreamThread", field_name: "stop", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "StreamInternalSource", class_name: "CExoStreamingSoundSourceInternal", field_name: "source", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "AreaTileSet", class_name: "CNWCArea", field_name: "tileSet", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "AreaTiles", class_name: "CNWCArea", field_name: "tiles", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "TileStride", class_name: "CNWTile", field_name: "stride", probe: ProbeKind::None, embedded: false, count: 0 },
@@ -2094,7 +2096,7 @@ pub const LAYOUT_META: [LayoutMeta; 1031] = [
 ];
 
 impl LayoutId {
-    pub const COUNT: usize = 1031;
+    pub const COUNT: usize = 1032;
     #[inline]
     pub const fn meta(self) -> &'static LayoutMeta {
         &LAYOUT_META[self as usize]
@@ -2577,6 +2579,7 @@ impl LayoutId {
             "QuickCatChildren" => Some(Self::QuickCatChildren),
             "QuickCatChildCount" => Some(Self::QuickCatChildCount),
             "StreamThreadStop" => Some(Self::StreamThreadStop),
+            "StreamInternalSource" => Some(Self::StreamInternalSource),
             "AreaTileSet" => Some(Self::AreaTileSet),
             "AreaTiles" => Some(Self::AreaTiles),
             "TileStride" => Some(Self::TileStride),
@@ -3258,6 +3261,7 @@ pub enum SymId {
     ActivateTargetMode,
     ActionTargetLMouseDown,
     ActionTargetUpdate,
+    UpdateSpellTargetingStaticData,
     PerformDefaultActionOnObject,
     SdlGetKeyboardState,
     HiliteEnemy,
@@ -3285,6 +3289,7 @@ pub enum SymId {
     SetPopUpBubbleText,
     GuiPanelUnToggleOff,
     HandleServerToPlayerChat,
+    HandleTooltip,
     PlaceableUpdateDelete,
     ShowFloatyText,
     TlkGetSimpleString,
@@ -3812,6 +3817,7 @@ pub enum SymId {
     SendInputSplitItem,
     SendInputMergeItem,
     SendInputCancelAction,
+    DoorToggleState,
     SendInputAttack,
     PartyMemberPortraitClick,
     GuiInGameToggleMap,
@@ -3864,7 +3870,7 @@ pub enum SymId {
     ListAddCAurPart,
 }
 
-pub const SYM_META: [SymMeta; 705] = [
+pub const SYM_META: [SymMeta; 708] = [
     SymMeta { const_name: "HandleWMKeyDown", linux_name: "_Z22HandleWMKeyDownMessagejj", win: WinSpec::Nm("?HandleWMKeyDownMessage@@YAHII@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "WinMessageHandler", linux_name: "_Z17WinMessageHandlerP9SDL_Event", win: WinSpec::Nm("?WinMessageHandler@@YAHPEATSDL_Event@@@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SwapBuffers", linux_name: "_ZN8GLRender11SwapBuffersEP10SDL_Window", win: WinSpec::Nm("?SwapBuffers@GLRender@@CAXPEAUSDL_Window@@@Z"), linux_anchored: false, unique_key: true },
@@ -3966,6 +3972,7 @@ pub const SYM_META: [SymMeta; 705] = [
     SymMeta { const_name: "ActivateTargetMode", linux_name: "_ZN13CActionTarget18ActivateTargetModeEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "ActionTargetLMouseDown", linux_name: "_ZN13CActionTarget16HandleLMouseDownEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "ActionTargetUpdate", linux_name: "_ZN13CActionTarget6UpdateEf", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "UpdateSpellTargetingStaticData", linux_name: "_ZN14SpellTargeting30UpdateSpellTargetingStaticDataEffiii", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "PerformDefaultActionOnObject", linux_name: "_ZN21CClientExoAppInternal28PerformDefaultActionOnObjectEP10CNWCObject", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SdlGetKeyboardState", linux_name: "SDL_GetKeyboardState", win: WinSpec::Nm("SDL_GetKeyboardState"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "HiliteEnemy", linux_name: "g_vCreatureEnemyHighlight", win: WinSpec::At, linux_anchored: false, unique_key: true },
@@ -3993,6 +4000,7 @@ pub const SYM_META: [SymMeta; 705] = [
     SymMeta { const_name: "SetPopUpBubbleText", linux_name: "_ZN10CNWCObject18SetPopUpBubbleTextE10CExoStringiff", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "GuiPanelUnToggleOff", linux_name: "_ZN9CGuiPanel11UnToggleOffEv", win: WinSpec::Nm("?UnToggleOff@CGuiPanel@@QEAAXXZ"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "HandleServerToPlayerChat", linux_name: "_ZN11CNWCMessage24HandleServerToPlayerChatEh", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "HandleTooltip", linux_name: "_ZN21CClientExoAppInternal13HandleTooltipEi", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "PlaceableUpdateDelete", linux_name: "_ZN11CNWCMessage42HandleServerToPlayerPlaceableUpdate_DeleteEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "ShowFloatyText", linux_name: "_ZN10CNWCObject14ShowFloatyTextE10CExoString6VectorS0_i", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "TlkGetSimpleString", linux_name: "_ZN9CTlkTable15GetSimpleStringEj", win: WinSpec::Nm("?GetSimpleString@CTlkTable@@QEAA?AVCExoString@@I@Z"), linux_anchored: false, unique_key: true },
@@ -4520,6 +4528,7 @@ pub const SYM_META: [SymMeta; 705] = [
     SymMeta { const_name: "SendInputSplitItem", linux_name: "_ZN11CNWCMessage33SendPlayerToServerInput_SplitItemEji", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SendInputMergeItem", linux_name: "_ZN11CNWCMessage33SendPlayerToServerInput_MergeItemEjj", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SendInputCancelAction", linux_name: "_ZN11CNWCMessage36SendPlayerToServerInput_CancelActionEtt", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "DoorToggleState", linux_name: "_ZN8CNWCDoor15ToggleDoorStateEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SendInputAttack", linux_name: "_ZN11CNWCMessage30SendPlayerToServerInput_AttackEj", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "PartyMemberPortraitClick", linux_name: "_ZN17CPanelPartyMember19HandlePortraitClickEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "GuiInGameToggleMap", linux_name: "_ZN10CGuiInGame9ToggleMapEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
@@ -4573,7 +4582,7 @@ pub const SYM_META: [SymMeta; 705] = [
 ];
 
 impl SymId {
-    pub const COUNT: usize = 705;
+    pub const COUNT: usize = 708;
     #[inline]
     pub const fn meta(self) -> &'static SymMeta {
         &SYM_META[self as usize]
@@ -4681,6 +4690,7 @@ impl SymId {
             "_ZN13CActionTarget18ActivateTargetModeEv" => Some(Self::ActivateTargetMode),
             "_ZN13CActionTarget16HandleLMouseDownEv" => Some(Self::ActionTargetLMouseDown),
             "_ZN13CActionTarget6UpdateEf" => Some(Self::ActionTargetUpdate),
+            "_ZN14SpellTargeting30UpdateSpellTargetingStaticDataEffiii" => Some(Self::UpdateSpellTargetingStaticData),
             "_ZN21CClientExoAppInternal28PerformDefaultActionOnObjectEP10CNWCObject" => Some(Self::PerformDefaultActionOnObject),
             "SDL_GetKeyboardState" => Some(Self::SdlGetKeyboardState),
             "g_vCreatureEnemyHighlight" => Some(Self::HiliteEnemy),
@@ -4708,6 +4718,7 @@ impl SymId {
             "_ZN10CNWCObject18SetPopUpBubbleTextE10CExoStringiff" => Some(Self::SetPopUpBubbleText),
             "_ZN9CGuiPanel11UnToggleOffEv" => Some(Self::GuiPanelUnToggleOff),
             "_ZN11CNWCMessage24HandleServerToPlayerChatEh" => Some(Self::HandleServerToPlayerChat),
+            "_ZN21CClientExoAppInternal13HandleTooltipEi" => Some(Self::HandleTooltip),
             "_ZN11CNWCMessage42HandleServerToPlayerPlaceableUpdate_DeleteEv" => Some(Self::PlaceableUpdateDelete),
             "_ZN10CNWCObject14ShowFloatyTextE10CExoString6VectorS0_i" => Some(Self::ShowFloatyText),
             "_ZN9CTlkTable15GetSimpleStringEj" => Some(Self::TlkGetSimpleString),
@@ -5234,6 +5245,7 @@ impl SymId {
             "_ZN11CNWCMessage33SendPlayerToServerInput_SplitItemEji" => Some(Self::SendInputSplitItem),
             "_ZN11CNWCMessage33SendPlayerToServerInput_MergeItemEjj" => Some(Self::SendInputMergeItem),
             "_ZN11CNWCMessage36SendPlayerToServerInput_CancelActionEtt" => Some(Self::SendInputCancelAction),
+            "_ZN8CNWCDoor15ToggleDoorStateEv" => Some(Self::DoorToggleState),
             "_ZN11CNWCMessage30SendPlayerToServerInput_AttackEj" => Some(Self::SendInputAttack),
             "_ZN17CPanelPartyMember19HandlePortraitClickEv" => Some(Self::PartyMemberPortraitClick),
             "_ZN10CGuiInGame9ToggleMapEv" => Some(Self::GuiInGameToggleMap),
@@ -5389,6 +5401,7 @@ impl SymId {
             "ActivateTargetMode" => Some(Self::ActivateTargetMode),
             "ActionTargetLMouseDown" => Some(Self::ActionTargetLMouseDown),
             "ActionTargetUpdate" => Some(Self::ActionTargetUpdate),
+            "UpdateSpellTargetingStaticData" => Some(Self::UpdateSpellTargetingStaticData),
             "PerformDefaultActionOnObject" => Some(Self::PerformDefaultActionOnObject),
             "SdlGetKeyboardState" => Some(Self::SdlGetKeyboardState),
             "HiliteEnemy" => Some(Self::HiliteEnemy),
@@ -5416,6 +5429,7 @@ impl SymId {
             "SetPopUpBubbleText" => Some(Self::SetPopUpBubbleText),
             "GuiPanelUnToggleOff" => Some(Self::GuiPanelUnToggleOff),
             "HandleServerToPlayerChat" => Some(Self::HandleServerToPlayerChat),
+            "HandleTooltip" => Some(Self::HandleTooltip),
             "PlaceableUpdateDelete" => Some(Self::PlaceableUpdateDelete),
             "ShowFloatyText" => Some(Self::ShowFloatyText),
             "TlkGetSimpleString" => Some(Self::TlkGetSimpleString),
@@ -5943,6 +5957,7 @@ impl SymId {
             "SendInputSplitItem" => Some(Self::SendInputSplitItem),
             "SendInputMergeItem" => Some(Self::SendInputMergeItem),
             "SendInputCancelAction" => Some(Self::SendInputCancelAction),
+            "DoorToggleState" => Some(Self::DoorToggleState),
             "SendInputAttack" => Some(Self::SendInputAttack),
             "PartyMemberPortraitClick" => Some(Self::PartyMemberPortraitClick),
             "GuiInGameToggleMap" => Some(Self::GuiInGameToggleMap),
@@ -8217,6 +8232,10 @@ pub mod views {
             super::fns::perform_default_action_on_object().map(|f| unsafe { f(self.ptr, obj) })
         }
         #[inline]
+        pub unsafe fn handle_tooltip(&self, on: i32) {
+            if let Some(f) = super::fns::handle_tooltip() { unsafe { f(self.ptr, on) } }
+        }
+        #[inline]
         pub unsafe fn update_drive_mode(&self) {
             if let Some(f) = super::fns::update_drive_mode() { unsafe { f(self.ptr) } }
         }
@@ -9162,6 +9181,30 @@ pub mod views {
         #[inline]
         pub unsafe fn stream_set_looping(&self, r#loop: i32) {
             if let Some(f) = super::fns::stream_set_looping() { unsafe { f(self.ptr, r#loop) } }
+        }
+    }
+
+    #[repr(transparent)]
+    #[derive(Copy, Clone)]
+    pub struct CExoStreamingSoundSourceInternal {
+        pub ptr: isize,
+    }
+    impl CExoStreamingSoundSourceInternal {
+        #[inline]
+        pub const fn new(ptr: isize) -> Self { Self { ptr } }
+        #[inline]
+        pub const fn is_null(self) -> bool { self.ptr == 0 }
+        #[inline]
+        pub unsafe fn source(&self) -> u32 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::builds::offset(super::LayoutId::StreamInternalSource)) as *const u32) }
+        }
+        #[inline]
+        pub fn source_ptr(&self) -> *mut u32 {
+            (self.ptr + crate::builds::offset(super::LayoutId::StreamInternalSource)) as *mut u32
+        }
+        #[inline]
+        pub unsafe fn set_source(&self, val: u32) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::StreamInternalSource)) as *mut u32, val) };
         }
     }
 
@@ -12329,6 +12372,10 @@ pub mod views {
         #[inline]
         pub unsafe fn set_state(&self, val: u8) {
             unsafe { core::ptr::write_unaligned((self.ptr + crate::builds::offset(super::LayoutId::DoorState)) as *mut u8, val) };
+        }
+        #[inline]
+        pub unsafe fn door_toggle_state(&self) {
+            if let Some(f) = super::fns::door_toggle_state() { unsafe { f(self.ptr) } }
         }
     }
 
@@ -20825,6 +20872,12 @@ pub mod fns {
         let p = crate::symbols::resolve_sym(super::SymId::ActionTargetUpdate);
         if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), ActionTargetUpdateFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
     }
+    pub type UpdateSpellTargetingStaticDataFn = unsafe extern "C" fn(f32, f32, i32, i32, i32) -> ();
+    #[inline]
+    pub fn update_spell_targeting_static_data() -> Option<UpdateSpellTargetingStaticDataFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::UpdateSpellTargetingStaticData);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), UpdateSpellTargetingStaticDataFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
     pub type PerformDefaultActionOnObjectFn = unsafe extern "C" fn(isize, isize) -> i32;
     #[inline]
     pub fn perform_default_action_on_object() -> Option<PerformDefaultActionOnObjectFn> {
@@ -20926,6 +20979,12 @@ pub mod fns {
     pub fn handle_server_to_player_chat() -> Option<HandleServerToPlayerChatFn> {
         let p = crate::symbols::resolve_sym(super::SymId::HandleServerToPlayerChat);
         if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), HandleServerToPlayerChatFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type HandleTooltipFn = unsafe extern "C" fn(isize, i32) -> ();
+    #[inline]
+    pub fn handle_tooltip() -> Option<HandleTooltipFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::HandleTooltip);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), HandleTooltipFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
     }
     pub type PlaceableUpdateDeleteFn = unsafe extern "C" fn(isize) -> i32;
     #[inline]
@@ -23363,6 +23422,12 @@ pub mod fns {
         let p = crate::symbols::resolve_sym(super::SymId::SendInputCancelAction);
         if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), SendInputCancelActionFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
     }
+    pub type DoorToggleStateFn = unsafe extern "C" fn(isize) -> ();
+    #[inline]
+    pub fn door_toggle_state() -> Option<DoorToggleStateFn> {
+        let p = crate::symbols::resolve_sym(super::SymId::DoorToggleState);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), DoorToggleStateFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
     pub type SendInputAttackFn = unsafe extern "C" fn(isize, u32) -> ();
     #[inline]
     pub fn send_input_attack() -> Option<SendInputAttackFn> {
@@ -24286,6 +24351,13 @@ impl crate::hooks::HookManager {
     pub unsafe fn chain_action_target_update(&mut self, handler: fns::ActionTargetUpdateFn, priority: i32) -> *mut fns::ActionTargetUpdateFn {
         self.chain_sym(SymId::ActionTargetUpdate, handler as *const () as usize as isize, priority) as *mut fns::ActionTargetUpdateFn
     }
+    pub unsafe fn install_update_spell_targeting_static_data(&mut self, handler: fns::UpdateSpellTargetingStaticDataFn) -> Option<fns::UpdateSpellTargetingStaticDataFn> {
+        let t = self.install_sym(SymId::UpdateSpellTargetingStaticData, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::UpdateSpellTargetingStaticDataFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_update_spell_targeting_static_data(&mut self, handler: fns::UpdateSpellTargetingStaticDataFn, priority: i32) -> *mut fns::UpdateSpellTargetingStaticDataFn {
+        self.chain_sym(SymId::UpdateSpellTargetingStaticData, handler as *const () as usize as isize, priority) as *mut fns::UpdateSpellTargetingStaticDataFn
+    }
     pub unsafe fn install_perform_default_action_on_object(&mut self, handler: fns::PerformDefaultActionOnObjectFn) -> Option<fns::PerformDefaultActionOnObjectFn> {
         let t = self.install_sym(SymId::PerformDefaultActionOnObject, handler as *const () as usize as isize);
         if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::PerformDefaultActionOnObjectFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
@@ -24404,6 +24476,13 @@ impl crate::hooks::HookManager {
     }
     pub unsafe fn chain_handle_server_to_player_chat(&mut self, handler: fns::HandleServerToPlayerChatFn, priority: i32) -> *mut fns::HandleServerToPlayerChatFn {
         self.chain_sym(SymId::HandleServerToPlayerChat, handler as *const () as usize as isize, priority) as *mut fns::HandleServerToPlayerChatFn
+    }
+    pub unsafe fn install_handle_tooltip(&mut self, handler: fns::HandleTooltipFn) -> Option<fns::HandleTooltipFn> {
+        let t = self.install_sym(SymId::HandleTooltip, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::HandleTooltipFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_handle_tooltip(&mut self, handler: fns::HandleTooltipFn, priority: i32) -> *mut fns::HandleTooltipFn {
+        self.chain_sym(SymId::HandleTooltip, handler as *const () as usize as isize, priority) as *mut fns::HandleTooltipFn
     }
     pub unsafe fn install_placeable_update_delete(&mut self, handler: fns::PlaceableUpdateDeleteFn) -> Option<fns::PlaceableUpdateDeleteFn> {
         let t = self.install_sym(SymId::PlaceableUpdateDelete, handler as *const () as usize as isize);
@@ -27190,6 +27269,13 @@ impl crate::hooks::HookManager {
     }
     pub unsafe fn chain_send_input_cancel_action(&mut self, handler: fns::SendInputCancelActionFn, priority: i32) -> *mut fns::SendInputCancelActionFn {
         self.chain_sym(SymId::SendInputCancelAction, handler as *const () as usize as isize, priority) as *mut fns::SendInputCancelActionFn
+    }
+    pub unsafe fn install_door_toggle_state(&mut self, handler: fns::DoorToggleStateFn) -> Option<fns::DoorToggleStateFn> {
+        let t = self.install_sym(SymId::DoorToggleState, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::DoorToggleStateFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_door_toggle_state(&mut self, handler: fns::DoorToggleStateFn, priority: i32) -> *mut fns::DoorToggleStateFn {
+        self.chain_sym(SymId::DoorToggleState, handler as *const () as usize as isize, priority) as *mut fns::DoorToggleStateFn
     }
     pub unsafe fn install_send_input_attack(&mut self, handler: fns::SendInputAttackFn) -> Option<fns::SendInputAttackFn> {
         let t = self.install_sym(SymId::SendInputAttack, handler as *const () as usize as isize);

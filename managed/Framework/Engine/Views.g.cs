@@ -95,6 +95,7 @@ global using unsafe SdlGetWindowFlagsFn = delegate* unmanaged<nint, uint>;
 global using unsafe ActivateTargetModeFn = delegate* unmanaged<nint, void>;
 global using unsafe ActionTargetLMouseDownFn = delegate* unmanaged<nint, void>;
 global using unsafe ActionTargetUpdateFn = delegate* unmanaged<nint, float, int>;
+global using unsafe UpdateSpellTargetingStaticDataFn = delegate* unmanaged<float, float, int, int, int, void>;
 global using unsafe PerformDefaultActionOnObjectFn = delegate* unmanaged<nint, nint, int>;
 global using unsafe SdlGetKeyboardStateFn = delegate* unmanaged<int*, byte*>;
 global using unsafe MovieShowFrameFn = delegate* unmanaged<nint, int, int, int, int, void>;
@@ -112,6 +113,7 @@ global using unsafe ItemShowFeedbackBubbleTextFn = delegate* unmanaged<nint, voi
 global using unsafe SetPopUpBubbleTextFn = delegate* unmanaged<nint, nint, int, float, float, void>;
 global using unsafe GuiPanelUnToggleOffFn = delegate* unmanaged<nint, void>;
 global using unsafe HandleServerToPlayerChatFn = delegate* unmanaged<nint, byte, void>;
+global using unsafe HandleTooltipFn = delegate* unmanaged<nint, int, void>;
 global using unsafe PlaceableUpdateDeleteFn = delegate* unmanaged<nint, int>;
 global using unsafe ShowFloatyTextFn = delegate* unmanaged<nint, nint, CX.Engine.VectorArg, nint, int, void>;
 global using unsafe TlkSetOverrideFn = delegate* unmanaged<nint, uint, nint, void>;
@@ -510,6 +512,7 @@ global using unsafe SendInputUseObjectFn = delegate* unmanaged<nint, uint, int, 
 global using unsafe SendInputSplitItemFn = delegate* unmanaged<nint, uint, int, void>;
 global using unsafe SendInputMergeItemFn = delegate* unmanaged<nint, uint, uint, void>;
 global using unsafe SendInputCancelActionFn = delegate* unmanaged<nint, ushort, ushort, void>;
+global using unsafe DoorToggleStateFn = delegate* unmanaged<nint, void>;
 global using unsafe SendInputAttackFn = delegate* unmanaged<nint, uint, void>;
 global using unsafe PartyMemberPortraitClickFn = delegate* unmanaged<nint, void>;
 global using unsafe GuiInGameToggleMapFn = delegate* unmanaged<nint, void>;
@@ -1175,6 +1178,8 @@ public readonly unsafe partial struct CClientExoAppInternal(IntPtr ptr)
     public int FeedbackHitCheckNonHostile(IntPtr* obj, IntPtr point, int* ground, int mask) => EngineFn.FeedbackHitCheckNonHostile(Ptr, obj, point, ground, mask);
     /// <inheritdoc cref="EngineLayout.InternalFeedbackWord"/>
     public ref int FeedbackWord => ref *(int*)(Ptr + EngineLayout.InternalFeedbackWord);
+    /// <inheritdoc cref="SymbolMap.HandleTooltip"/>
+    public void HandleTooltip(int on) => EngineFn.HandleTooltip(Ptr, on);
     /// <inheritdoc cref="EngineLayout.InternalInGameGui"/>
     public ref CGuiInGame InGameGui => ref *(CGuiInGame*)(Ptr + EngineLayout.InternalInGameGui);
     /// <inheritdoc cref="EngineLayout.InternalLoadscreen"/>
@@ -1566,6 +1571,17 @@ public readonly unsafe partial struct CExoStreamingSoundSource(IntPtr ptr)
     public void StreamStartFade(int type, uint ms, byte from, byte to) => EngineFn.StreamStartFade(Ptr, type, ms, from, to);
     /// <inheritdoc cref="SymbolMap.StreamStop"/>
     public void StreamStop() => EngineFn.StreamStop(Ptr);
+}
+
+/// <summary>Typed view of an engine <c>CExoStreamingSoundSourceInternal*</c>.</summary>
+public readonly unsafe partial struct CExoStreamingSoundSourceInternal(IntPtr ptr)
+{
+    /// <summary>The engine object.</summary>
+    public readonly IntPtr Ptr = ptr;
+    /// <summary>No object.</summary>
+    public bool IsNull => Ptr == IntPtr.Zero;
+    /// <inheritdoc cref="EngineLayout.StreamInternalSource"/>
+    public ref uint Source => ref *(uint*)(Ptr + EngineLayout.StreamInternalSource);
 }
 
 /// <summary>Typed view of an engine <c>CGameObject*</c>.</summary>
@@ -2482,6 +2498,8 @@ public readonly unsafe partial struct CNWCDoor(IntPtr ptr)
     public bool IsNull => Ptr == IntPtr.Zero;
     /// <inheritdoc cref="EngineLayout.DoorAreaTransition"/>
     public ref int AreaTransition => ref *(int*)(Ptr + EngineLayout.DoorAreaTransition);
+    /// <inheritdoc cref="SymbolMap.DoorToggleState"/>
+    public void DoorToggleState() => EngineFn.DoorToggleState(Ptr);
     /// <inheritdoc cref="EngineLayout.DoorLocked"/>
     public ref int Locked => ref *(int*)(Ptr + EngineLayout.DoorLocked);
     /// <inheritdoc cref="EngineLayout.DoorState"/>
@@ -5181,6 +5199,10 @@ public static unsafe class EngineFn
     private static bool _ActionTargetUpdateDone;
     /// <inheritdoc cref="SymbolMap.ActionTargetUpdate"/>
     public static ActionTargetUpdateFn ActionTargetUpdate => (ActionTargetUpdateFn)(_ActionTargetUpdateDone ? _ActionTargetUpdate : Resolve(ref _ActionTargetUpdate, ref _ActionTargetUpdateDone, SymbolMap.ActionTargetUpdate));
+    private static IntPtr _UpdateSpellTargetingStaticData;
+    private static bool _UpdateSpellTargetingStaticDataDone;
+    /// <inheritdoc cref="SymbolMap.UpdateSpellTargetingStaticData"/>
+    public static UpdateSpellTargetingStaticDataFn UpdateSpellTargetingStaticData => (UpdateSpellTargetingStaticDataFn)(_UpdateSpellTargetingStaticDataDone ? _UpdateSpellTargetingStaticData : Resolve(ref _UpdateSpellTargetingStaticData, ref _UpdateSpellTargetingStaticDataDone, SymbolMap.UpdateSpellTargetingStaticData));
     private static IntPtr _PerformDefaultActionOnObject;
     private static bool _PerformDefaultActionOnObjectDone;
     /// <inheritdoc cref="SymbolMap.PerformDefaultActionOnObject"/>
@@ -5249,6 +5271,10 @@ public static unsafe class EngineFn
     private static bool _HandleServerToPlayerChatDone;
     /// <inheritdoc cref="SymbolMap.HandleServerToPlayerChat"/>
     public static HandleServerToPlayerChatFn HandleServerToPlayerChat => (HandleServerToPlayerChatFn)(_HandleServerToPlayerChatDone ? _HandleServerToPlayerChat : Resolve(ref _HandleServerToPlayerChat, ref _HandleServerToPlayerChatDone, SymbolMap.HandleServerToPlayerChat));
+    private static IntPtr _HandleTooltip;
+    private static bool _HandleTooltipDone;
+    /// <inheritdoc cref="SymbolMap.HandleTooltip"/>
+    public static HandleTooltipFn HandleTooltip => (HandleTooltipFn)(_HandleTooltipDone ? _HandleTooltip : Resolve(ref _HandleTooltip, ref _HandleTooltipDone, SymbolMap.HandleTooltip));
     private static IntPtr _PlaceableUpdateDelete;
     private static bool _PlaceableUpdateDeleteDone;
     /// <inheritdoc cref="SymbolMap.PlaceableUpdateDelete"/>
@@ -6895,6 +6921,10 @@ public static unsafe class EngineFn
     private static bool _SendInputCancelActionDone;
     /// <inheritdoc cref="SymbolMap.SendInputCancelAction"/>
     public static SendInputCancelActionFn SendInputCancelAction => (SendInputCancelActionFn)(_SendInputCancelActionDone ? _SendInputCancelAction : Resolve(ref _SendInputCancelAction, ref _SendInputCancelActionDone, SymbolMap.SendInputCancelAction));
+    private static IntPtr _DoorToggleState;
+    private static bool _DoorToggleStateDone;
+    /// <inheritdoc cref="SymbolMap.DoorToggleState"/>
+    public static DoorToggleStateFn DoorToggleState => (DoorToggleStateFn)(_DoorToggleStateDone ? _DoorToggleState : Resolve(ref _DoorToggleState, ref _DoorToggleStateDone, SymbolMap.DoorToggleState));
     private static IntPtr _SendInputAttack;
     private static bool _SendInputAttackDone;
     /// <inheritdoc cref="SymbolMap.SendInputAttack"/>
@@ -7645,6 +7675,12 @@ public static unsafe class EngineHooks
     /// <summary>Chains onto <see cref="SymbolMap.ActionTargetUpdate"/>; returns the slot holding the next layer, or null.</summary>
     public static ActionTargetUpdateFn* ChainActionTargetUpdate(this HookService h, ActionTargetUpdateFn handler, int priority) =>
         (ActionTargetUpdateFn*)h.Chain(SymbolMap.ActionTargetUpdate, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.UpdateSpellTargetingStaticData"/>; returns the original, or null.</summary>
+    public static UpdateSpellTargetingStaticDataFn InstallUpdateSpellTargetingStaticData(this HookService h, UpdateSpellTargetingStaticDataFn handler) =>
+        (UpdateSpellTargetingStaticDataFn)h.Install(SymbolMap.UpdateSpellTargetingStaticData, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.UpdateSpellTargetingStaticData"/>; returns the slot holding the next layer, or null.</summary>
+    public static UpdateSpellTargetingStaticDataFn* ChainUpdateSpellTargetingStaticData(this HookService h, UpdateSpellTargetingStaticDataFn handler, int priority) =>
+        (UpdateSpellTargetingStaticDataFn*)h.Chain(SymbolMap.UpdateSpellTargetingStaticData, (IntPtr)handler, priority);
     /// <summary>Hooks <see cref="SymbolMap.PerformDefaultActionOnObject"/>; returns the original, or null.</summary>
     public static PerformDefaultActionOnObjectFn InstallPerformDefaultActionOnObject(this HookService h, PerformDefaultActionOnObjectFn handler) =>
         (PerformDefaultActionOnObjectFn)h.Install(SymbolMap.PerformDefaultActionOnObject, (IntPtr)handler);
@@ -7747,6 +7783,12 @@ public static unsafe class EngineHooks
     /// <summary>Chains onto <see cref="SymbolMap.HandleServerToPlayerChat"/>; returns the slot holding the next layer, or null.</summary>
     public static HandleServerToPlayerChatFn* ChainHandleServerToPlayerChat(this HookService h, HandleServerToPlayerChatFn handler, int priority) =>
         (HandleServerToPlayerChatFn*)h.Chain(SymbolMap.HandleServerToPlayerChat, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.HandleTooltip"/>; returns the original, or null.</summary>
+    public static HandleTooltipFn InstallHandleTooltip(this HookService h, HandleTooltipFn handler) =>
+        (HandleTooltipFn)h.Install(SymbolMap.HandleTooltip, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.HandleTooltip"/>; returns the slot holding the next layer, or null.</summary>
+    public static HandleTooltipFn* ChainHandleTooltip(this HookService h, HandleTooltipFn handler, int priority) =>
+        (HandleTooltipFn*)h.Chain(SymbolMap.HandleTooltip, (IntPtr)handler, priority);
     /// <summary>Hooks <see cref="SymbolMap.PlaceableUpdateDelete"/>; returns the original, or null.</summary>
     public static PlaceableUpdateDeleteFn InstallPlaceableUpdateDelete(this HookService h, PlaceableUpdateDeleteFn handler) =>
         (PlaceableUpdateDeleteFn)h.Install(SymbolMap.PlaceableUpdateDelete, (IntPtr)handler);
@@ -10135,6 +10177,12 @@ public static unsafe class EngineHooks
     /// <summary>Chains onto <see cref="SymbolMap.SendInputCancelAction"/>; returns the slot holding the next layer, or null.</summary>
     public static SendInputCancelActionFn* ChainSendInputCancelAction(this HookService h, SendInputCancelActionFn handler, int priority) =>
         (SendInputCancelActionFn*)h.Chain(SymbolMap.SendInputCancelAction, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.DoorToggleState"/>; returns the original, or null.</summary>
+    public static DoorToggleStateFn InstallDoorToggleState(this HookService h, DoorToggleStateFn handler) =>
+        (DoorToggleStateFn)h.Install(SymbolMap.DoorToggleState, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.DoorToggleState"/>; returns the slot holding the next layer, or null.</summary>
+    public static DoorToggleStateFn* ChainDoorToggleState(this HookService h, DoorToggleStateFn handler, int priority) =>
+        (DoorToggleStateFn*)h.Chain(SymbolMap.DoorToggleState, (IntPtr)handler, priority);
     /// <summary>Hooks <see cref="SymbolMap.SendInputAttack"/>; returns the original, or null.</summary>
     public static SendInputAttackFn InstallSendInputAttack(this HookService h, SendInputAttackFn handler) =>
         (SendInputAttackFn)h.Install(SymbolMap.SendInputAttack, (IntPtr)handler);

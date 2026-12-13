@@ -54,7 +54,7 @@ internal static unsafe class PluginShadersSelfCheck
     [
         "cx_own_vs", "cx_ownlit_vs", "cx_ownlit_fs", "cx_depth_v", "cx_depthkey_v", "cx_motion_v", "cx_water_fs", "cx_water_gvs", "cx_grass_fs",
         "cx_gblade_fs", "cx_cast_vs", "cx_castmask_v", "cx_castlayer_v", "cx_castlaymask_v", "cx_airdust_cs", "cx_airpart_f",
-        "cx_airribbon_f", "cx_bake_f", "cx_part_f", "cx_resolve_fs", "cx_ssrhist_f",
+        "cx_airribbon_f", "cx_bake_f", "cx_part_f", "cx_resolve_fs", "cx_ssrhist_f", FluidWater.ShdWaterFs, FluidWater.ShdPartFs,
     ];
 
     [SelfCheckSuite(SuitePhase.BeforeServices)]
@@ -257,6 +257,8 @@ internal static unsafe class PluginShadersSelfCheck
             check.Expect(VulkanToolchain.Compile(VkBackend.Translate(gs), "lightmap bake gs", ShaderKind.GeometryShader, out string ge) != null,
                          $"lightmap bake's geometry stage compiles ({Clip(ge)})");
         Graphics(check, "particles", AlloyRenderer.VkPartText(), b);
+        Graphics(check, "fluid splash", WorldDepth.Translate(ShaderResource.Tokens(ShaderSource.Get(FluidWater.ShdPartVs + ".glsl")),
+                                                             ShaderResource.Tokens(ShaderSource.Get(FluidWater.ShdPartFs + ".glsl")), VkPrograms.Units), b);
         Graphics(check, "particle motion", AlloyRenderer.VkPartMotionText(), b);
         Graphics(check, "post resolve", PostChainVk.PostText(ShaderStages.Source(PostChain.ShdPostVs), ShaderStages.Source(PostChain.ShdResolveFs),
                                                               PostChainVk.ResolveTail()), b);

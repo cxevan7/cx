@@ -108,6 +108,8 @@ float CxWrap(float ndl, float w)
 
 // 1 - the part's own opacity (rot.w), never the texel's: what inc_lighting.shd:305-319 lets through from behind
 float cxTransl = 0.0;
+// True when the fragment carries a clear-coat or sheen layer (cx_ownlit_light sets it ahead of the walk).
+bool cxHasSpecLayer = false;
 // The light a transparent surface takes from a light behind it, unshadowed: the surface would shadow itself.
 vec3 CxTranslucent(vec3 c, float att, float ndlRaw)
 {
@@ -249,7 +251,7 @@ uniform vec4 uMaterial;
 
 #include "cx_lobe.glsl"
 
-#ifdef CX_LIT_MATERIAL
+#if defined(CX_LIT_MATERIAL) && !defined(CX_GLOW_WRITE)
 // ADR 0026: one light's full specular radiance per unit irradiance, from the engine lobe `lobe` -- the
 // view-side normalisation, the specular colour and the clear-coat and sheen layers folded in. Defined
 // by cx_material.glsl from the fragment's own material; only the lit stage defines CX_LIT_MATERIAL.
@@ -434,6 +436,7 @@ int CxPickChan(int set, vec4 pick)
 // CX-56: what a baked receiver owes a hot static light's movers. With a channel the bake's own answer --
 // the share of the texel a mover in this light's path takes back (lmSub.y, a fraction); with none (not one
 // of the four the surface's pick holds) the live estimate (lmSub.x, luminance). `soft` false = one tap per map.
+#ifndef CX_GLOW_WRITE
 void CxMoverOwe(int slot, int ch, float lum, float ndlRaw, bool soft, vec3 worldPos, vec3 N, float dfade,
                 vec4 lmMover, float lmTexel, inout vec3 lmSub)
 {
@@ -441,6 +444,7 @@ void CxMoverOwe(int slot, int ch, float lum, float ndlRaw, bool soft, vec3 world
     if (ch < 4) lmSub.y += lmMover[ch] * dfade * uLocalFade[slot] * (1.0 - CxMoverVisQ(slot, worldPos, N, ndlRaw, soft));
     else if (lum > 0.0) lmSub.x += lum * dfade * (1.0 - CxLocalDynShadowQ(slot, worldPos, N, ndlRaw, soft, lmTexel));
 }
+#endif
 // #674: lightmap.movers -- 1 = a HOT static light (a mover under it this frame) takes its mover's
 // shadow back out of the baked term; 0 = baked receivers skip static lights outright; 2 = hot lights run the ray test
 // and stop there (lightmap.movertaps 0, a diagnostic). Unset reads
@@ -611,9 +615,79 @@ vec3 CxClusteredLightLm(vec3 worldPos, vec3 N, vec3 V, float viewDepth, float on
     spec *= uDayDim;
     return acc * uDayDim;
 }
+#elif defined(CX_GLOW_WRITE)
+// Ultra-lean diffuse-only forward walk for additive glow draws (Id.LitGlow): single pass over the cluster list
+// with no relMax pre-walk, no cube-shadow taps, and no specular lobes. Range and facing tests run ahead of the
+// per-light gamma decode so out-of-reach or back-facing lights skip pow() altogether.
+vec3 CxClusteredLightLm(vec3 worldPos, vec3 N, vec3 V, float viewDepth, float onMover,
+                        float rough, float specularity, float baked, float lmTexel, vec4 lmMover, vec4 lmPick, out vec3 spec, out vec3 lmSub)
+{
+    spec = vec3(0.0); lmSub = vec3(0.0);
+    uint cl = CxCluster(viewDepth);
+    uint n = baked > 0.5 ? CxListLive(cl) : CxListWalk(cl);
+    cxWalkN = n;
+    cxAmbWalk = vec3(0.0);
+    if (n == 0u) return vec3(0.0);
+    vec3 acc = vec3(0.0);
+    vec2 at = uAtten.x > 0.0 ? uAtten : vec2(1.0, 1.0);
+    float rMax = uReach > 0.0 ? min(uReach, 1.0) : 1.0;
+    float rMax2 = rMax * rMax;
+    float r2 = uReach > 0.0 ? uReach * uReach : 1e30;
+    float hotY2 = uHot.y * uHot.y;
+    float ndlCut = cxFragNormal ? 0.0 : -CX_SOFTEN;
+    for (uint k = 0u; k < n; k++)
+    {
+        uint li = CxListIdx(cl, k);
+        vec4 pr = uLights[li * 2u];
+        vec3 d = pr.xyz - worldPos;
+        float dd = dot(d, d);
+        float rr = pr.w * pr.w;
+        if (rr <= 0.0 || dd > rr * rMax2) continue;
+        vec4 cs = uLights[li * 2u + 1u];
+        int w = int(cs.w);
+        if (baked > 0.5 && CxLightIsStatic(w)) continue;
+        int slot = CxLightSlot(w);
+        float invD = inversesqrt(max(dd, 1e-8));
+        vec3 L = d * invD;
+        float ndlRaw = dot(N, L);
+        float wWrap = max(uWrap <= 0.0 ? 0.0 : clamp(uWrap * uFalloff.y * invD, 0.0, 1.0), uWrapN);
+        float tWrap = wWrap <= 0.0 ? ndlRaw : (ndlRaw + wWrap) / (1.0 + wWrap);
+        if (tWrap <= ndlCut && cxTransl <= 0.0 && slot != -2) continue;
+        float f2 = dd / rr;
+        vec3 cLin = CxLightLinear(cs.rgb);
+        float rw = min(r2, CxReachCut(abs(cLin)));
+        if (rw <= 0.0 || (rw < 1e29 && f2 > rw)) continue;
+        if (uBorderColor.w > 0.0)
+        {
+            float farW = CxLightFarFade(viewDepth, pr.w, rw);
+            if (farW <= 0.0) continue;
+            cLin *= farW;
+        }
+        float rFade = 1.0 - f2;
+        float fade = rw < 1e29 ? rFade * clamp((rw - f2) / (rw * 0.3), 0.0, 1.0) : rFade;
+        if (uFalloff.z != 1.0) fade = pow(max(fade, 0.0), uFalloff.z);
+        float att = uFalloff.x * fade / (at.x + at.y * f2);
+        if (uHot.x > 0.0)
+        {
+            float t = max(1.0 - f2 / hotY2, 0.0);
+            att += uHot.x * fade * t * t / at.x;
+        }
+        att = max(att, 0.0);
+        if (slot == -2) { acc += cLin * att; cxAmbWalk += cLin * att; continue; }
+        acc += CxTranslucent(cLin, att, ndlRaw);
+        if (tWrap <= ndlCut) continue;
+        float ndl = min(smoothstep(0.0, 2.0, tWrap * (1.0 / (1.0 + CX_SOFTEN)) + CX_SOFTEN / (1.0 + CX_SOFTEN)) * 2.0, 1.0);
+        if (ndl <= 0.0) continue;
+        acc += CxPointDiffuse(cLin, att, ndlRaw, ndl);
+    }
+    cxAmbWalk *= uDayDim;
+    return acc * uDayDim;
+}
 #elif defined(CX_BLENDED_LIT)
 // Lean forward walk for blended/OIT surfaces: keeps baked static-light skipping, ambient-class separation
-// (cxAmbWalk), backlit translucency, faint-light pruning and 1-slot ranked cube shadow tap to keep VGPR low.
+// (cxAmbWalk), backlit translucency, and 1-slot ranked cube shadow tap while dropping the relMax pre-walk,
+// culling out-of-range/back-facing lights before gamma decode, and skipping per-light specular on bare matte
+// surfaces (such as soft-alpha foliage).
 vec3 CxClusteredLightLm(vec3 worldPos, vec3 N, vec3 V, float viewDepth, float onMover,
                         float rough, float specularity, float baked, float lmTexel, vec4 lmMover, vec4 lmPick, out vec3 spec, out vec3 lmSub)
 {
@@ -632,23 +706,12 @@ vec3 CxClusteredLightLm(vec3 worldPos, vec3 N, vec3 V, float viewDepth, float on
     float rMax2 = rMax * rMax;
     float r2 = uReach > 0.0 ? uReach * uReach : 1e30;
     float hotY2 = uHot.y * uHot.y;
-    bool rel = n > 4u && (uRelevance.x > 0.0 || uFullModel > 0.0);
-    float relMax = 0.0;
-    if (rel)
-    {
-#ifdef CX_CLUSTER_FRAG
-        if (uBounds > 0.5)
-        {
-            for (uint k = 0u, e = CxListLiveCand(cl); k < e; k++) relMax = max(relMax, CxLightImportance(CxListIdx(cl, k), worldPos));
-            if (baked <= 0.5)
-                for (uint k = CxListLive(cl), e = CxListColdCand(cl); k < e; k++) relMax = max(relMax, CxLightImportance(CxListIdx(cl, k), worldPos));
-        }
-        else
-#endif
-        for (uint k = 0u, nAll = baked > 0.5 ? CxListLive(cl) : CxListN(cl); k < nAll; k++)
-            relMax = max(relMax, CxLightImportance(CxListIdx(cl, k), worldPos));
-    }
-    float invRelMax = rel ? 1.0 / max(relMax, 1e-8) : 0.0;
+    float ndlCut = cxFragNormal ? 0.0 : -CX_SOFTEN;
+    // Bare un-authored matte blended surfaces (spec = CX_SPEC_MIN 0.04, rough = CX_ROUGH_MAX 0.55, no Fresnel/coat/sheen)
+    // contribute < 1% specular on average; skip per-light GGX/Fresnel math for them while keeping full lobes on
+    // authored, env-mapped, wet, or physical blended materials.
+    bool wantSpec = cxModern > 0.5 || cxFresnel > 0.0 || cxHasSpecLayer
+                 || specularity > 0.041 || rough < 0.549;
     int capN = !farSh && uLocalCubes > 0 ? (uLocalSoft.w > 0.0 ? min(int(uLocalSoft.w), CxShadowBudget(1)) : CxShadowBudget(1)) : 0;
     float aLum = CX_RANK_NONE;
     int aSlot = -1;
@@ -665,21 +728,14 @@ vec3 CxClusteredLightLm(vec3 worldPos, vec3 N, vec3 V, float viewDepth, float on
         vec4 cs = uLights[li * 2u + 1u];
         int w = int(cs.w);
         if (baked > 0.5 && CxLightIsStatic(w)) continue;
+        int slot = CxLightSlot(w);
+        float invD = inversesqrt(max(dd, 1e-8));
+        vec3 L = d * invD;
+        float ndlRaw = dot(N, L);
+        float wWrap = max(uWrap <= 0.0 ? 0.0 : clamp(uWrap * uFalloff.y * invD, 0.0, 1.0), uWrapN);
+        float tWrap = wWrap <= 0.0 ? ndlRaw : (ndlRaw + wWrap) / (1.0 + wWrap);
+        if (tWrap <= ndlCut && cxTransl <= 0.0 && slot != -2) continue;
         float f2 = dd / rr;
-        float rFade = 1.0 - f2;
-        float relW = 1.0;
-        cxLod = 1.0;
-        if (rel)
-        {
-            float impFade = uReach > 0.0 ? rFade * clamp((r2 - f2) / (r2 * 0.3), 0.0, 1.0) : rFade;
-            float share = (impFade / (at.x + at.y * f2) * dot(abs(cs.rgb), vec3(0.299, 0.587, 0.114))) * invRelMax;
-            if (uRelevance.x > 0.0)
-            {
-                relW = smoothstep(uRelevance.x, uRelevance.y, share);
-                if (relW <= 0.0) continue;
-            }
-            if (uFullModel > 0.0) cxLod = smoothstep(uFullModel * 0.5, uFullModel, share);
-        }
         vec3 cLin = CxLightLinear(cs.rgb);
         float rw = min(r2, CxReachCut(abs(cLin)));
         if (rw <= 0.0 || (rw < 1e29 && f2 > rw)) continue;
@@ -689,41 +745,38 @@ vec3 CxClusteredLightLm(vec3 worldPos, vec3 N, vec3 V, float viewDepth, float on
             if (farW <= 0.0) continue;
             cLin *= farW;
         }
-        int slot = CxLightSlot(w);
-        float invD = inversesqrt(max(dd, 1e-8));
-        vec3 L = d * invD;
-        float ndlRaw = dot(N, L);
-        float wWrap = max(uWrap <= 0.0 ? 0.0 : clamp(uWrap * uFalloff.y * invD, 0.0, 1.0), uWrapN);
-        float tWrap = wWrap <= 0.0 ? ndlRaw : (ndlRaw + wWrap) / (1.0 + wWrap);
-        float ndlCut = cxFragNormal ? 0.0 : -CX_SOFTEN;
-        if (tWrap <= ndlCut && cxTransl <= 0.0 && slot != -2) continue;
+        float rFade = 1.0 - f2;
         float fade = rw < 1e29 ? rFade * clamp((rw - f2) / (rw * 0.3), 0.0, 1.0) : rFade;
         if (uFalloff.z != 1.0) fade = pow(max(fade, 0.0), uFalloff.z);
         float att = uFalloff.x * fade / (at.x + at.y * f2);
         if (uHot.x > 0.0)
         {
             float t = max(1.0 - f2 / hotY2, 0.0);
-            att += cxLod * uHot.x * fade * t * t / at.x;
+            att += uHot.x * fade * t * t / at.x;
         }
         att = max(att, 0.0);
-        vec3 c = cLin * relW;
-        if (slot == -2) { acc += c * att; cxAmbWalk += c * att; continue; }
-        acc += CxTranslucent(c, att, ndlRaw);
+        if (slot == -2) { acc += cLin * att; cxAmbWalk += cLin * att; continue; }
+        acc += CxTranslucent(cLin, att, ndlRaw);
         if (tWrap <= ndlCut) continue;
         float ndl = min(smoothstep(0.0, 2.0, tWrap * (1.0 / (1.0 + CX_SOFTEN)) + CX_SOFTEN / (1.0 + CX_SOFTEN)) * 2.0, 1.0) * CxSurfFade(L);
         if (ndl <= 0.0) continue;
-        vec3 dif = c * (att * ndl);
-        float spread = CxSrcSpread(dd * invD) * cxLod;
-        vec3 H = normalize(V + L);
-        float NoH = clamp(dot(N, H), 0.0, 1.0);
-        float VoH = clamp(dot(H, V), 0.0, 1.0);
-        float fv = CxFresnel(VoH);
-        float NoL = clamp(ndlRaw, 0.0, 1.0);
-        float lobe = CxSpecLobeH(NoH, NoL, fv, rough, specularity, spread);
-        vec3 spc = dif * CX_LOOP_SPEC_H(lobe, NoH, NoL, NoV, VoH, fv, spread);
-        vec3 unsh = CxPointDiffuse(c, att, ndlRaw, ndl);
+        vec3 unsh = CxPointDiffuse(cLin, att, ndlRaw, ndl);
+        vec3 spc = vec3(0.0);
+        if (wantSpec)
+        {
+            vec3 dif = cLin * (att * ndl);
+            float spread = CxSrcSpread(dd * invD);
+            vec3 H = normalize(V + L);
+            float NoH = clamp(dot(N, H), 0.0, 1.0);
+            float VoH = clamp(dot(H, V), 0.0, 1.0);
+            float fv = CxFresnel(VoH);
+            float NoL = clamp(ndlRaw, 0.0, 1.0);
+            float lobe = CxSpecLobeH(NoH, NoL, fv, rough, specularity, spread);
+            spc = dif * CX_LOOP_SPEC_H(lobe, NoH, NoL, NoV, VoH, fv, spread);
+        }
+        if (slot < 0 || capN <= 0) { acc += unsh; spec += spc; continue; }
         float lum = dot(abs(cLin), vec3(0.2126, 0.7152, 0.0722));
-        if (slot < 0 || capN <= 0 || att * relW * lum < 0.002) { acc += unsh; spec += spc; continue; }
+        if (att * lum < 0.002) { acc += unsh; spec += spc; continue; }
         float rank = CxLightRank(att, cLin, f2);
         if (rank > aLum)
         {
@@ -737,7 +790,6 @@ vec3 CxClusteredLightLm(vec3 worldPos, vec3 N, vec3 V, float viewDepth, float on
         float sh = mix(1.0, CxLocalShadowQ(aSlot, worldPos, N, aNdl, onMover, viewDepth, false), dfade);
         acc += aLit * mix(uLocalFloor, 1.0, sh); spec += aSpc * sh;
     }
-    cxLod = 1.0;
     spec *= uDayDim;
     cxAmbWalk *= uDayDim;
     return acc * uDayDim;
@@ -1061,6 +1113,7 @@ vec3 CxClusteredDiffuse(vec3 worldPos, vec3 N, float viewDepth)
 /// Darkest local-cube term over this fragment's cluster -- white lit, black fully occluded, and
 /// exactly 1.0 where no light in reach carries a cube. <c>/alloy viz 5</c>. The composite cannot answer
 /// "is the cube occluding anything?" because a lit neighbour washes the term out; this can.
+#ifndef CX_GLOW_WRITE
 float CxLocalShadowViz(vec3 worldPos, vec3 N, float viewDepth)
 {
     uint cl = CxCluster(viewDepth);
@@ -1079,3 +1132,4 @@ float CxLocalShadowViz(vec3 worldPos, vec3 N, float viewDepth)
     }
     return vis;
 }
+#endif

@@ -6,6 +6,9 @@
 #include "cx_plug_nosnow.glsl"
 // and a creature's own coat, such as snow on its clothes (cx.shader slot "coat")
 #include "cx_plug_coat.glsl"
+#ifdef CX_GLOW_WRITE
+#include "cx_ownlit_glow.glsl"
+#endif
 #include "cx_ownlit_synth.glsl"
 #include "cx_wx_litsplice.glsl"
     // cx.shader slot "wlook": painted water's layer, after the weather splice so it rides that film rather than racing it

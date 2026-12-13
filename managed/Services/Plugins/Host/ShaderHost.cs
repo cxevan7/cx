@@ -1,3 +1,4 @@
+using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -72,9 +73,19 @@ internal sealed unsafe class ShaderHost : IPluginHostService
     {
         if (name == ParamsLibrary) { text = ParamsText(); return true; }
         if (name == PassHost.ImagesLibrary) { text = PassHost.ImagesText(); return true; }   // cx.pass v2's published image
-        if (_s.Slots.TryGetValue(name, out var slot)) { text = slot.Text; return true; }
+        if (_s.Slots.TryGetValue(name, out var slot)) { text = GlowGuarded(name, slot.Text); return true; }
         text = "";
         return false;
+    }
+
+    /// <summary>The plugin's text, with the slot's embedded default in its place under <c>CX_GLOW_WRITE</c>: the lean
+    /// glow stage strips the weather and depth libraries a lit slice may call, and an additive glow takes none of it.</summary>
+    private static string GlowGuarded(string name, string text)
+    {
+        using Stream? res = typeof(ShaderHost).Assembly.GetManifestResourceStream(name);
+        if (res == null) return text;
+        using var rd = new StreamReader(res);
+        return "#ifndef CX_GLOW_WRITE\n" + text + "\n#else\n" + rd.ReadToEnd() + "\n#endif\n";
     }
 
     /// <summary><c>#define CX_PLUG_&lt;NAME&gt; uCxPlug[i]</c> per parameter, after the array's declaration: the <c>CxPass</c>

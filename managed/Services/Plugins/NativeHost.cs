@@ -87,6 +87,8 @@ internal static unsafe class NativeHost
         public bool Swapping;
         public IntPtr ServerUtf8;
         public SendAreaLoadedFn* AreaSlot;
+        /// <summary>The <c>area.loaded</c> point's id (a host point: the Rust table's built-ins are the frame three).</summary>
+        public int AreaPoint = -1;
     }
 
     private static readonly NativeHostState _s = new();
@@ -136,6 +138,7 @@ internal static unsafe class NativeHost
         // the frame points join the frame walk here, and only when a plugin hooked one
         HookPoints.Close(log);
         if (!_s.Plugins.Any(p => p.Status.StartsWith("loaded", StringComparison.Ordinal))) return;
+        _s.AreaPoint = HookPoints.DeclareHost(HookPoints.AreaLoadedName);
         _s.AreaSlot = hooks.ChainSendAreaLoaded(&OnAreaLoaded, AreaPriority);
     }
 
@@ -462,10 +465,10 @@ internal static unsafe class NativeHost
             if (_s.ServerUtf8 != IntPtr.Zero) Marshal.FreeHGlobal(_s.ServerUtf8);
             _s.ServerUtf8 = Marshal.StringToCoTaskMemUTF8(server);
         }
-        if (!HookPoints.Hooked(HookPoints.AreaLoaded)) return;
+        if (_s.AreaPoint < 0 || !HookPoints.Hooked(_s.AreaPoint)) return;
         IntPtr ctx = _s.ServerUtf8;
-        HookPoints.Before(HookPoints.AreaLoaded, &ctx);
-        HookPoints.After(HookPoints.AreaLoaded, &ctx);
+        HookPoints.Before(_s.AreaPoint, &ctx);
+        HookPoints.After(_s.AreaPoint, &ctx);
     }
 
     /// <summary>Every per-server row to its value for <see cref="NativeHostState.Server"/>, or its default when that

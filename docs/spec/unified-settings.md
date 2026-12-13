@@ -721,15 +721,17 @@ flow in slot order; no rows is vanilla order, *Reset layout* drops the root kind
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | spellbook.enabled | Enable the Spellbook & casting tools | T | **off** | U | L | — | Replaces the stock spellbook with a sharp, globally searchable spellbook with memorization loadouts, plus optional NWN2-style Quickcast widget and configurable multi-page Spell Radial. |
 | spellbook.size | Size | S | 0.75–3 × step 0.05 · 1 | U | L | — | Scale over the UI font scale for the spellbook, quickcast, and spell radial. |
-| spellbook.opacity | Background opacity | S | 0.25–1 step 0.05 · 0.97 | U | L | — | Background opacity of the spellbook and spell radial windows. |
+| spellbook.opacity | Background opacity | S | 0.25–1 step 0.05 · 0.97 | A | L | — | Background opacity of the spellbook and spell radial windows. |
 | spellbook.abovenui | Draw above NUI | T | off | U | L | — | Draws over the server's NUI windows and takes the clicks where they overlap. Off, a NUI window covers it. |
 | spellbook.sounds | UI sound effects | T | on | U | L | — | Play crisp GUI audio cues on hover sweep, page switch, assignment, and cast. |
-| spellbook.anim | Smooth animations | T | on | U | L | — | Fast tactile command-center animations for radial bloom, hover spring, and cast pulse. |
+| spellbook.anim | Smooth animations | T | on | A | L | — | Fast tactile command-center animations for radial bloom, hover spring, and cast pulse. |
 | spellbook.quickcast | Enable Quickcast widget | T | on | U | L | Quickcast widget | Floating NWN2-style quickcast widget showing currently castable spells grouped by level with remaining uses, search, exclusions, and contextual target filtering. |
 | spellbook.qckey | Toggle Quickcast | K | unbound | U | L | Quickcast widget | Hotkey to show or hide the Quickcast widget. |
 | spellbook.qccontext | Contextual target filter | D | Off / Dim incompatible / Hide incompatible · Dim incompatible | U | L | Quickcast widget | Highlight spells suited to your current hovered or locked target and dim or hide incompatible ones. |
 | spellbook.qcreadyonly | Ready spells only | T | on | U | L | Quickcast widget | Hide spells with 0 casts remaining in the Quickcast widget. |
 | spellbook.qccompact | Compact icon grid | T | on | U | L | Quickcast widget | Show spells as a dense icon grid instead of labelled rows. |
+| spellbook.qcgrowbottom | Grow spells from bottom | T | off | U | L | Quickcast widget | Anchor spells to the bottom of the Quickcast widget so they grow upward without changing spell level order. |
+| spellbook.qcclickthrough | Click-through non-spells | T | off | U | L | Quickcast widget | Pass clicks, hover, and scroll through empty Quickcast space and headers so only spells (and active controls) capture the pointer. |
 | spellbook.qclock | Lock Quickcast window | T | off | U | L | Quickcast widget | Prevents accidentally dragging or closing the Quickcast widget. |
 | spellbook.qcopacity | Background opacity | S | 0–1 step 0.05 · 0.9 | U | L | Quickcast widget | Background opacity of the Quickcast widget (0 = transparent background, 1 = opaque). |
 | spellbook.radial | Enable Spell Radial | T | on | U | L | Spell radial | Dedicated pie-ring spellcasting radial with custom pages, infinite-sector mouse flick casting, and 1-8 keybind casting. |
@@ -903,7 +905,7 @@ empty unless the device refused the effect, then "Depth of field is off for this
 | key | label | kind | range · default | tier | eff | section | help |
 |---|---|---|---|---|---|---|---|
 | post.scale | Render scale | S | 0.25–2.00 step 0.05 · **0.90** | U | L | Anti-aliasing | Size of the 3D frame relative to your screen. Below 1 renders fewer pixels and FSR 3.1 rebuilds the full picture (faster); above 1 supersamples (sharper, slower). The UI is never scaled. The row shows only while `post.aa` is FSR 3.1 (`Knob.ShowIf`); chat reaches it under every choice. |
-| post.aa | Anti-aliasing | D | FSR 3.1 / (plugin upscalers) / SMAA / Off · **FSR 3.1** (Classic: SMAA) | U | L | Anti-aliasing | How edges are smoothed. FSR 3.1 rebuilds the full-resolution picture from the render scale's smaller frame and the frames before it; at render scale 1 it is the anti-aliasing. An upscaler a plugin registers through cx.upscale (the dlss plugin's DLSS) joins the list beside FSR 3.1 and does the same; it stands down to FSR 3.1 anywhere it is refused, and a saved pick whose plugin is off or missing draws FSR 3.1 with the panel saying so. SMAA smooths each frame on its own, at full resolution: picking it sets the render scale to 1. TAA is no choice: it draws only where FSR cannot, above render scale 1 or on a device that refuses FSR. |
+| post.aa | Anti-aliasing | D | FSR 3.1 / (plugin upscalers) / SMAA / Off · **FSR 3.1** | U | L | Anti-aliasing | How edges are smoothed. FSR 3.1 rebuilds the full-resolution picture from the render scale's smaller frame and the frames before it; at render scale 1 it is the anti-aliasing. An upscaler a plugin registers through cx.upscale (the dlss plugin's DLSS) joins the list beside FSR 3.1 and does the same; it stands down to FSR 3.1 anywhere it is refused, and a saved pick whose plugin is off or missing draws FSR 3.1 with the panel saying so. SMAA smooths each frame on its own, at full resolution: picking it sets the render scale to 1. TAA is no choice: it draws only where FSR cannot, above render scale 1 or on a device that refuses FSR. |
 | post.smaa | SMAA quality | D | medium / high / ultra · **high** | U | L | Anti-aliasing | How far SMAA searches along an edge. Higher finds longer edges and costs more. The row shows only while `post.aa` is SMAA (`Knob.ShowIf`). |
 | post.aniso | Anisotropic filtering | D | off / 2x / 4x / 8x / 16x · 16x | U | R | Anti-aliasing | How sharp a textured floor or wall stays where it slants away from the camera. Higher is sharper into the distance and costs GPU time in every world pass; off is the blurriest and the cheapest. A sampler is minted with its texture, so the level is read at launch. |
 | post.exposure | Exposure | S | 0.25–4 step 0.05 · 1 | U | L | Exposure | Overall brightness before tone mapping. 1 is neutral. |
@@ -923,8 +925,10 @@ empty unless the device refused the effect, then "Depth of field is off for this
 | dof.focus | Focus type | D | Player Character / Camera Pitch / Dynamic / Mouse · Camera Pitch | U | L | — | What the camera focuses on. Camera Pitch looks farther away the lower the camera sits. Dynamic reads the distance ahead of the camera. Mouse focuses on what is under the mouse. |
 | dof.neverblur | Never blur the player | T | on | U | L | — | Keeps your character inside the sharp band, wherever the focus is. |
 
-**World** — groups `grass` (340), `weather` (342), `fog` (344), `vfog` (345, *Volumetric fog*), `silhouette` (347,
-*Silhouettes*). Area transitions moved to the `transitions` plugin (`plugins-haze/docs/transitions.md`). `water` (346) declares a ChatOnly master and two diagnostics, so it has no submenu.
+**Environment** — groups `grass` (640, *Grass*), `fog` (642, *Fog*), `vfog` (644, *Volumetric fog*),
+`air` (646, *Air & dust effects*), `water` (648, *Water*; ChatOnly master with User/Advanced fluid water dials).
+`weather` (650, *Weather & storms*) sits in its own **Weather & Storms** submenu, and `silhouette` (347,
+*Silhouettes*) sits under **World**. Area transitions moved to the `transitions` plugin (`plugins-haze/docs/transitions.md`).
 
 | key | label | kind | range · default | tier | eff | section | help |
 |---|---|---|---|---|---|---|---|
@@ -1010,6 +1014,13 @@ empty unless the device refused the effect, then "Depth of field is off for this
 | air.place | — | D | auto / none / crypt / city / forest / meadow / desert / frost / ash / swamp / coastal · auto | C | L | — | which place's air the area takes; `auto` reads its tileset and tiles. Only a hold (`cx.air.place` on an area, or a server's `PolicySet`) picks a place: the player's own value reads the area. |
 | silhouette.enabled | Silhouettes for creatures out of sight | T | **off** | U | L | — | A creature your character hears but does not see draws as a solid dark shape, so it reads apart from one under Invisibility. Off, the default, draws them see-through as the stock client does. |
 | water.enabled | Water | T | on | **C** | L | — | cfg-only: draw water (the stock water shader, reflecting the finished frame). Off, no water is drawn at all -- there is no stock water pass left behind it. |
+| water.fluid | Fluid water simulation | T | off | U | L | — | Replaces stock water with GPU shallow-water fluid simulation: physical waves, shore foam, refracted seabed caustics, subsurface scattering, wakes, and splashes. Off keeps stock water. |
+| water.fluid_quality | Fluid simulation detail | D | Low / Medium / High · Medium | A | L | — | Grid resolution, solver substeps, and splash particle budget for simulated fluid water. Ladders on `quality.effects`. |
+| water.splashes | Water splashes & spray | T | on | U | L | — | GPU ballistic water droplets and shore spray from wading creatures, spell impacts, and breaking waves, wetting nearby ground on landing. |
+| water.wet_lens | Underwater wet-lens droplets | T | on | U | L | — | Water droplets and runoff streaks clinging to the camera lens for a few seconds after surfacing from underwater. |
+| water.caustics | Underwater caustics | S | 0–2 step 0.1 · 1 | A | L | — | Brightness of animated light patterns refracted through waves onto submerged riverbeds and shores. 0 = off. |
+| water.foam | Shore & crest foam | S | 0–2 step 0.1 · 1 | A | L | — | Intensity of sea foam along shorelines, obstacles, wakes, and breaking wave crests. 0 = off. |
+| water.clarity | Water clarity | S | 0.2–3 step 0.1 · 1 | A | L | — | How far light penetrates before deep-water absorption takes over. Lower = murky river or swamp; higher = clear coastal sea. |
 
 **Motion** — groups `anim` (350, *Animation*), `dangly` (352, *Cloaks and hair*), `particles`
 (354, *Particles*). `emitsim` (356, *Particle simulation*, parent `particles.enabled`) is a
@@ -1112,7 +1123,7 @@ between Driving and the other one you picked. Each mode keeps its own settings h
 | `<mode>.rate` | Recenter speed | S | 1–720 °/s step 5 · 360 | A | L | Movement | Fastest swing behind your movement; it eases in near the target. |
 | `<mode>.assist` | Aim assist | T | on | A | L | Action camera | The crosshair snaps its aim to the nearest creature, placeable or door within a few pixels of the centre. The camera never moves; only what you point at changes. |
 | `<mode>.cursorkey` | Cursor key | X | `Alt` (either Alt) | U | L | Action camera | Held under the action camera, frees the cursor for the game's panels; with `alttoggle` on, a tap frees it until the next tap. An SDL key name or Mouse4 / Mouse5; blank binds nothing. Swallowed while the camera's gate is open, except a modifier key, which the game still sees. The row shows only while that mode's `action` is on (`Knob.ShowIf`); chat reaches it either way. |
-| `<mode>.autotarget` | Cast at the crosshair | T | on | A | L | Action camera | A spell, feat or item that asks you to pick a target fires straight away on whatever the crosshair is pointing at. A ground-targeted spell still asks you to aim it. |
+| `<mode>.autotarget` | Cast at the crosshair | T | on | A | L | Action camera | A spell, feat or item that asks you to pick a target fires straight away on whatever the crosshair is pointing at. Friendly heals and buffs cast on yourself when nothing is targeted; a ground-targeted spell still asks you to aim it. |
 | `<mode>.headtrack` | Head follows the crosshair | T | on | A | L | Action camera | Your character turns their head toward whatever you are aiming at. Only you see it. |
 | `<mode>.pinyaw / pinpitch / pindist / pitchref / lagrot / lagzoom / deadzone / idle / grace / idlerate / keyturn / hz / turn / threshold / alttoggle / assistpx / feedback / headyaw / headpitch` | — | T, S | as declared | C | L | — | the view held for a repeatable measurement (-1 = off), the two lag keys *Smoothing* carries, the recenter and heading-send tuning, and the action camera's fine dials |
 

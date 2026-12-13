@@ -124,6 +124,7 @@ public sealed unsafe partial class AlloyRenderer
         if (s.Dev != vk) _vkWater = s = new VkWaterState { Dev = vk, View = s.View, Proj = s.Proj };
         s.Ready = false;
         s.NoiseReady = false;
+        if (!FluidWater.Active) VkFluidWaterRelease(vk);
         if (!FrameSnapshot.Usable || !_waterArmed) return false;
         bool anyHosted = false, anyStock = false;
         for (int g = _gBlendEnd; g < _gWaterEnd; g++)
@@ -132,7 +133,11 @@ public sealed unsafe partial class AlloyRenderer
             if (VkWaterIsHostedContent(_gFeat[g])) anyHosted = true;
             else anyStock = true;
         }
-        if (anyStock && !s.Failed) VkWaterProgramEnsure(vk, s, log);
+        bool fluidReady = anyStock && FluidWater.Active && VkFluidWaterProgramEnsure(vk, log);
+        if (fluidReady && s.Noise.IsNull)
+            s.Noise = vk.CreateSampler(new SamplerDesc(Filter.Linear, Filter.Linear, MipMode.None, Wrap.Repeat));
+        fluidReady &= !s.Noise.IsNull;
+        if (anyStock && !fluidReady && !s.Failed) VkWaterProgramEnsure(vk, s, log);
         // the wave field IS the solid_noise texture at four scales, so stock water sits out without it;
         // custom sample_framebuffer 2 content shaders only need the colour/depth snapshot and proceed regardless.
         if (anyStock && FrameSnapshot.Noise == 0 && !s.NoiseMissed)
@@ -141,10 +146,17 @@ public sealed unsafe partial class AlloyRenderer
             log.Always("AlloyRenderer: the Vulkan water class sits out -- neither the engine's solid_noise nor "
                      + "CX's own copy of it is mirrored on Vulkan, and without one the wave field has no amplitude");
         }
-        s.NoiseReady = !s.Failed && s.Prog != null && FrameSnapshot.Noise != 0;
+        bool hasStockProg = fluidReady ? _vkFluid.WaterProg != null : (!s.Failed && s.Prog != null);
+        s.NoiseReady = hasStockProg && FrameSnapshot.Noise != 0;
         VkWaterGridPick(vk, s, log);
         if (!anyHosted && !s.NoiseReady) return false;
         if (!VkWaterTargetsEnsure(vk, s, w, h, log)) return false;
+        if (fluidReady)
+        {
+            VkFluidWaterStep(vk, cl, _vkc, log);
+            if ((!_vkFluid.Area.Current.SubdivReady || _vkFluid.Area.Current.SubdivRunCount <= 0) && !s.Failed)
+                VkWaterProgramEnsure(vk, s, log);
+        }
         VkColourState c = _vkc;
         // s.Col (AliasLanes.Wide) and s.Dep (AliasLanes.Record) discard prior contents on Claim() via
         // VK_IMAGE_LAYOUT_UNDEFINED, and CxReflectionCoords marches up to 30u across the whole screen.
@@ -330,24 +342,28 @@ public sealed unsafe partial class AlloyRenderer
          : noiseReady ? VkWaterRoute.StockWater : VkWaterRoute.Skip;
 
     /// <summary>The water class into <paramref name="side"/>: hosted <c>sample_framebuffer 2</c> content shaders draw
-    /// through <see cref="ContentPrograms"/>, and plain water draws through <see cref="VkPrograms.Id.Water"/>.</summary>
+    /// through <see cref="ContentPrograms"/>, subdivided fluid water draws through <see cref="VkPrograms.Id.WaterFluid"/>,
+    /// and plain stock water draws through <see cref="VkPrograms.Id.Water"/>.</summary>
     private static bool VkWaterIssue(CommandList side, ref VkBound b, int from, int to, in Matrix4x4 vp, int* viewport,
-                                     float near, float far, bool indirect)
+                                     float near, float far, bool indirect, out bool drew)
     {
+        drew = false;
         VkWaterState s = _vkWater;
         VkColourState c = _vkc;
         if (!s.Ready) return true;
         BufferId slots = indirect ? CullPassVk.Slots(CullPassVk.PhaseColour) : c.Slots;
         var push = new VkBatchPush();
+        bool drawFluidSubdiv = s.NoiseReady && VkFluidDrawsWater;
         for (int g = from; g < to; g++)
         {
             byte cls = _gCls[g];
             if (cls != (byte)AlloyClass.Water) { c.Skipped += _gLen[g]; continue; }
+            int feat = _gFeat[g];
+            bool isContent = VkWaterIsHostedContent(feat);
+            if (!isContent && drawFluidSubdiv) continue;
             bool blend = AlloyClasses.Blends(cls);
             int blendKey = blend ? 1 + Math.Min((int)_gSrc[g], 7) * 8 + Math.Min((int)_gDst[g], 7) : 0;
             push.AlphaCut = AlloyClasses.Discard(cls);
-            int feat = _gFeat[g];
-            bool isContent = VkWaterIsHostedContent(feat);
             VkProg? cp = null;
             if (isContent && ContentPrograms.AskReady(feat))
                 cp = VkContent(feat, ContentVariant.Forward);
@@ -360,6 +376,7 @@ public sealed unsafe partial class AlloyRenderer
                          new DepthState(true, depthWrite, WorldDepth.NearerOrEqual),
                          VkRaster(g), slots, tex, ref push, vp, viewport, near, far, CullPassVk.PhaseColour, indirect))
                 continue;
+            drew = true;
             Counters._batches++;
             Counters._draws += _gLen[g];
             Counters._drawsByClass[cls] += _gLen[g];
@@ -367,6 +384,10 @@ public sealed unsafe partial class AlloyRenderer
         VkWaterGridDraw(side, ref b, vp, viewport, near, far, slots);
         return true;
     }
+
+    /// <summary>True while subdivided fluid water stands in for the stock water batches.</summary>
+    private static bool VkFluidDrawsWater => FluidWater.Active && _vkFluid.WaterProg != null
+                                          && _vkFluid.Area.Current.SubdivReady && _vkFluid.Area.Current.SubdivRunCount > 0;
 
     /// <summary>The moving surface's map for the stages that read <c>uWaterSurf</c>; false (the zero stand-in, so no
     /// pixel is the grid's) while no map is on the device.</summary>
@@ -388,7 +409,8 @@ public sealed unsafe partial class AlloyRenderer
         s.GridKeySet = default;
         WaterSurface.Tick();
         System.Numerics.Vector4 win = CX.Services.Plugins.Host.WaterHost.Surface;
-        if (win.W < 1f || !s.NoiseReady || s.GridFailed || _capturing || WaterSurface.VkImage(vk).IsNull) return;
+        // fluid water already redraws every stock water batch; a grid over it would draw that water twice
+        if (win.W < 1f || !s.NoiseReady || s.GridFailed || _capturing || VkFluidDrawsWater || WaterSurface.VkImage(vk).IsNull) return;
         // every water texture in the window gets its own grid draw, so a tile of another water is not left flat
         float span = win.Z * win.W, step = span / GridKeyProbes;
         for (int j = 0; j < GridKeyProbes && s.GridCount < MaxGridKeys; j++)

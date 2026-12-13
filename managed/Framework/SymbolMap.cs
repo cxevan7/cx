@@ -387,6 +387,12 @@ internal static unsafe class SymbolMap
     /// Returns 0; the float is not read on either build.</summary>
     [Fn("int(CActionTarget this, float dt)")]
     public const string ActionTargetUpdate = "_ZN13CActionTarget6UpdateEf";
+    /// <summary><c>SpellTargeting::UpdateSpellTargetingStaticData(float width, float height, int flags, int spellId, int featId)</c>
+    /// @0x958790 (Windows rva 0x704bd0): called immediately before <see cref="ActivateTargetMode"/> by
+    /// <c>CGuiSpellActionTarget</c>, <c>CGuiCreatureActionTarget</c> (spell-backed feats), <c>CGuiItemActionTarget</c>
+    /// (cast-spell items), and <c>CActionTargetCommandLine</c> with the live spell and feat ids.</summary>
+    [Fn("void(float width, float height, int flags, int spellId, int featId)")]
+    public const string UpdateSpellTargetingStaticData = "_ZN14SpellTargeting30UpdateSpellTargetingStaticDataEffiii";
     /// <summary>Tab-target. <c>CClientExoAppInternal::PerformDefaultActionOnObject(CNWCObject*)</c>
     /// @0x660830: the one world-click seam -- <c>PerformLButtonDownAction</c> calls it when the pick returned an
     /// object (verdict 2) and walks to the point when it answers 0, so a non-zero answer is "handled, no walk".
@@ -504,6 +510,11 @@ internal static unsafe class SymbolMap
     /// per-channel bubble styling. ABI: <c>(this /*rdi*/, uchar channel /*esi*/)</c>.</summary>
     [Fn("void(IntPtr msg, byte channel)")]
     public const string HandleServerToPlayerChat = "_ZN11CNWCMessage24HandleServerToPlayerChatEh";
+    /// <summary>CClientExoAppInternal::HandleTooltip(int) @0x6627c0 -- runs on Tab (highlight-all) press
+    /// (<c>on != 0</c>) and release (<c>on == 0</c>). On release, vanilla's <c>CNWCArea::HiliteAreaObjects(0)</c>
+    /// zeroes creature popup-bubble decay times so tapping Tab clears active chat bubbles immediately.</summary>
+    [Fn("void(CClientExoAppInternal this, int on)")]
+    public const string HandleTooltip = "_ZN21CClientExoAppInternal13HandleTooltipEi";
     /// <summary><c>CNWCMessage::HandleServerToPlayerPlaceableUpdate_Delete()</c> @0x75f960 -- the server took a
     /// placeable out of this player's view: fades it out, and expires it after 45 s if it is still in the area
     /// (its BOOL 0) or at once if not. One caller on each build (<c>HandleServerToPlayerUpdate_Delete</c>; Windows
@@ -2786,6 +2797,10 @@ internal static unsafe class SymbolMap
     /// What <c>CPanelActionQueue::HandleActionClick</c> sends when a player cancels an action-queue icon.</summary>
     [Fn("void(IntPtr msg, ushort actionType, ushort groupId)")]
     public const string SendInputCancelAction = "_ZN11CNWCMessage36SendPlayerToServerInput_CancelActionEtt";
+    /// <summary><c>CNWCDoor::ToggleDoorState()</c> @0x754a90 (rva 0x86e810) -- sends <c>ChangeDoorState</c>
+    /// (open or close) directly without walking through an open area-transition door.</summary>
+    [Fn("void(CNWCDoor this)")]
+    public const string DoorToggleState = "_ZN8CNWCDoor15ToggleDoorStateEv";
     /// <summary><c>..._Attack(uint oid)</c> @0x7ff5f0 (rva 0x7bf180), major 6 minor 2. What
     /// <c>CNWCCreature::PerformAttack</c> and <c>PerformDefaultActionOnCreature</c> send to attack a target.</summary>
     [Fn("void(IntPtr msg, uint oid)")]
@@ -3160,6 +3175,7 @@ internal static unsafe class SymbolMap
         [ActivateTargetMode]      = At(),
         [ActionTargetLMouseDown]  = At(),
         [ActionTargetUpdate]      = At(),   // GetMousePos -> hit-check (mask 0xf) -> pick -> allowed scan -> SetMouseCursor
+        [UpdateSpellTargetingStaticData] = At(), // called by CGui{Spell,Creature,Item}ActionTarget and CActionTargetCommandLine right before ActivateTargetMode
         // tab-target: the click seam is the callee PerformLButtonDownAction (rva 0x6f02c0, the one caller
         // of WalkPlayerToPoint) runs on a verdict-2 pick, same type-byte switch as Linux @0x660830; the colour
         // globals are the DAT_ refs of the Windows HiliteAreaObjects (rva 0x7db2f0), per attitude branch.
@@ -3294,6 +3310,7 @@ internal static unsafe class SymbolMap
         [ItemShowFeedbackBubbleText]      = At(),   // `this` = the CNWCObject subobject, flag +0x264
         [SetPopUpBubbleText] = At(),
         [HandleServerToPlayerChat] = At(),   // major 9
+        [HandleTooltip]      = At(),   // anchored by "graphics.keyholing.with-tooltip", calls HiliteAreaObjects (rva 0x7db2f0)
         [PlaceableUpdateDelete] = At(),   // __FUNCSIG__ "int __cdecl CNWCMessage::HandleServerToPlayerPlaceableUpdate_Delete(void)"
         [ShowFloatyText]     = At(),
 
@@ -3833,6 +3850,7 @@ internal static unsafe class SymbolMap
         [SendInputSplitItem]     = At(),   // 6 / 23
         [SendInputMergeItem]     = At(),   // 6 / 22
         [SendInputCancelAction]  = At(),   // 6 / 20
+        [DoorToggleState]        = At(),   // CNWCDoor::ToggleDoorState (PerformDefaultActionOnDoor & CGuiDoorMenu)
         [SendInputAttack]        = At(),   // 6 / 2
         [PartyMemberPortraitClick] = At(), // PB_PNL_MEMBER ctor +0x120 callback; member oid at +0x328
 

@@ -17,7 +17,7 @@ internal static class VkPrograms
     /// that pass down rather than failing the frame.</summary>
     internal enum Id
     {
-        Fullbright, Lit, LitDeferred, LitBlended, Depth, DepthKey, DepthFeat, FullbrightGlow, LitGlow, SkyDome, Decal, Water, HighlightMask, Motion, Grass,
+        Fullbright, Lit, LitDeferred, LitBlended, Depth, DepthKey, DepthFeat, FullbrightGlow, LitGlow, SkyDome, Decal, Water, WaterFluid, HighlightMask, Motion, Grass,
         GrassBlade, GrassDepth, GrassBladeDepth, GrassMotion, GrassBladeMotion, WaterGrid,
     }
 
@@ -74,6 +74,17 @@ internal static class VkPrograms
             ["uNoise"] = FrameSnapshot.NoiseUnit,
             ["uEnvMap"] = FrameSnapshot.EnvUnit,
             ["uWaterSurf"] = TextureSlots.WaterSurf,
+            ["uFlSim"] = TextureSlots.FluidSim,
+            ["uFlOceanC0"] = TextureSlots.FluidOceanC0,
+            ["uFlOceanC0N"] = TextureSlots.FluidOceanC0N,
+            ["uFlOceanC1"] = TextureSlots.FluidOceanC1,
+            ["uFlEnvMap"] = TextureSlots.FluidEnv,
+            ["uFlObstacle"] = TextureSlots.FluidObstacle,
+            ["uFlSolidDep"] = TextureSlots.FluidSolidDep,
+            ["uFlFlowMap"] = TextureSlots.FluidFlowMap,
+            ["uFlFlowField"] = TextureSlots.FluidFlowField,
+            ["uFlGroundWet"] = TextureSlots.FluidGroundWet,
+            ["uFlWaterDep"] = TextureSlots.FluidWaterDep,
         };
         for (int i = 0; i < TextureSlots.MapCount; i++) u[TextureSlots.MapSamplers[i]] = TextureSlots.MapBase + (uint)i;
         return u;
@@ -133,13 +144,13 @@ internal static class VkPrograms
             {
                 (string v, string f) = LitTexts(log, what, embeddedOnly);
                 if (id == Id.LitDeferred) f = Programs.WithDeferred(f);
-                else if (id == Id.LitBlended)
+                else if (id is Id.LitBlended or Id.LitGlow)
                 {
                     f = Programs.WithoutSunSoft(f);
                     f = ShaderStages.WithDefine(ShaderStages.WithDefine(f, "CX_NO_HOT 1"), "CX_BLENDED_LIT 1");
+                    if (id == Id.LitGlow) f = ShaderStages.WithDefine(f, GlowWrite);
                 }
                 else if (id == Id.Decal) f = ShaderStages.WithDefine(f, "CX_DECAL_WRITE 1");
-                else if (id == Id.LitGlow) f = ShaderStages.WithDefine(f, GlowWrite);
                 return (Final(v, log, what, false), Final(f, log, what, false));
             }
             case Id.Water:
@@ -168,6 +179,12 @@ internal static class VkPrograms
                     return null;
                 }
                 return (Final(v, log, what, true), ff);
+            }
+            case Id.WaterFluid:
+            {
+                string embV = ShaderSource.Get(FluidWater.ShdWaterVs + ".glsl");
+                string embF = ShaderSource.Get(FluidWater.ShdWaterFs + ".glsl");
+                return (Final(embV, log, what, true), Final(embF, log, what, true));
             }
             case Id.Grass or Id.GrassBlade:
             {
@@ -370,7 +387,7 @@ internal static class VkPrograms
                     at = push.Members.TryGetValue(VkGlsl.Push[i].Name, out var m) && m.Offset == want[i] && m.Size == 4;
                 check.Expect(at && push.Bytes == 32, $"{id}'s push block sits at 0, 4 .. 28, four bytes each, 32 in all");
             }
-            else if (id < Id.Grass) check.Expect(false, $"{id}'s vertex stage declares the push block");
+            else if (id < Id.Grass && id != Id.WaterFluid) check.Expect(false, $"{id}'s vertex stage declares the push block");
             // every set-0 binding a compiled stage decorates is one the host binds: a missing one is an unwritten
             // descriptor the device reads, which hangs it
             foreach (ShaderKind k in (ReadOnlySpan<ShaderKind>)[ShaderKind.VertexShader, ShaderKind.FragmentShader])
@@ -389,6 +406,39 @@ internal static class VkPrograms
             // Then the twin's fragment stage differs: its colour goes out in display space, not linear
             check.Expect(frags.TryGetValue(plain, out byte[]? a) && frags.TryGetValue(Glow(plain), out byte[]? g)
                          && !a.AsSpan().SequenceEqual(g), $"{Glow(plain)} compiles to a fragment stage of its own, apart from {plain}'s");
+        }
+        VkProgramText litBlended = Text(Id.LitBlended, log, embeddedOnly: true);
+        int blAt = litBlended.Fs.IndexOf("#elif defined(CX_BLENDED_LIT)", StringComparison.Ordinal);
+        int blEnd = blAt >= 0 ? litBlended.Fs.IndexOf("\n#else\n", blAt, StringComparison.Ordinal) : -1;
+        string blWalk = blAt >= 0 && blEnd > blAt ? litBlended.Fs[blAt..blEnd] : "";
+        int blFaceCut = blWalk.IndexOf("if (tWrap <= ndlCut && cxTransl <= 0.0 && slot != -2) continue;", StringComparison.Ordinal);
+        int blGamma = blWalk.IndexOf("CxLightLinear(cs.rgb)", StringComparison.Ordinal);
+        check.Expect(litBlended.Error == null
+                     && litBlended.Fs.Contains("#define CX_BLENDED_LIT 1", StringComparison.Ordinal)
+                     && litBlended.Fs.Contains("#define CX_NO_HOT 1", StringComparison.Ordinal)
+                     && !litBlended.Fs.Contains("#define CX_GLOW_WRITE 1", StringComparison.Ordinal)
+                     && !litBlended.Fs.Contains(Programs.SunSoftDefine, StringComparison.Ordinal)
+                     && blWalk.Length > 0
+                     && !blWalk.Contains("CxLightImportance(", StringComparison.Ordinal)
+                     && blFaceCut >= 0 && blGamma > blFaceCut
+                     && blWalk.Contains("if (wantSpec)", StringComparison.Ordinal),
+            "LitBlended drops relMax pre-walk, culls back-facing lights before gamma decode, and gates bare-matte specular");
+        VkProgramText litGlow = Text(Id.LitGlow, log, embeddedOnly: true);
+        check.Expect(litGlow.Error == null
+                     && litGlow.Fs.Contains("#define CX_BLENDED_LIT 1", StringComparison.Ordinal)
+                     && litGlow.Fs.Contains("#define CX_NO_HOT 1", StringComparison.Ordinal)
+                     && litGlow.Fs.Contains("#define CX_GLOW_WRITE 1", StringComparison.Ordinal)
+                     && litGlow.Fs.Contains("void CxGlowMain()", StringComparison.Ordinal)
+                     && !litGlow.Fs.Contains(Programs.SunSoftDefine, StringComparison.Ordinal),
+            "LitGlow uses the ultra-lean CX_GLOW_WRITE path without soft sun or hot-light loops");
+        if (frags.TryGetValue(Id.LitGlow, out byte[]? glowSpv))
+        {
+            List<uint> glowBinds = Bindings(glowSpv);
+            check.Expect(!glowBinds.Contains(VulkanToolchain.SampledBase + AlloyRenderer.CubeUnit)
+                         && !glowBinds.Contains(VulkanToolchain.SampledBase + AlloyRenderer.SunUnit)
+                         && !glowBinds.Contains(VulkanToolchain.SampledBase + EnvProbe.ProbeUnit)
+                         && !glowBinds.Contains(VulkanToolchain.SampledBase + TextureSlots.Ssao),
+                "LitGlow SPIR-V drops local cube shadows, sun shadows, env probe, and SSAO bindings");
         }
         ContentVariants(check, log);
         SkyVariants(check, log);
@@ -431,6 +481,28 @@ internal static class VkPrograms
             if (!VkGlsl.Compiles(check, $"VkPrograms content fixture {v}", t)) continue;
             check.Expect(t.Vs.Contains("cxPullMain();", StringComparison.Ordinal) == pulled,
                 $"the content {v} vertex stage {(pulled ? "is" : "is not")} pulled toward the eye");
+        }
+
+        // Regression guard: when a server's inc_target.shd defines ApplyTargetGroundHighlighting ahead of
+        // cx_host_f, content programs (Forward, Deferred, Depth, CasterLayer) must still compile cleanly without
+        // colliding with cx_content_f's ApplyTargetGroundHighlighting stub.
+        const string ServerTarget = "void ApplyTargetGroundHighlighting(inout vec4 FragmentColor) { FragmentColor.rgb *= 1.0; }\n";
+        string? adapter = TargetOverride.Adapter(ServerTarget, null);
+        check.Expect(adapter != null, "TargetOverride adapts a stock-signature inc_target.shd");
+        if (adapter != null)
+        {
+            string splicedFs = fs;
+            int ovAt = splicedFs.IndexOf(VanillaShader.Override + TargetOverride.Resref, StringComparison.Ordinal);
+            int ovEnd = ovAt < 0 ? -1 : splicedFs.IndexOf("// $VANILLA-END", ovAt, StringComparison.Ordinal);
+            check.Expect(ovAt >= 0 && ovEnd > ovAt, "lit fragment stage carries the inc_target override region");
+            if (ovAt >= 0 && ovEnd > ovAt)
+            {
+                int ovEol = splicedFs.IndexOf('\n', ovAt);
+                splicedFs = splicedFs[..(ovEol + 1)] + ServerTarget + adapter + splicedFs[ovEnd..];
+                VkProgramText fwdWithTarget = ContentTranslate(vs, splicedFs, ContentVariant.Forward, -1, -1,
+                                                               "VkPrograms content fixture with inc_target Forward", log);
+                VkGlsl.Compiles(check, "VkPrograms content fixture with server inc_target Forward", fwdWithTarget);
+            }
         }
     }
 

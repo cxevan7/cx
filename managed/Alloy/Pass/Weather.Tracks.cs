@@ -264,6 +264,39 @@ internal static unsafe partial class Weather
         return true;
     }
 
+    /// <summary>Presses a rasterized ground-contact depth grid spanning unwrapped texels <c>[gx0..gx0+w)</c> by
+    /// <c>[gy0..gy0+h)</c> at height <paramref name="footZ"/> into the track field while tracks are enabled and
+    /// <paramref name="at"/> is in range of the camera's follow target.</summary>
+    private static bool PressRaster(int gx0, int gy0, int w, int h, ReadOnlySpan<float> grid,
+                                    Vector2 at, float footZ, float now, PrintKind kind)
+    {
+        Vector2 focus = FrameInputs.HasFocus ? new Vector2(FrameInputs.Focus.X, FrameInputs.Focus.Y) : at;
+        if (_track == null || !Tracks.V || kind == PrintKind.None || w <= 0 || h <= 0 || Vector2.Distance(at, focus) >= TrackRangeM)
+            return false;
+        const float tpm = TrackSize / TrackPeriodM;
+        float rate = 1f / TrackFill.V;
+        bool stamped = false;
+        for (int ry = 0; ry < h; ry++)
+        {
+            int gy = gy0 + ry;
+            int row = ry * w;
+            for (int rx = 0; rx < w; rx++)
+            {
+                float d = grid[row + rx];
+                if (d <= 0.01f) continue;
+                stamped |= StampTexel(_track, gx0 + rx, gy, d, now, rate, focus, ref _trackLo, ref _trackHi, footZ, kind);
+            }
+        }
+        if (!stamped) return false;
+        const float pad = 0.10f;
+        _side.MinX = MathF.Min(_side.MinX, gx0 / tpm - pad);
+        _side.MinY = MathF.Min(_side.MinY, gy0 / tpm - pad);
+        _side.MaxX = MathF.Max(_side.MaxX, (gx0 + w) / tpm + pad);
+        _side.MaxY = MathF.Max(_side.MaxY, (gy0 + h) / tpm + pad);
+        _side.LastPrint = now;
+        return true;
+    }
+
     /// <summary>Throws a footfall's splash at <paramref name="at"/> while the ground shows wet.</summary>
     private static void ThrowSplash(Vector3 at, float now)
     {
@@ -305,19 +338,27 @@ internal static unsafe partial class Weather
         return shape.Scaled(k);
     }
 
+    /// <summary>Normalized ellipse radius where a print's flat floor starts beveling to zero, and the smooth-min fillet
+    /// width joining the toe and heel lobes across the arch.</summary>
+    private const float PrintFlatRadius = 0.40f, PrintArchSmooth = 0.24f;
+
     /// <summary><paramref name="shape"/>'s depth, 0..1, at <paramref name="rel"/> metres from the foot's centre along heading
-    /// <paramref name="h"/> (unit): the deeper of the toe and heel lobes, soft over their outer half.</summary>
+    /// <paramref name="h"/> (unit): toe and heel lobes smoothly joined across the arch, beveled over the outer 60%.</summary>
     internal static float PrintDepth(Vector2 rel, Vector2 h, in PrintShape shape)
     {
         float along = Vector2.Dot(rel, h), across = h.Y * rel.X - h.X * rel.Y;
-        return MathF.Max(Lobe(along - shape.ToeAt, across, shape.ToeLen, shape.ToeWide),
-                         Lobe(along - shape.HeelAt, across, shape.HeelLen, shape.HeelWide));
-        static float Lobe(float a, float c, float len, float wide)
+        float r = LobeRadius(along - shape.ToeAt, across, shape.ToeLen, shape.ToeWide);
+        if (shape.ToeAt != shape.HeelAt || shape.ToeLen != shape.HeelLen || shape.ToeWide != shape.HeelWide)
         {
-            float r = MathF.Sqrt(a * a / (len * len) + c * c / (wide * wide));
-            float t = Math.Clamp((r - 0.55f) / 0.45f, 0f, 1f);
-            return 1f - t * t * (3f - 2f * t);
+            float rHeel = LobeRadius(along - shape.HeelAt, across, shape.HeelLen, shape.HeelWide);
+            float blend = Math.Clamp(0.5f + 0.5f * (rHeel - r) / PrintArchSmooth, 0f, 1f);
+            r = rHeel + (r - rHeel) * blend - PrintArchSmooth * blend * (1f - blend);
         }
+        float t = Math.Clamp((r - PrintFlatRadius) / (1f - PrintFlatRadius), 0f, 1f);
+        return 1f - t * t * (3f - 2f * t);
+
+        static float LobeRadius(float a, float c, float len, float wide)
+            => MathF.Sqrt(a * a / (len * len) + c * c / (wide * wide));
     }
 
     /// <summary>Pack tile repeat (<paramref name="tx"/>, <paramref name="ty"/>) and <paramref name="kind"/> into one
@@ -351,25 +392,35 @@ internal static unsafe partial class Weather
         {
             float d = PrintDepth(new Vector2((gx + 0.5f) / tpm, (gy + 0.5f) / tpm) - at, h, in shape);
             if (d <= 0.01f) continue;
-            int tx = FloorDiv(gx), ty = FloorDiv(gy);
-            if ((uint)(tx + TrackTileBias) > TrackTileMask || (uint)(ty + TrackTileBias) > TrackTileMask) continue;
-            ref TrackTexel e = ref TexelAt(t, gx, gy, tx, ty);
-            if (d < TexelShows(in e, tx, ty, footZ, now, rate)) continue;
-            if (e.Depth > 0f)
-            {
-                UnpackTag(e.Tag, out int oldTx, out int oldTy, out _);
-                bool sameLayer = oldTx == tx && oldTy == ty && MathF.Abs(e.FootZ - footZ) <= TrackZTol;
-                if (!sameLayer && TexelShows(in e, oldTx, oldTy, e.FootZ, now, rate) > 0f)
-                {
-                    Vector2 held = new((oldTx * TrackSize + gx - tx * TrackSize + 0.5f) / tpm,
-                                       (oldTy * TrackSize + gy - ty * TrackSize + 0.5f) / tpm);
-                    Vector2 mine = new((gx + 0.5f) / tpm, (gy + 0.5f) / tpm);
-                    if (Vector2.DistanceSquared(held, focus) <= Vector2.DistanceSquared(mine, focus)) continue;
-                }
-            }
-            e = new TrackTexel { Depth = d, Stamp = now, Tag = PackTag(tx, ty, kind), FootZ = footZ };
-            lo = Math.Min(lo, gy); hi = Math.Max(hi, gy);
+            StampTexel(t, gx, gy, d, now, rate, focus, ref lo, ref hi, footZ, kind);
         }
+    }
+
+    /// <summary>Stamps one unwrapped texel (<paramref name="gx"/>, <paramref name="gy"/>) at depth <paramref name="d"/>,
+    /// honouring tile-repeat, height-layer, and focus-distance ownership. Returns true when the texel was written.</summary>
+    private static bool StampTexel(TrackTexel[] t, int gx, int gy, float d, float now, float rate, Vector2 focus,
+                                   ref int lo, ref int hi, float footZ, PrintKind kind)
+    {
+        const float tpm = TrackSize / TrackPeriodM;
+        int tx = FloorDiv(gx), ty = FloorDiv(gy);
+        if ((uint)(tx + TrackTileBias) > TrackTileMask || (uint)(ty + TrackTileBias) > TrackTileMask) return false;
+        ref TrackTexel e = ref TexelAt(t, gx, gy, tx, ty);
+        if (d < TexelShows(in e, tx, ty, footZ, now, rate)) return false;
+        if (e.Depth > 0f)
+        {
+            UnpackTag(e.Tag, out int oldTx, out int oldTy, out _);
+            bool sameLayer = oldTx == tx && oldTy == ty && MathF.Abs(e.FootZ - footZ) <= TrackZTol;
+            if (!sameLayer && TexelShows(in e, oldTx, oldTy, e.FootZ, now, rate) > 0f)
+            {
+                Vector2 held = new((oldTx * TrackSize + gx - tx * TrackSize + 0.5f) / tpm,
+                                   (oldTy * TrackSize + gy - ty * TrackSize + 0.5f) / tpm);
+                Vector2 mine = new((gx + 0.5f) / tpm, (gy + 0.5f) / tpm);
+                if (Vector2.DistanceSquared(held, focus) <= Vector2.DistanceSquared(mine, focus)) return false;
+            }
+        }
+        e = new TrackTexel { Depth = d, Stamp = now, Tag = PackTag(tx, ty, kind), FootZ = footZ };
+        lo = Math.Min(lo, gy); hi = Math.Max(hi, gy);
+        return true;
     }
 
     /// <summary>What texel <paramref name="e"/> shows to a point in tile (<paramref name="tx"/>, <paramref name="ty"/>)
@@ -651,6 +702,23 @@ internal static unsafe partial class Weather
           && ResolvePrintKind(false, 4, FootprintMode.Dirt) == PrintKind.Dirt
           && ResolvePrintKind(false, 4, FootprintMode.Mud) == PrintKind.Mud,
           "ResolvePrintKind honours CxFootprints off/on/typed overrides, terrain snow over weather snow, and stone fallback");
+
+        // TrackRowSpans: maps unwrapped dirty row ranges (including negative rows and seam wraps) into 0..TrackSize upload spans
+        TrackRowSpans(10, 5, false, TrackSize, out int ey0, out int eh0, out int ey1, out int eh1);
+        TrackRowSpans(10, 25, false, TrackSize, out int iy0, out int ih0, out int iy1, out int ih1);
+        TrackRowSpans(-10, -2, false, TrackSize, out int ny0, out int nh0, out int ny1, out int nh1);
+        TrackRowSpans(-5, 4, false, TrackSize, out int wy0, out int wh0, out int wy1, out int wh1);
+        TrackRowSpans(TrackSize - 4, TrackSize + 6, false, TrackSize, out int sy0, out int sh0, out int sy1, out int sh1);
+        TrackRowSpans(10, 20, true, TrackSize, out int ay0, out int ah0, out int ay1, out int ah1);
+        TrackRowSpans(0, TrackSize + 10, false, TrackSize, out int fy0, out int fh0, out int fy1, out int fh1);
+        check.Expect(eh0 == 0 && eh1 == 0
+          && iy0 == 10 && ih0 == 16 && ih1 == 0
+          && ny0 == TrackSize - 10 && nh0 == 9 && nh1 == 0
+          && wy0 == TrackSize - 5 && wh0 == 5 && wy1 == 0 && wh1 == 5
+          && sy0 == TrackSize - 4 && sh0 == 4 && sy1 == 0 && sh1 == 7
+          && ay0 == 0 && ah0 == TrackSize && ah1 == 0
+          && fy0 == 0 && fh0 == TrackSize && fh1 == 0,
+          "TrackRowSpans wraps empty, interior, negative, seam-crossing and full-field dirty ranges accurately");
 
         _track = track; _snow = snow; _wet = wet; Enabled.V = en; _side = sides; _footNext = next; _prints = prints;
         Array.Copy(foot, _foot, FootMax);

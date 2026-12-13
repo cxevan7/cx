@@ -610,6 +610,7 @@ offset	CNWCAmbientSound	music	0x188	0x188	# AmbientMusic
 offset	CNWCAmbientSound	ambient	0x190	0x190	# AmbientBed
 offset	CNWCAmbientSound	truncated	0x1b8	0x1b8	# AmbientTruncated
 offset	CExoStreamingSoundSource	internal	0x0	0x0	# StreamInternal
+offset	CExoStreamingSoundSourceInternal	source	0x0	0x0	# StreamInternalSource
 # CExoSoundStreamThread is laid out per OS: Linux has a pthread_cond_t + pthread_mutex_t ahead of the flag,
 # Windows a thread handle and a CRITICAL_SECTION. Both read off the constructor/destructor/thread proc.
 offset	CExoSoundStreamThread	stop	0x70	0x18	# StreamThreadStop
@@ -837,6 +838,7 @@ rva	_ZN12CNWCAnimBase16GetAnimationNameEt	0x961540	# AnimGetName
 rva	_ZN13CActionTarget18ActivateTargetModeEv	0x83b9e0	# ActivateTargetMode
 rva	_ZN13CActionTarget16HandleLMouseDownEv	0x83be00	# ActionTargetLMouseDown
 rva	_ZN13CActionTarget6UpdateEf	0x83c230	# ActionTargetUpdate
+rva	_ZN14SpellTargeting30UpdateSpellTargetingStaticDataEffiii	0x704bd0	# UpdateSpellTargetingStaticData
 rva	_ZN21CClientExoAppInternal28PerformDefaultActionOnObjectEP10CNWCObject	0x6efec0	# PerformDefaultActionOnObject
 rva	g_vCreatureEnemyHighlight	0x1296eb8	# HiliteEnemy
 rva	g_vCreatureFriendHighlight	0x1296ec8	# HiliteFriend
@@ -882,6 +884,7 @@ rva	_ZN13CNWCPlaceable22ShowFeedbackBubbleTextEv	0x871b60	# PlaceableShowFeedbac
 rva	_ZN8CNWCItem22ShowFeedbackBubbleTextEv	0x83f230	# ItemShowFeedbackBubbleText
 rva	_ZN10CNWCObject18SetPopUpBubbleTextE10CExoStringiff	0x766450	# SetPopUpBubbleText
 rva	_ZN11CNWCMessage24HandleServerToPlayerChatEh	0x77c140	# HandleServerToPlayerChat
+rva	_ZN21CClientExoAppInternal13HandleTooltipEi	0x6ef7d0	# HandleTooltip
 rva	_ZN11CNWCMessage42HandleServerToPlayerPlaceableUpdate_DeleteEv	0x7a8240	# PlaceableUpdateDelete
 rva	_ZN10CNWCObject14ShowFloatyTextE10CExoString6VectorS0_i	0x766a70	# ShowFloatyText
 rva	_ZN12CNWCAnimBase13RefreshHiliteEv	0x966170	# RefreshHilite
@@ -1018,6 +1021,7 @@ rva	_ZN11CNWCMessage33SendPlayerToServerInput_UseObjectEjii	0x7c07c0	# SendInput
 rva	_ZN11CNWCMessage33SendPlayerToServerInput_SplitItemEji	0x7c0050	# SendInputSplitItem (6/23)
 rva	_ZN11CNWCMessage33SendPlayerToServerInput_MergeItemEjj	0x7bfd90	# SendInputMergeItem (6/22)
 rva	_ZN11CNWCMessage36SendPlayerToServerInput_CancelActionEtt	0x7bf390	# SendInputCancelAction (6/20)
+rva	_ZN8CNWCDoor15ToggleDoorStateEv	0x86e810	# DoorToggleState
 rva	_ZN11CNWCMessage30SendPlayerToServerInput_AttackEj	0x7bf180	# SendInputAttack (6/2)
 rva	_ZN17CPanelPartyMember19HandlePortraitClickEv	0x852390	# PartyMemberPortraitClick
 rva	_ZN3Nui6Layout6Widget6RenderEP10nk_context	0x9528e0	# NuiWidgetRender
