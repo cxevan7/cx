@@ -41,4 +41,14 @@ internal struct DrawRecordBlock
     /// <summary>The look lanes (cx_leaf.glsl): x and y the bits the cx.look classifier gave the recipe, read only by the
     /// cx.shader slots of the plugin that wrote them; z 1 where the normal map is AI-derived; w the cx.creature coat (0..1).</summary>
     public Vector4 Leaf;
+
+    /// <summary>Bit 1 of <c>int(abs(FeatW))</c>: this draw's arena mesh carries UV sets 1..3 (<see cref="Db.MeshArena.CarriesUvSets"/>).</summary>
+    internal const int FeatWUvsBit = 2;
+
+    /// <summary>Encode the dangly marker (sign: negative = dangly) and UV-set presence (<see cref="FeatWUvsBit"/>) into <see cref="FeatW"/>.</summary>
+    internal static float EncodeFeatW(bool dangly, bool uvSets)
+    {
+        int bits = (dangly ? 1 : 0) | (uvSets ? FeatWUvsBit : 0);
+        return dangly ? -bits : bits;
+    }
 }

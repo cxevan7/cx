@@ -86,9 +86,9 @@ public static class PolicyRefusals
                      "a held key that is not a number is refused when read");
         ServerPolicy.Float("held.opacity", 0.9f);
         check.Expect(All().Length == 2 && All()[1].Seq == got[1].Seq, "the same refusal read again adds nothing");
-        long before = GC.GetAllocatedBytesForCurrentThread();
+        AllocMark before = AllocMark.Start();
         for (int i = 0; i < 100; i++) Add(RefusalKind.Held, "HELD.opacity", "abc", "not a number");
-        check.Expect(GC.GetAllocatedBytesForCurrentThread() - before == 0, "the same refusal again allocates nothing");
+        check.Expect(before.Delta() == 0, "the same refusal again allocates nothing");
         ServerPolicy.Set("held.opacity", "0.5");
         check.Expect(All().Length == 1, "a good value clears the key's refusal");
         var text = new StringBuilder();
@@ -107,6 +107,7 @@ public static class PolicyRefusals
         check.Expect(got.Length == 1 && got[0].Kind == RefusalKind.Style, "releasing the cards clears the card refusal and leaves the style's");
         ServerPolicy.Apply("cardstyle=");
         check.Expect(All().Length == 0, "releasing the style clears its refusal");
+        check.Expect(KindOf("nameplatestyle") == RefusalKind.Style, "nameplatestyle classifies under RefusalKind.Style");
         ServerPolicy.Set("model.k.fitzone", "x");
         ServerPolicy.Float("model.k.fitzone", 0f);
         ServerPolicy.Set("nui.w.opacity", "y");

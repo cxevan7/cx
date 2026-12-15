@@ -4,6 +4,7 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using CX.Alloy.Db;
 using CX.Alloy.Mdl;
+using CX.Framework;
 
 namespace CX.Alloy;
 
@@ -38,8 +39,9 @@ internal static partial class GroundMist
     /// <summary>The depth a mist emitter's disc fills to.</summary>
     internal const float SourceDepth = 1f;
 
-    /// <summary>The limits on an emitter disc's radius.</summary>
-    private const float MinReach = 2f, MaxReach = 10f;
+    /// <summary>The limits on an emitter disc's horizontal radius, and the maximum vertical rise above a sunken
+    /// mist emitter's origin onto an overlying floor (covering stock fog placeables sunk below hills or floors).</summary>
+    private const float MinReach = 2f, MaxReach = 10f, MaxSourceRise = 16f;
 
     /// <summary>Seconds a column takes to rise toward what lays it, and to settle once nothing does.</summary>
     private const float RiseTau = 4f, SettleTau = 20f;
@@ -60,10 +62,10 @@ internal static partial class GroundMist
     /// <summary>The highest floor step mist crosses between neighbouring columns: a deck's edge is a drop, not a slope.</summary>
     private const float MaxStep = 1f;
 
-    /// <summary>How many emitters one frame may feed; overflow emitters return false from <see cref="TrySource"/>
-    /// so their vanilla sprites draw instead of disappearing. Sized for dense multi-emitter fog placeables
-    /// (e.g. <c>silm_fog_50_*</c> carries 25 emitter nodes per placeable).</summary>
-    internal const int MaxSources = 512;
+    /// <summary>How many emitters one frame may feed into the mist field. Sized for dense multi-emitter fog
+    /// placeables (e.g. <c>silm_fog_50_*</c> carries 25 emitter nodes per placeable); excess emitters in a floored
+    /// area remain suppressed rather than popping back into vanilla sprites on camera rotation.</summary>
+    internal const int MaxSources = 2048;
 
     /// <summary>Take in one tile part's walkmesh, as the area seats it: its faces in model space under
     /// <paramref name="world"/>, each with its surfacemat.2da row. The floors of every column come from these.</summary>
@@ -106,7 +108,7 @@ internal static partial class GroundMist
             Vector3 c = Vector3.Transform(mesh.Positions[ix[i + 2]], world);
             Vector3 up = Vector3.Cross(b - a, c - a);
             float len = up.Length();
-            if (len < 1e-8f || MathF.Abs(up.Z) < Level * len) continue;
+            if (!float.IsFinite(len) || len < 1e-8f || MathF.Abs(up.Z) < Level * len) continue;
             if (TryBakeFace(a, b, c, wet: true, checkSlope: false, out MistFace face))
                 s.Pool.Add(face);
         }
@@ -118,7 +120,7 @@ internal static partial class GroundMist
     private static bool TryBakeFace(Vector3 a, Vector3 b, Vector3 c, bool wet, bool checkSlope, out MistFace face)
     {
         float det = (b.X - a.X) * (c.Y - a.Y) - (c.X - a.X) * (b.Y - a.Y);
-        if (MathF.Abs(det) < 1e-8f) { face = default; return false; }
+        if (!float.IsFinite(det) || MathF.Abs(det) < 1e-8f) { face = default; return false; }
         float inv = 1f / det;
         Vector2 slope = Vector2.Zero;
         if (checkSlope && !TrySlope(a, b, c, inv, wet, out slope)) { face = default; return false; }
@@ -368,7 +370,8 @@ internal static partial class GroundMist
             }
         }
 
-        if (++s.Stamp == int.MaxValue) { Array.Clear(s.Mark); s.Stamp = 1; }
+        s.Stamp = RustHost.P17AsMistNextStamp(s.Stamp, out bool clearPrune);
+        if (clearPrune) Array.Clear(s.Mark);
         int stamp = s.Stamp;
         for (int start = 0; start < Side * Side; start++)
         {
@@ -411,15 +414,19 @@ internal static partial class GroundMist
         float upY = e1z * e2x - e1x * e2z;
         float upZ = e1x * e2y - e1y * e2x;
         float lenSq = upX * upX + upY * upY + upZ * upZ;
-        if (lenSq < 1e-16f || upZ * upZ < VisMinUp * VisMinUp * lenSq) return;
+        if (!float.IsFinite(lenSq) || lenSq < 1e-16f || upZ * upZ < VisMinUp * VisMinUp * lenSq) return;
         float det = upZ;
-        if (MathF.Abs(det) < 1e-8f) return;
+        if (!float.IsFinite(det) || MathF.Abs(det) < 1e-8f) return;
         float inv = 1f / det;
-        int wx0 = (int)MathF.Floor(MathF.Min(a.X, MathF.Min(b.X, c.X)));
-        int wx1 = (int)MathF.Ceiling(MathF.Max(a.X, MathF.Max(b.X, c.X)));
-        int wy0 = (int)MathF.Floor(MathF.Min(a.Y, MathF.Min(b.Y, c.Y)));
-        int wy1 = (int)MathF.Ceiling(MathF.Max(a.Y, MathF.Max(b.Y, c.Y)));
-        if (wx1 - wx0 > VisMaxTriSpan || wy1 - wy0 > VisMaxTriSpan) return;
+        float fMinX = MathF.Floor(MathF.Min(a.X, MathF.Min(b.X, c.X)));
+        float fMaxX = MathF.Ceiling(MathF.Max(a.X, MathF.Max(b.X, c.X)));
+        float fMinY = MathF.Floor(MathF.Min(a.Y, MathF.Min(b.Y, c.Y)));
+        float fMaxY = MathF.Ceiling(MathF.Max(a.Y, MathF.Max(b.Y, c.Y)));
+        if (!float.IsFinite(fMinX) || !float.IsFinite(fMaxX) || !float.IsFinite(fMinY) || !float.IsFinite(fMaxY)) return;
+        if (fMinX < int.MinValue || fMaxX > int.MaxValue || fMinY < int.MinValue || fMaxY > int.MaxValue) return;
+        long lwx0 = (long)fMinX, lwx1 = (long)fMaxX, lwy0 = (long)fMinY, lwy1 = (long)fMaxY;
+        if (!RustHost.P17AsMistVisTriSpanOk(lwx0, lwx1, lwy0, lwy1)) return;
+        int wx0 = (int)lwx0, wx1 = (int)lwx1, wy0 = (int)lwy0, wy1 = (int)lwy1;
 
         float px0 = wx0 + 0.5f - a.X;
         float duDx = e2y * inv, dvDx = -e1y * inv;
@@ -432,14 +439,13 @@ internal static partial class GroundMist
             float py = wy + 0.5f - a.Y;
             float u0 = (px0 * e2y - e2x * py) * inv;
             float v0 = (e1x * py - px0 * e1y) * inv;
-            int cy = wy >> 4, ly = (wy & 15) << 4;
             for (int wx = wx0; wx <= wx1; wx++)
             {
                 int k = wx - wx0;
                 float u = u0 + k * duDx, v = v0 + k * dvDx;
                 if (u < Edge || v < Edge || u + v > 1f - Edge) continue;
                 float z = a.Z + u * e1z + v * e2z;
-                long key = VisChunkKey(wx >> 4, cy);
+                long key = RustHost.P17AsMistVisChunkKey(wx, wy, out int localIdx);
                 if (key != lastKey)
                 {
                     lastKey = key;
@@ -449,7 +455,7 @@ internal static partial class GroundMist
                         chunks[key] = lastChunk;
                     }
                 }
-                lastChunk!.Add(ly | (wx & 15), z);
+                lastChunk!.Add(localIdx, z);
             }
         }
     }
@@ -610,13 +616,9 @@ internal static partial class GroundMist
     }
 
     /// <summary>How face a, b, c climbs along x and y, metres a metre; false when steeper than <see cref="MaxSlope"/>
-    /// (or past the level limit on water/deep-water chasm banks). <paramref name="inv"/> is one over its doubled area across the ground.</summary>
+    /// (or past the level limit on water/deep-water chasm banks). Backed by <c>cx_core::alloy_sims_core</c>.</summary>
     private static bool TrySlope(Vector3 a, Vector3 b, Vector3 c, float inv, bool water, out Vector2 slope)
-    {
-        slope = new Vector2(((b.Z - a.Z) * (c.Y - a.Y) - (c.Z - a.Z) * (b.Y - a.Y)) * inv,
-                            ((c.Z - a.Z) * (b.X - a.X) - (b.Z - a.Z) * (c.X - a.X)) * inv);
-        return slope.LengthSquared() <= (water ? WaterMaxSlopeSq : MaxSlope * MaxSlope);
-    }
+        => RustHost.P17AsMistTrySlope(a, b, c, inv, water, out slope);
 
     /// <summary>The farthest from its floor's edge a column is told it lies, metres: past it the air shows whole.</summary>
     internal const float EdgeReach = 3f;
@@ -685,27 +687,9 @@ internal static partial class GroundMist
     }
 
     /// <summary>Update <paramref name="floor"/> with face height <paramref name="z"/> against headroom ceiling
-    /// <paramref name="top"/>: picks the highest floor at or below <paramref name="top"/> (preserving lower roads beneath
-    /// overhead decks), or the lowest floor above <paramref name="top"/> when a column has no lower floor (preventing
-    /// elevation pop-in on ramps and plateaus). A water <paramref name="surface"/> only lifts a submerged bed unless
-    /// an overhead water plane would overwrite a road under headroom.</summary>
+    /// <paramref name="top"/>, backed by <c>cx_core::alloy_sims_core::mist_raise_floor</c>.</summary>
     private static bool Raise(ref float floor, float z, float top, bool surface = false)
-    {
-        if (surface)
-        {
-            if (floor <= top && z > top) return false;
-            if (z <= floor) return false;
-            floor = z;
-            return true;
-        }
-        if (float.IsNaN(floor)) { floor = z; return true; }
-        bool wasUnder = floor <= top, nowUnder = z <= top;
-        if (wasUnder && !nowUnder) return false;
-        if (!wasUnder && nowUnder) { floor = z; return true; }
-        if (wasUnder ? z <= floor : z >= floor) return false;
-        floor = z;
-        return true;
-    }
+        => RustHost.P17AsMistRaiseFloor(ref floor, z, top, surface);
 
     /// <summary>Record the area's fog amount for <see cref="FogAmount"/> without seeding <see cref="GroundMistState.Depth"/>:
     /// live frames use this so area fog scales <see cref="AirScene"/> hold without leaking into emitter-placed mist via
@@ -721,7 +705,7 @@ internal static partial class GroundMist
     internal static void AreaFog(bool on, float amount)
     {
         GroundMistState s = _s;
-        float next = on ? Math.Clamp(amount * DepthPerAmount, 0f, MaxArea) : 0f;
+        float next = RustHost.P17AsMistAreaLevel(on, amount);
         if (next != s.AreaLevel) s.UniformDepth = false;
         s.AreaLevel = next;
         s.Amount = on ? amount : 0f;
@@ -758,7 +742,7 @@ internal static partial class GroundMist
         int y0 = Math.Max((int)MathF.Floor(at.Y - radius) - s.Oy, s.Fy0);
         int y1 = Math.Min((int)MathF.Ceiling(at.Y + radius) - s.Oy, s.Fy1);
         if (x0 > x1 || y0 > y1) return;
-        DiscBox(s, at, radius, x0, x1, y0, y1, s.Depth, depth, true);
+        DiscBox(s, at, radius, 1f, x0, x1, y0, y1, s.Depth, depth, true);
         ExpandBox(ref s.Mx0, ref s.Mx1, ref s.My0, ref s.My1, x0, x1, y0, y1);
         s.Any = s.Over = true;
         s.UniformDepth = false;
@@ -766,16 +750,19 @@ internal static partial class GroundMist
     }
 
     /// <summary>One frame of a mist emitter at <paramref name="at"/> reaching <paramref name="reach"/>: returns true
-    /// when accepted into the ground-mist field (suppressing vanilla sprites), or false when the source budget is full
-    /// or the laid walkmesh has no floor at or below <c>at.Z + 1</c> inside the emitter's disc (letting vanilla sprites
-    /// draw instead of vanishing).</summary>
+    /// whenever the mist field owns the area (suppressing vanilla sprites), queueing the source when its disc reaches
+    /// at least one floor column within <c>Floor &lt;= at.Z + rise</c> and source capacity allows. Returns false only
+    /// when a laid area has no floored columns at all (<c>Fx0 &gt; Fx1</c>), so completely unfloored void areas keep
+    /// vanilla fog sprites.</summary>
     internal static bool TrySource(Vector3 at, float reach)
     {
         GroundMistState s = _s;
-        if (s.Sources >= MaxSources) return false;
-        float r = Math.Clamp(reach, MinReach, MaxReach);
-        if (s.Laid && !HasFloorInDisc(s, at, r)) return false;
-        s.Source[s.Sources++] = new MistSource(at, r);
+        if (s.Laid && s.Fx0 > s.Fx1) return false;
+        if (!float.IsFinite(at.X) || !float.IsFinite(at.Y) || !float.IsFinite(at.Z)) return true;
+        float r = float.IsFinite(reach) ? Math.Clamp(reach, MinReach, MaxReach) : MinReach;
+        float rise = float.IsFinite(reach) ? Math.Clamp(reach, MinReach, MaxSourceRise) : MinReach;
+        if (s.Sources < MaxSources && (!s.Laid || HasFloorInDisc(s, at, r, rise)))
+            s.Source[s.Sources++] = new MistSource(at, r, rise);
         return true;
     }
 
@@ -784,12 +771,12 @@ internal static partial class GroundMist
     internal static void Source(Vector3 at, float reach) => TrySource(at, reach);
 
     /// <summary>True when at least one floored column in the disc of <paramref name="radius"/> around
-    /// <paramref name="at"/> passes <see cref="DiscBox"/>'s height gate (<c>Floor &lt;= at.Z + 1</c>). Checks the
+    /// <paramref name="at"/> passes <see cref="DiscBox"/>'s height gate (<c>Floor &lt;= at.Z + rise</c>). Checks the
     /// emitter's centre column first so grounded emitters return in O(1).</summary>
-    private static bool HasFloorInDisc(GroundMistState s, Vector3 at, float radius)
+    private static bool HasFloorInDisc(GroundMistState s, Vector3 at, float radius, float rise)
     {
         if (s.Fx0 > s.Fx1) return false;
-        float zLim = at.Z + 1f;
+        float zLim = at.Z + rise;
         int cx = (int)MathF.Floor(at.X) - s.Ox;
         int cy = (int)MathF.Floor(at.Y) - s.Oy;
         if ((uint)cx < Side && (uint)cy < Side)
@@ -824,11 +811,12 @@ internal static partial class GroundMist
 
     /// <summary>Into each floored column of the disc of <paramref name="radius"/> around <paramref name="at"/> inside
     /// [<paramref name="x0"/>..<paramref name="x1"/>, <paramref name="y0"/>..<paramref name="y1"/>] whose floor lies no
-    /// higher than a metre over it: <paramref name="value"/> added to <paramref name="into"/>, or raised to.</summary>
-    private static void DiscBox(GroundMistState s, Vector3 at, float radius, int x0, int x1, int y0, int y1,
+    /// higher than <paramref name="rise"/> metres over it: <paramref name="value"/> added to <paramref name="into"/>,
+    /// or raised to.</summary>
+    private static void DiscBox(GroundMistState s, Vector3 at, float radius, float rise, int x0, int x1, int y0, int y1,
                                 float[] into, float value, bool add)
     {
-        float r2 = radius * radius;
+        float r2 = radius * radius, zLim = at.Z + rise;
         for (int y = y0; y <= y1; y++)
         {
             float dy = s.Oy + y + 0.5f - at.Y;
@@ -839,7 +827,7 @@ internal static partial class GroundMist
             {
                 float dx = s.Ox + x + 0.5f - at.X;
                 int c = row + x;
-                if (dx * dx > maxDx2 || float.IsNaN(s.Floor[c]) || s.Floor[c] > at.Z + 1f) continue;
+                if (dx * dx > maxDx2 || float.IsNaN(s.Floor[c]) || s.Floor[c] > zLim) continue;
                 into[c] = add ? into[c] + value : MathF.Max(into[c], value);
             }
         }
@@ -893,7 +881,7 @@ internal static partial class GroundMist
             s.Stepped = false;
             return;
         }
-        if (!s.Laid || dt <= 0f) return;
+        if (!s.Laid || !float.IsFinite(dt) || dt <= 0f) return;
         s.Stepped = true;
         if (s.Fx0 > s.Fx1)
         {
@@ -939,7 +927,7 @@ internal static partial class GroundMist
                 int x1 = Math.Min((int)MathF.Ceiling(src.At.X + src.Reach) - s.Ox, s.Fx1);
                 int y0 = Math.Max((int)MathF.Floor(src.At.Y - src.Reach) - s.Oy, s.Fy0);
                 int y1 = Math.Min((int)MathF.Ceiling(src.At.Y + src.Reach) - s.Oy, s.Fy1);
-                if (x0 <= x1 && y0 <= y1) DiscBox(s, src.At, src.Reach, x0, x1, y0, y1, s.Target, SourceDepth, false);
+                if (x0 <= x1 && y0 <= y1) DiscBox(s, src.At, src.Reach, src.Rise, x0, x1, y0, y1, s.Target, SourceDepth, false);
             }
             (s.Tx0, s.Tx1, s.Ty0, s.Ty1) = (sx0, sx1, sy0, sy1);
         }
@@ -1028,61 +1016,27 @@ internal static partial class GroundMist
         if (moved) s.Gen++;
     }
 
-    /// <summary>One step of mist running downhill: each column sends each linked neighbour it stands above a share of the
-    /// difference, by its depth, every share scaled back so no column sends more than it holds. Mass is kept; true if any moved.</summary>
+    /// <summary>One step of mist running downhill, backed by <c>cx_core::alloy_sims_core::mist_flow_step</c>. Mass is kept; true if any moved.</summary>
     private static bool Flow(GroundMistState s, float dt)
     {
         if (s.Mx0 > s.Mx1 || (s.FlatFloor && s.UniformDepth)) return false;
         ClearTarget(s);
-        bool sent = false, flat = s.FlatFloor;
-        float[] depth = s.Depth, floor = s.Floor, next = s.Target;
-        byte[] link = s.Link;
-        float rate = FlowRate * dt;
-        int x0 = s.Mx0, x1 = s.Mx1, y0 = s.My0, y1 = s.My1;
-        for (int y = y0; y <= y1; y++)
+        var mbox = new RustP17MistBox { X0 = s.Mx0, X1 = s.Mx1, Y0 = s.My0, Y1 = s.My1 };
+        var fbox = new RustP17MistBox { X0 = s.Fx0, X1 = s.Fx1, Y0 = s.Fy0, Y1 = s.Fy1 };
+        RustP17MistStepOut res = RustHost.P17AsMistFlowStep(
+            s.Depth, s.Floor, s.Link, s.Target, mbox, fbox, s.FlatFloor, dt);
+        if (res.Sent == 0)
         {
-            int row = y * Side;
-            for (int x = x0; x <= x1; x++)
-            {
-                int c = row + x;
-                float d = depth[c];
-                if (d <= 0f) continue;
-                byte lk = link[c];
-                if (lk == 0) { next[c] += d; continue; }
-                float f = flat ? 0f : floor[c];
-                float gain = MathF.Min(rate * d, MaxShare);
-                float d0 = (lk & LinkNegX) != 0 ? (flat ? 0f : SlopeGain * (f - floor[c - 1])) + d - depth[c - 1] : 0f;
-                float d1 = (lk & LinkPosX) != 0 ? (flat ? 0f : SlopeGain * (f - floor[c + 1])) + d - depth[c + 1] : 0f;
-                float d2 = (lk & LinkNegY) != 0 ? (flat ? 0f : SlopeGain * (f - floor[c - Side])) + d - depth[c - Side] : 0f;
-                float d3 = (lk & LinkPosY) != 0 ? (flat ? 0f : SlopeGain * (f - floor[c + Side])) + d - depth[c + Side] : 0f;
-                float s0 = d0 > 0f ? gain * d0 : 0f;
-                float s1 = d1 > 0f ? gain * d1 : 0f;
-                float s2 = d2 > 0f ? gain * d2 : 0f;
-                float s3 = d3 > 0f ? gain * d3 : 0f;
-                float send = s0 + s1 + s2 + s3;
-                if (send <= 0f) { next[c] += d; continue; }
-                sent = true;
-                float sc = send > d ? d / send : 1f;
-                if (send < d) next[c] += d - send;
-                if (s0 > 0f) next[c - 1] += s0 * sc;
-                if (s1 > 0f) next[c + 1] += s1 * sc;
-                if (s2 > 0f) next[c - Side] += s2 * sc;
-                if (s3 > 0f) next[c + Side] += s3 * sc;
-            }
-        }
-        if (!sent)
-        {
-            (s.Tx0, s.Tx1, s.Ty0, s.Ty1) = (x0, x1, y0, y1);
+            (s.Tx0, s.Tx1, s.Ty0, s.Ty1) = (s.Mx0, s.Mx1, s.My0, s.My1);
             return false;
         }
-        (s.Depth, s.Target) = (next, depth);
-        (s.Tx0, s.Tx1, s.Ty0, s.Ty1) = (x0, x1, y0, y1);
-        (s.Mx0, s.Mx1, s.My0, s.My1) = (Math.Max(x0 - 1, s.Fx0), Math.Min(x1 + 1, s.Fx1), Math.Max(y0 - 1, s.Fy0), Math.Min(y1 + 1, s.Fy1));
+        (s.Depth, s.Target) = (s.Target, s.Depth);
+        (s.Tx0, s.Tx1, s.Ty0, s.Ty1) = (s.Mx0, s.Mx1, s.My0, s.My1);
+        (s.Mx0, s.Mx1, s.My0, s.My1) = (res.NextBox.X0, res.NextBox.X1, res.NextBox.Y0, res.NextBox.Y1);
         return true;
     }
 
-    /// <summary>One step of the area's wind carrying mist, in metres a second: each column sends its downwind neighbours a
-    /// share by the wind's speed, none into a wall or across a step, and past the field's edge the area's floor blows in.</summary>
+    /// <summary>One step of the area's wind carrying mist, backed by <c>cx_core::alloy_sims_core::mist_drift_step</c>.</summary>
     private static bool Drift(GroundMistState s, float dt, Vector2 wind)
     {
         float area = s.AreaLevel;
@@ -1093,47 +1047,13 @@ internal static partial class GroundMist
         int y1 = area > 0f ? s.Fy1 : Math.Min(s.My1 + 1, s.Fy1);
         if (x0 > x1 || y0 > y1) return false;
         ClearTarget(s);
-        float fx = MathF.Min(MathF.Abs(wind.X) * dt, MaxShare), fy = MathF.Min(MathF.Abs(wind.Y) * dt, MaxShare);
-        int sx = wind.X < 0f ? -1 : 1, sy = wind.Y < 0f ? -1 : 1, stepY = sy * Side;
-        byte maskOutX = sx > 0 ? LinkPosX : LinkNegX, maskInX = sx > 0 ? LinkNegX : LinkPosX;
-        byte maskOutY = sy > 0 ? LinkPosY : LinkNegY, maskInY = sy > 0 ? LinkNegY : LinkPosY;
-        int edgeOutX = sx > 0 ? Side - 1 : 0, edgeInX = sx > 0 ? 0 : Side - 1;
-        int edgeOutY = sy > 0 ? Side - 1 : 0, edgeInY = sy > 0 ? 0 : Side - 1;
-        float[] depth = s.Depth, next = s.Target, floor = s.Floor;
-        byte[] link = s.Link;
-        bool hasX = fx > 0f, hasY = fy > 0f, sent = false;
-        for (int y = y0; y <= y1; y++)
-        {
-            int row = y * Side;
-            bool outY = y == edgeOutY, inY = y == edgeInY;
-            for (int x = x0; x <= x1; x++)
-            {
-                int c = row + x;
-                if (float.IsNaN(floor[c])) continue;
-                float d = depth[c], e = d;
-                byte lk = link[c];
-                if (hasX)
-                {
-                    if (x == edgeOutX || (lk & maskOutX) != 0) e -= fx * d;
-                    if (x == edgeInX) e += fx * area;
-                    else if ((lk & maskInX) != 0) e += fx * depth[c - sx];
-                }
-                if (hasY)
-                {
-                    if (outY || (lk & maskOutY) != 0) e -= fy * d;
-                    if (inY) e += fy * area;
-                    else if ((lk & maskInY) != 0) e += fy * depth[c - stepY];
-                }
-                sent |= e != d;
-                next[c] = e;
-            }
-        }
-        if (!sent)
+        var box = new RustP17MistBox { X0 = x0, X1 = x1, Y0 = y0, Y1 = y1 };
+        if (!RustHost.P17AsMistDriftStep(s.Depth, s.Floor, s.Link, s.Target, box, area, dt, wind))
         {
             (s.Tx0, s.Tx1, s.Ty0, s.Ty1) = (x0, x1, y0, y1);
             return false;
         }
-        (s.Depth, s.Target) = (next, depth);
+        (s.Depth, s.Target) = (s.Target, s.Depth);
         (s.Tx0, s.Tx1, s.Ty0, s.Ty1) = (s.Mx0, s.Mx1, s.My0, s.My1);
         (s.Mx0, s.Mx1, s.My0, s.My1) = (x0, x1, y0, y1);
         return true;
@@ -1307,7 +1227,8 @@ internal static partial class GroundMist
     /// <paramref name="from"/> edge by edge, with no wall or step between, nearest first.</summary>
     private static void Fill(GroundMistState s, int from, Vector3 centre, float radius)
     {
-        if (++s.Stamp == int.MaxValue) { Array.Clear(s.Mark); s.Stamp = 1; }
+        s.Stamp = RustHost.P17AsMistNextStamp(s.Stamp, out bool clearFill);
+        if (clearFill) Array.Clear(s.Mark);
         int stamp = s.Stamp, n = 0, head = 0;
         float r2 = radius * radius;
         s.Mark[from] = stamp;
@@ -1334,11 +1255,7 @@ internal static partial class GroundMist
 
     /// <summary>The field's column for world (<paramref name="x"/>, <paramref name="y"/>), or -1 outside it.</summary>
     private static int Column(GroundMistState s, float x, float y)
-    {
-        if (!s.Laid) return -1;
-        int cx = (int)MathF.Floor(x) - s.Ox, cy = (int)MathF.Floor(y) - s.Oy;
-        return (uint)cx < Side && (uint)cy < Side ? cy * Side + cx : -1;
-    }
+        => RustHost.P17AsMistColumn(s.Laid, s.Ox, s.Oy, x, y);
 
     /// <summary>The depth of mist, in metres, over the world column at (<paramref name="x"/>, <paramref name="y"/>);
     /// past the field's edge, the area's own floor of it.</summary>
@@ -1398,11 +1315,8 @@ internal static partial class GroundMist
     internal static float FineFloorAt(float x, float y)
     {
         GroundMistState s = _s;
-        if (!s.Laid) return float.NaN;
-        int fx = (int)MathF.Floor((x - s.Ox) * 2f), fy = (int)MathF.Floor((y - s.Oy) * 2f);
-        if ((uint)fx >= FineSide || (uint)fy >= FineSide) return float.NaN;
-        int row = fy * FineSide;
-        return s.Fine[row + fx];
+        int idx = RustHost.P17AsMistFineIndex(s.Laid, s.Ox, s.Oy, x, y);
+        return idx < 0 ? float.NaN : s.Fine[idx];
     }
 
     /// <summary>Copy all column floor heights into <paramref name="dst"/> and output the inclusive floored bounds.</summary>
@@ -1448,12 +1362,15 @@ internal static partial class GroundMist
     /// <summary>Runs on each time the field's floors are laid afresh: a re-centre, a climb or a new area's walk.</summary>
     internal static int Lays => _s.Lays;
 
+    /// <summary>Number of emitters currently queued for the next <see cref="Step"/> (for self-checks).</summary>
+    internal static int QueuedSources => _s.Sources;
+
     /// <summary>The field's corner along one axis for feet at <paramref name="feet"/>: the snap they stand in, less half the side.</summary>
-    internal static int CornerFor(float feet) => (int)MathF.Floor(feet / Snap) * Snap - Side / 2;
+    internal static int CornerFor(float feet) => RustHost.P17AsMistCornerFor(feet);
 }
 
-/// <summary>One frame's mist emitter: where it stands and the radius of the disc it fills.</summary>
-internal readonly record struct MistSource(Vector3 At, float Reach);
+/// <summary>One frame's mist emitter: where it stands, the radius of the disc it fills, and how far above its origin it reaches.</summary>
+internal readonly record struct MistSource(Vector3 At, float Reach, float Rise);
 
 /// <summary>Everything the ground mist field holds for one area: its floor faces, the columns around the player and
 /// this frame's emitters.</summary>

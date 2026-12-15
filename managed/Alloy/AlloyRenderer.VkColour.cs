@@ -592,7 +592,7 @@ public sealed unsafe partial class AlloyRenderer
             VkPrograms.Id.Fullbright, VkPrograms.Id.Lit, VkPrograms.Id.LitDeferred, VkPrograms.Id.LitBlended,
             VkPrograms.Id.Depth, VkPrograms.Id.DepthKey, VkPrograms.Id.DepthFeat,
             VkPrograms.Id.FullbrightGlow, VkPrograms.Id.LitGlow, VkPrograms.Id.SkyDome,
-            VkPrograms.Id.Decal, VkPrograms.Id.Water, VkPrograms.Id.WaterFluid, VkPrograms.Id.HighlightMask, VkPrograms.Id.Motion,
+            VkPrograms.Id.Decal, VkPrograms.Id.Water, VkPrograms.Id.WaterFluid, VkPrograms.Id.FluidObs, VkPrograms.Id.HighlightMask, VkPrograms.Id.Motion,
             VkPrograms.Id.Grass, VkPrograms.Id.GrassBlade, VkPrograms.Id.GrassDepth, VkPrograms.Id.GrassBladeDepth,
             VkPrograms.Id.GrassMotion, VkPrograms.Id.GrassBladeMotion,
         ];
@@ -782,6 +782,12 @@ public sealed unsafe partial class AlloyRenderer
         if (c == null) p = null;
         else if (!c.Ok)
         {
+            if (c.StageUnitFailed)
+            {
+                string why = c.Text?.Error ?? c.Error ?? "stage unit budget exceeded";
+                StageResources.Fail(c.NativeVs, why, _log);
+                StageResources.Fail(c.NativeFs, why, _log);
+            }
             if (c.Error != null) _log.Always(c.Error);
             _log.Always($"AlloyRenderer: Vulkan {c.Label} NOT RUN (logged above) -- its parts draw the plain program");
             p = null;
@@ -1012,7 +1018,7 @@ public sealed unsafe partial class AlloyRenderer
                                  viz, _capturing, _planar, _mirrorZ, s.LightRec, s.DisplayBlend, s.Oit,
                                  s.GbufWritten, s.MoverDebt, _vkWater.Ready, stamp, FogVolume.Epoch,
                                  p.Variant == ContentVariant.Depth ? _vkHl.TwinColour : default);
-        bool cacheable = p.Id is not (VkPrograms.Id.Water or VkPrograms.Id.WaterFluid or VkPrograms.Id.WaterGrid) && p.StageA < 0 && p.StageB < 0 && (_frameSeq & 63) != 0;
+        bool cacheable = p.Id is not (VkPrograms.Id.Water or VkPrograms.Id.WaterFluid or VkPrograms.Id.FluidObs or VkPrograms.Id.WaterGrid) && p.StageA < 0 && p.StageB < 0 && (_frameSeq & 63) != 0;
         int loose;
         if (cacheable && p.HasKey && p.LooseAt >= 0 && p.LooseFrame == _frameSeq && p.LooseGen == s.ArenaGen && p.LastKey == key)
         {
@@ -1275,7 +1281,7 @@ public sealed unsafe partial class AlloyRenderer
         StandIn, TexUnit, TexUnitNoise, Diffuse, PltPal, Probe,
         SunShadow, SunDynShadow, LocalShadow, LocalDynShadow,
         LightRec, Ssao, SceneDepth, VFogVol, SkyMap, OitDepthOrCoverEsm,
-        WaterFbColor, WaterFbDepth, WaterNoise, WaterEnvMap, FluidSim, FluidOceanC0, FluidOceanC0N, FluidOceanC1, FluidEnv, FluidObstacle, FluidFlowMap, FluidFlowField, FluidGroundWet, WxStand, CustomName,
+        WaterFbColor, WaterFbDepth, WaterNoise, WaterEnvMap, FluidSim, FluidOceanC0, FluidOceanC0N, FluidOceanC1, FluidEnv, FluidObstacle, FluidFlowMap, FluidFlowField, FluidGroundWet, FluidWaterDep, WxStand, CustomName,
     }
 
     private readonly record struct VkUboEntry(uint Binding, VkUboKind Kind);
@@ -1420,6 +1426,7 @@ public sealed unsafe partial class AlloyRenderer
             "uFlFlowMap" => VkSampledKind.FluidFlowMap,
             "uFlFlowField" => VkSampledKind.FluidFlowField,
             "uFlGroundWet" => VkSampledKind.FluidGroundWet,
+            "uFlWaterDep" => VkSampledKind.FluidWaterDep,
             "uWxStand" => VkSampledKind.WxStand,
             _ => VkSampledKind.CustomName,
         };
@@ -1664,6 +1671,10 @@ public sealed unsafe partial class AlloyRenderer
             case VkSampledKind.FluidGroundWet:
                 if (VkFluidSampleGroundWet() is { IsNull: false } flGwet)
                     return new ImageBinding(e.Binding, flGwet, !_vkFluid.LinearClamp.IsNull ? _vkFluid.LinearClamp : s.Linear);
+                break;
+            case VkSampledKind.FluidWaterDep:
+                if (!_vkFluid.WaterDep.IsNull)
+                    return new ImageBinding(e.Binding, _vkFluid.WaterDep, s.Raw);
                 break;
             case VkSampledKind.WxStand:
                 if (!s.G3.IsNull && s.G3Written) return new ImageBinding(e.Binding, s.G3, s.Raw);
@@ -1927,7 +1938,9 @@ public sealed unsafe partial class AlloyRenderer
         VkFlushPass(cl, side, arena0, new RenderPassDesc(default, new DepthAttachment(cascades, 0, layer, LoadOp.Load, StoreOp.Store, GlDepth.Clear)));
     }
 
-    /// <summary>Depth-only <c>D32F</c> pipeline for the solid-only top-down fluid obstacle heightmap capture.</summary>
+    /// <summary>Depth-only <c>D32F</c> pipeline for the top-down fluid obstacle and water depth captures.
+    /// Keeps <c>DepthClamp: false</c> so overhead geometry above <c>zTop</c> (masts, roofs, ceilings, sails)
+    /// clips cleanly instead of clamping to near depth and stamping onto open water.</summary>
     private static PipelineId VkFluidObsPipe(VkBackend vk, VkProg depthProg, int fmt)
     {
         if ((uint)fmt >= MeshArena.Formats || _vkc.Layouts[fmt].IsNull) return default;
@@ -1937,7 +1950,7 @@ public sealed unsafe partial class AlloyRenderer
             Fs = depthProg.Fs,
             Layout = _vkc.Layouts[fmt],
             Topo = Topology.Triangles,
-            Raster = new RasterState(CullMode.None, DepthClamp: vk.HasDepthClamp),
+            Raster = new RasterState(CullMode.None, DepthClamp: false),
             Depth = new DepthState(true, true, WorldDepth.NearerOrEqual),
             Label = $"vk fluid obs {(MeshArena.Fmt)fmt}",
         };

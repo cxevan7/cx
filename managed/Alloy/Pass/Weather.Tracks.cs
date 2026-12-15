@@ -185,7 +185,7 @@ internal static unsafe partial class Weather
     internal static PrintKind ResolvePrintKind(bool open, int surface, FootprintMode mtrOverride)
     {
         if (mtrOverride == FootprintMode.Off) return PrintKind.None;
-        bool weatherSnow = open && _snow > TrackMinSnow && SnowStrength.V > 0f;
+        bool weatherSnow = !_off && Enabled.V && open && _snow > TrackMinSnow && SnowStrength.V > 0f;
         PrintKind surfKind = SurfacePrintKind(surface);
         if (mtrOverride >= FootprintMode.On)
         {
@@ -226,8 +226,10 @@ internal static unsafe partial class Weather
         int surf = SurfaceAt(areaPtr, footPos, surface);
         PrintKind kind = ResolvePrintKind(open, surf, AlloyRenderer.FootprintOverrideAt(footPos));
         StridePoint(id, p, now, open, MathF.Max(shape.ToeWide, shape.HeelWide), 0f);
-        if (kind != PrintKind.None && PressInto(at, p.Z, h, now, in shape, kind)) _prints++;
-        if (open) ThrowSplash(footPos, now);
+        bool weatherOn = !_off && Enabled.V;
+        if (weatherOn && kind != PrintKind.None && PressInto(at, p.Z, h, now, in shape, kind)) _prints++;
+        if (kind == PrintKind.Dirt || kind == PrintKind.Sand) ThrowDust(footPos, h, kind, open, shape.Reach / HumanSole.Reach);
+        if (weatherOn && open) ThrowSplash(footPos, now);
     }
 
     /// <summary>The unit heading <paramref name="facing"/> points along; +y when it points nowhere.</summary>

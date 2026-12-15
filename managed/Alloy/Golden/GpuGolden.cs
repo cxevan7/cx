@@ -70,6 +70,7 @@ internal static partial class GpuGolden
         SsrJoinSelfCheck(vk, check, log);
         LightmapSelfCheck(vk, check, log);
         PostSelfCheck(vk, check, log);
+        ToonSelfCheck(vk, check, log);
         FullCoverLoadSelfCheck(vk, check, log);
         MipChainSelfCheck(vk, check, log);
         CutoutMipsSelfCheck(vk, check, log);
@@ -95,6 +96,7 @@ internal static partial class GpuGolden
         ContentClipSelfCheck(vk, check, log);
         ContentLanesSelfCheck(vk, check, log);
         ContentCasterSelfCheck(vk, check, log);
+        ContentUvSetsSelfCheck(vk, check, log);
         GuiTwinSelfCheck(vk, check, log);
         GuiTwinSpecSelfCheck(vk, check, log);
         TextBaselineSelfCheck(vk, check, log);
@@ -113,12 +115,14 @@ internal static partial class GpuGolden
         PipelineTallySelfCheck(vk, check, log);
         FeatureTallySelfCheck(vk, check, log);
         DynamicBlendSelfCheck(vk, check, log);
+        OitAliasBlendSelfCheck(vk, check, log);
         DisplayBlendSelfCheck(vk, check, log);
         PipelineLibrarySelfCheck(vk, check, log);
         LinkedVerticesSelfCheck(vk, check, log);
         BindlessPastSelfCheck(vk, check, log);
         DeferredWalkSelfCheck(vk, check, log);
         DeferredWalkApprovedSelfCheck(vk, check, log);
+        DeferredTileRegressionsSelfCheck(vk, check, log);
         ReactiveApprovedSelfCheck(vk, check, log);
         DofApprovedSelfCheck(vk, check, log);
         DofRegressionSelfCheck(vk, check, log);
@@ -132,6 +136,7 @@ internal static partial class GpuGolden
         WaterShadowSelfCheck(vk, check, log);
         WaterNormalSelfCheck(vk, check, log);
         RainDropletApprovedSelfCheck(vk, check, log);
+        RainForeshortenSelfCheck(vk, check, log);
         RainImpactApprovedSelfCheck(vk, check, log);
         SnowFlakeSelfCheck(vk, check, log);
         SnowSurfaceSelfCheck(vk, check, log);
@@ -165,6 +170,7 @@ internal static partial class GpuGolden
         ContentTintApprovedSelfCheck(vk, check, log);
         ContentSelfIllumSelfCheck(vk, check, log);
         RainRingSelfCheck(vk, check, log);
+        WeatherImpulseSelfCheck(vk, check, log);
         AoMapApprovedSelfCheck(vk, check, log);
         UnseenSilhouetteApprovedSelfCheck(vk, check, log);
         UnseenFadeApprovedSelfCheck(vk, check, log);
@@ -196,7 +202,8 @@ internal static partial class GpuGolden
     /// <see cref="SsboSlots.GoldenOut"/>. Null when a step was refused; <paramref name="extra"/> binds beside them.</summary>
     private static float[]? RunCases(VkBackend vk, ExtenderLog log, PipelineId pipe, int groups,
                                      ReadOnlySpan<float> input, int outFloats, string label,
-                                     ReadOnlySpan<BufferBinding> extra = default)
+                                     ReadOnlySpan<BufferBinding> extra = default,
+                                     ReadOnlySpan<BufferBinding> ubos = default)
     {
         BufferId inb = vk.CreateBuffer(new BufferDesc(Math.Max(input.Length, 1) * sizeof(float),
             BufferUse.Storage | BufferUse.CopyDst, MemoryKind.Device, label + " cases"));
@@ -213,7 +220,7 @@ internal static partial class GpuGolden
             cl.UpdateBuffer(inb, 0, MemoryMarshal.AsBytes(input));
             cl.ZeroBuffer(outb);
             cl.SetPipeline(pipe);
-            cl.BindSet(0, new BindSet(default, ssbo, default, default));
+            cl.BindSet(0, new BindSet(ubos, ssbo, default, default));
             cl.Dispatch(groups);
             var answers = new float[outFloats];
             if (vk.Submit(cl) && vk.ReadBack(outb, MemoryMarshal.AsBytes(answers.AsSpan()))) got = answers;

@@ -341,6 +341,7 @@ internal static unsafe partial class Weather
         SplashSelfCheck(check);
         WaterRoofSelfCheck(check);
         TrackSelfCheck(check);
+        FootDustSelfCheck(check);
         SnowStepApprovedExamples(check);
         ExtenderLog? wasLog = _log;
         _log ??= log;

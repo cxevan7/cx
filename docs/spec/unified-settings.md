@@ -205,8 +205,8 @@ Ceiling: the day two knobs must flip together, that pair becomes one `Knob<T>` w
   with **no legacy read** of the flat name.
 - **Restart rows** show `V` with the `↻ restart` badge, amber when `V != Boot`.
 - **Retired:** `cx-camera/chat/combattext/dialog/nameplate/quickbar/ui.cfg` writers and their
-  `ToText`/`Parse` round-trips; `ConfigFile.Load/Save/Baseline`. Surviving: `ForEachPair`,
-  `ReadTextNow`, `ReadPath` (the #530 `sowx.cfg` fallback), `Ready` (HotkeyStore's gate).
+  `ToText`/`Parse` round-trips; `ConfigFile.Load/Save/Baseline/ReadPath`. Surviving: `ForEachPair`,
+  `ReadTextNow`, `Ready` (HotkeyStore's gate).
   `cx-hotkeys.cfg` keeps exactly the `[token=hex]` consent sections.
 - No migration code: there are no users yet.
 
@@ -353,6 +353,35 @@ cx.log is always written: no setting turns it off, and a key an older CX wrote f
 | workshop.opacity | Background opacity | S | 0.25–1 step 0.05 · 0.97 | U | L | — | Background opacity of the Mod & Asset Manager window. |
 | workshop.x / y / placed | — | S, T | window state | H | L | — | persisted Mod & Asset Manager window position |
 
+**Performance** — group `perf` (107), master `perf.enabled` (off, Restart). Sub-toggles are Advanced and Live. The master also installs the Rust NUI layout solver (hooks on kiwi's five solver entry points): with it off those hooks are absent and `nui.solve` only drives the indexed-substitute path. With it on, `nui.enabled` / `nui.solve` / `nui.solvecheck` are read when a group's solver is reset; a change never moves a solver that is mid-layout.
+
+| key | label | kind | range · default | tier | eff | section | help |
+|---|---|---|---|---|---|---|---|
+| perf.enabled | CPU optimizations | T | off | U | R | — | Enables faster client-side CPU paths for data loading, world updates, and UI responsiveness. Off leaves default client paths untouched. |
+| perf.twoda | Table lookup optimization | T | on | A | L | Data & Resources | Speeds up repeated game data table lookups. |
+| perf.resman | Resource loading optimizations | T | on | A | L | Data & Resources | Master live toggle for client resource loading optimizations. |
+| perf.resman_override | Override lookup fast path | T | on | A | L | Data & Resources | Reduces overhead when checking for resource overrides. |
+| perf.resman_index | Resource index optimization | T | on | A | L | Data & Resources | Speeds up lookups across mounted game resources. |
+| perf.resman_nwsync | NWSync read optimization | T | on | A | L | Data & Resources | Reduces per-read overhead when loading NWSync assets. |
+| perf.resman_encap | Archive read optimization | T | on | A | L | Data & Resources | Speeds up reads from encapsulated resource archives. |
+| perf.tlk | String table optimization | T | on | A | L | Data & Resources | Speeds up repeated text and string-table lookups. |
+| perf.obj_table | Object lookup optimization | T | on | A | L | Data & Resources | Speeds up client game-object lookups. |
+| perf.gff_index | Structured data optimization | T | on | A | L | Data & Resources | Speeds up repeated structured game-data lookups. |
+| perf.ai_lookat | Creature look-at optimization | T | on | A | L | World & AI | Reduces CPU work spent on nearby creature look-at updates. |
+| perf.ai_lookat_stride | Look-at update interval | S | 1–32 frames step 1 · 8 | A | L | World & AI | Update interval in frames for distant idle creatures (1 = every frame). |
+| perf.ai_noline | Movement check optimization | T | on | A | L | World & AI | Speeds up creature line-of-movement checks in crowded areas. |
+| perf.ai_setwind | Wind update optimization | T | on | A | L | World & AI | Reduces redundant per-object wind state updates. |
+| perf.walkmesh_grid | Walkmesh query optimization | T | on | A | L | World & AI | Speeds up terrain and walkmesh height queries. |
+| perf.aabb_iterative | Line-of-sight optimization | T | on | A | L | World & AI | Uses a streamlined walkmesh line-of-sight traversal. |
+| perf.defer_map_icons | Deferred map icons | T | on | A | L | World & AI | Defers minimap icon setup during area loads until needed. |
+| perf.border_index | Area border optimization | T | on | A | L | World & AI | Speeds up area border setup during area transitions. |
+| perf.net_crc | Network checksum optimization | T | on | A | L | Network & UI | Speeds up network packet checksum work. |
+| perf.net_uncompress_guard | Compressed frame pre-check | T | on | A | L | Network & UI | Adds lightweight checks on compressed network frames. |
+| perf.gui_hit_memo | UI hit-test caching | T | on | A | L | Network & UI | Reduces repeated UI hit-test work within a frame. |
+| perf.gui_feedback_memo | Hover pick caching | T | on | A | L | Network & UI | Briefly caches stationary cursor world picks. |
+| perf.gui_feedback_ttl_ms | Hover pick cache window | S | 0–100 ms step 2 · 16 | A | L | Network & UI | How long a stationary hover pick may be reused (0 disables caching). |
+| perf.gui_bubble_sweep | Floating bubble optimization | T | on | A | L | Network & UI | Speeds up layout when many chat or feedback bubbles are onscreen. |
+
 **About** — group `about` (110), no master, no value row. `PanelStatus` (and `Status`) =
 `Product.About`: product name + version (`AssemblyInformationalVersion`), author, contact, from
 the one `CX.Framework.Product` const set that `HotkeyProtocol.AbuseContact` also reads. Bare
@@ -464,6 +493,7 @@ scrollbar, which the text width reserves and the thumb hit-test shares.
 |---|---|---|---|---|---|---|---|
 | chat.enabled | Enable the CX chatbox | T | on | U | **R** | — | CX's own chat: multiple windows, tabs, portraits, tells routing. Off, the stock chat window runs. Takes effect at the next launch. |
 | chat.tellopen | When a tell arrives | D | nothing / open a tab / open a window · nothing | U | L | — | Where a tell from someone new lands: nowhere special, a new tab in the main window, or its own window. |
+| chat.behindwindows | Keep chat behind game windows | T | **off** | U | L | — | Let game panels and NUI windows cover the chat and receive clicks and scrolling. Overrides Draw above NUI. |
 | chat.notify | Desktop notification when a player speaks | T | **off** | U | L | — | While the game window is in the background, a line another player's character says to you (talk, whisper, shout, party, tell, or a DM speaking) shows as a desktop notification. Server messages, combat and feedback never do. At most three a second; lines past that raise none. |
 | chat.voicemenu | Voice command menu | D | over the chat window / in its own window · over the chat window | U | L | — | Where the menu V opens shows. Over the chat window, it fades in on top of the main chat window. In its own window, drag it by its title to anywhere on the screen and it opens there from then on. |
 | chat.voicegrow | Voice command menu grows | D | down / up · down | U | L | — | In its own window, which way the menu grows when a longer list opens. Up keeps its bottom edge where you put it. |
@@ -514,11 +544,15 @@ takes no pointer. *Click-through* (`w<N>.clickthrough`) is a row of every window
 | key | label | kind | range · default | tier | eff | section | help |
 |---|---|---|---|---|---|---|---|
 | nameplate.enabled | Enable CX nameplates and chat bubbles | T | on | U | L | — | Names, health and speech bubbles drawn by CX: sharper text, portraits, stacked lines. Off, the stock game's names and bubbles draw. |
-| nameplate.background | Background | T | on | U | L | Nameplates and bubbles | A box behind names and bubbles, as in the stock game. |
-| nameplate.bgopacity | Background opacity | S | 0.2–1 step 0.05 · 0.8 | A | L | Nameplates and bubbles | Background opacity of nameplate and chat bubble boxes. |
+| nameplate.background | Show background box | T | on | U | L | Visibility & style | Draws a themed panel behind names and chat bubbles for readability. Colours follow Interface » Theme & Fonts. |
+| nameplate.look | Box style | D | Follow UI theme / Game art / Flat colour / Minimal · Follow UI theme | U | L | Visibility & style | How nameplate and chat bubble boxes are drawn. Follow UI theme matches your global Theme & Fonts setting; Minimal removes borders and drop shadows. |
+| nameplate.bgopacity | Background opacity | S | 0.2–1 step 0.05 · 0.8 | A | L | Visibility & style | Background opacity of themed nameplate and chat bubble boxes. |
+| nameplate.padding | Box padding | D | Compact / Normal / Spacious · Normal | A | L | Visibility & style | Inner spacing inside nameplate and chat bubble boxes. |
+| nameplate.shadow | Drop shadow | T | on | A | L | Visibility & style | Draws a soft exterior drop shadow behind nameplate and chat bubble boxes. |
+| nameplate.portraitframe | Frame portraits | T | on | A | L | Visibility & style | Draws a thin themed border around portraits on nameplates and speech cards. |
 | nameplate.maxdist | Visible distance | S | 0–100 m step 5 · 45 | U | L | Nameplates and bubbles | Names and bubbles past this distance are not drawn. 0 draws them all. |
 | nameplate.portraits | Portrait | T | on | U | L | Nameplates | A portrait beside the name. |
-| nameplate.healthband | Health colour | T | on | U | L | Nameplates | The name is tinted by the creature's health, as in the stock game. |
+| nameplate.healthband | Show damage level | T | on | U | L | Nameplates | Displays each creature's damage level (such as Uninjured or Badly Wounded) beneath its name, matching the stock game. Off hides the damage level line. |
 | nameplate.apart | Keep names apart | T | off | U | L | Nameplates | Nameplates that would overlap move apart and stack. Off, each stays over its creature and they overlap, as in the stock game. |
 | nameplate.titles | Titles on their own line | T | on | A | L | Nameplates | A long name's part in brackets, like [Wide-Eyed Machinist], goes on a line of its own. |
 | nameplate.whiletalking | Show while talking | T | off | U | L | Nameplates | Hovering or Tab still shows the nameplate of someone talking, under their bubble. The stock game hides it until they finish. |
@@ -828,7 +862,7 @@ is not drawing the world; bare `/alloy` prints the diagnostic `Status`.
 | quality.effects | Effects | D | (the preset ladder) | U | L | Areas | Particles, light halos and other glows. |
 | alloy.enabled | Enable Alloy renderer | T | on | **U** | R | — | Use CX's Vulkan renderer for modern lighting, shadows, grass, weather, and post-processing. Turn off to use the game's original OpenGL renderer instead. Requires a restart. Also mirrored in the always-visible sidebar Alloy card. |
 | alloy.lowlatency | Low-latency pacing | T | on | U | L | — | Keeps the CPU from queueing frames ahead of the GPU to lower input lag (uses NVIDIA low-latency or AMD Anti-Lag when supported; has no effect on other GPUs). |
-| alloy.highlight | Selection highlight | D | glow / outline · **outline** | U | L | — | How a selected or hovered object is marked: an outline with a light fill, or a soft glow around the object. |
+| alloy.highlight | Selection highlight | D | glow / outline / mixed · **outline** | U | L | — | How a selected or hovered object is marked: an outline with a light fill, a soft glow around the object, or mixed (outline on placeables, classic glow on creatures and all other objects). |
 | alloy.borderfade | Smooth area border recession | T | on | U | L | — | Blend tiles outside the playable area smoothly into darkness indoors or horizon haze outdoors. Off uses the stock game's flat border darkening. |
 | alloy.lod | Skip models smaller than | S | 0–8 px step 0.5 · 1.0 | A | L | — | Distant models whose projected size is under this many pixels are not drawn at all. Ladders on `quality.detail`. |
 | alloy.watergrid | Moving water surface | D | off / low detail at most / full · **full** | A | L | — | The most a water plugin's moving surface may draw: water that rises and falls under waves and wading. Off keeps water flat; low detail draws it in 50 cm cells at most. |
@@ -1042,6 +1076,8 @@ ChatOnly master alone, so it has no submenu.
 | particles.enabled | Particles | T | on | **C** | L | — | cfg-only: draw spell effects, smoke and fire. Off, no particles are drawn at all -- nothing else draws them any more. |
 | particles.soft | Soft edges | T | on | U | L | — | Particles fade where they meet geometry instead of cutting through it. Ladders on `quality.effects`. |
 | particles.lit | Lit particles | T | on | U | L | — | Smoke and dust take the scene's light. Ladders on `quality.effects`. |
+| particles.footdust | Footstep dust | D | 3d / classic / off · 3d | U | L | — | Dust kicked up on dry dirt or sand: 3D replaces classic flat puffs with layered dust wisps and kicked grains; Classic keeps vanilla `fx_step_dust`; Off hides footstep dust. Works even when Enhanced Weather is off. |
+| particles.footduststrength | Footstep dust intensity | S | 0–1 step 0.05 · 0.7 | U | L | — | Intensity of 3D footstep dust wisps and kicked grains (shown when `particles.footdust=3d`). 0 = off. Ladders on `quality.effects`. |
 | particles.shadows / sort / grid / guard / batch / sampler / diag / viz | — | T, S | as declared | C | batch / sampler R, rest L | — | shadowed particles (ladders on `quality.effects`), the GPU sort, the batch and sampler paths, the visualiser |
 | emitsim.enabled | Simulate particles in CX | T | on | **C** | L | — | cfg-only: CX moves, spawns and retires every particle. Off, nothing steps them -- they freeze where they are. |
 | impulses.enabled | World impulses | T | on | U | L | — | Spell blasts, projectiles, and combat impacts send physical shockwaves and wakes through grass, cloth, water, particles, weather, fog, and mist. |
@@ -1273,6 +1309,7 @@ quarter.
 · `weather.filmlights` off / on / on / on.
 
 **quality.effects** → `particles.soft` off / on / on / on · `particles.lit` off / on / on / on ·
+`particles.footduststrength` 0 / 0.45 / 0.7 / 1 ·
 `particles.shadows` off / off / on / on · `effects.halos` 0 / 1 / 1 / 1 · `air.quality` low / low / medium /
 high.
 
@@ -1326,6 +1363,7 @@ is not "the stock one draws", it is "nothing draws". The caveat is what the buil
 | Tab-target | tabtarget.enabled | U · live | off (the default) = stock Tab and clicks; the lock and a pending preview cast drop on the off edge. |
 | Hotkeys | hotkeys.enabled | U · live | gate the actions, never the hooks or the advertise. |
 | Interact | interact.enabled | U · live | off = every Interact key reaches the game; no line, no sound. |
+| Engine CPU accelerations | perf.enabled | U · restart | `EnginePerfService.Initialize` returns before installing any perf hooks; stock engine paths run untouched. |
 | General, About, Preset, Lights, Ambient occlusion, Effects, Image, Free camera | none | — | the header says why. |
 
 Framework facts: the window registry is immutable after frame 1, so every live hide is a

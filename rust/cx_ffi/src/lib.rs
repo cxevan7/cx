@@ -2,64 +2,16 @@
 
 extern crate alloc;
 
-pub mod anim_p13;
-pub mod anim_runs;
-pub mod atlas_shelf;
-pub mod bake_cache;
-pub mod camera_vertical_p12;
-pub mod content_pool;
-pub mod cores_p11;
-pub mod db_table;
-pub mod dds;
-pub mod dirty_spans;
-pub mod draw_recipe;
-pub mod emitter_pool;
-pub mod fluid_water;
-pub mod gff;
-pub mod hit_grid;
-pub mod hook_points;
+pub mod alloy;
+pub mod anim;
+pub mod camera;
+pub mod formats;
+pub mod graphics;
 pub mod host;
-pub mod knobs_zones_p12;
-pub mod lightmap_pack;
-pub mod map;
-pub mod mdl_binary;
-pub mod mesh_arena;
-pub mod mesh_bvh;
-pub mod model_cache;
-pub mod nui_cold_p13;
-pub mod nui_hot_p13;
-pub mod perf_nui_p12;
-pub mod plt;
-pub mod policy;
-pub mod rhi_cmd;
-pub mod rhi_core;
+pub mod nui;
+pub mod perf;
 pub mod services;
-pub mod services_p11;
-pub mod simplify;
-pub mod sound_p13;
-pub mod spellbook;
-pub mod sshsig;
-pub mod tex_budget;
-pub mod tex_pipeline;
-pub mod tex_table;
-pub mod tga;
-pub mod ui_p12;
-pub mod uniform_grid;
-pub mod var_font;
-pub mod vk_state;
-pub mod vram_ladder;
-pub mod workshop;
-pub mod chat_p14;
-pub mod inventory_p14;
-pub mod overlays_p14;
-pub mod radial_quickbar_p14;
-pub mod service_tails_p14;
-pub mod knob_panel_p15;
-pub mod service_closure_p15;
-pub mod ui_chrome_p15;
-pub mod ui_fonts_p15;
-pub mod ui_host_p15;
-pub mod ui_widgets_p15;
+pub mod ui;
 
 #[cfg(not(any(test, debug_assertions)))]
 mod runtime {
@@ -154,6 +106,39 @@ pub(crate) unsafe fn bytes_from_raw_mut<'a>(ptr: *mut u8, len: usize) -> &'a mut
     } else {
         unsafe { core::slice::from_raw_parts_mut(ptr, len) }
     }
+}
+
+/// True iff byte ranges `[a_ptr, a_ptr + a_bytes)` and `[b_ptr, b_ptr + b_bytes)` do not overlap.
+/// Empty ranges (`a_bytes == 0 || b_bytes == 0`) are always disjoint.
+/// Prevents LLVM `noalias` / Rust `&mut` aliasing UB across raw FFI slice boundaries.
+#[inline]
+pub(crate) fn ranges_disjoint<A, B>(
+    a_ptr: *const A,
+    a_elems: usize,
+    b_ptr: *const B,
+    b_elems: usize,
+) -> bool {
+    if a_elems == 0 || b_elems == 0 || a_ptr.is_null() || b_ptr.is_null() {
+        return true;
+    }
+    let Some(a_bytes) = a_elems.checked_mul(core::mem::size_of::<A>()) else {
+        return false;
+    };
+    let Some(b_bytes) = b_elems.checked_mul(core::mem::size_of::<B>()) else {
+        return false;
+    };
+    if a_bytes == 0 || b_bytes == 0 {
+        return true;
+    }
+    let a_start = a_ptr.addr();
+    let b_start = b_ptr.addr();
+    let Some(a_end) = a_start.checked_add(a_bytes) else {
+        return false;
+    };
+    let Some(b_end) = b_start.checked_add(b_bytes) else {
+        return false;
+    };
+    a_end <= b_start || b_end <= a_start
 }
 
 #[cfg(test)]

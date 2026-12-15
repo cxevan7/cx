@@ -134,7 +134,7 @@ internal static unsafe partial class LightmapBake
         if (_vkb.Dev != vk) _vkb = new BakeVkState { Dev = vk };
         if (!Enabled) { AbortReadback(); return; }
         if (capturing) return;
-        long a0 = GC.GetAllocatedBytesForCurrentThread();
+        long a0 = AllocMark.TelemetryBytes();
         _vkb.Cl = cl;
         try
         {
@@ -146,18 +146,27 @@ internal static unsafe partial class LightmapBake
             BakeVkState s = _vkb;
             if (s.Layers > 0) cl.ReadImages([s.PageA, s.PageB, s.PageC]);
         }
-        finally { _vkb.Cl = null; _allocRun += GC.GetAllocatedBytesForCurrentThread() - a0; }
+        finally { _vkb.Cl = null; _allocRun += AllocMark.TelemetryBytes() - a0; }
     }
+
+    /// <summary><see cref="VkLmReadyCheck"/>, made once: checking lightmap programs allocates no delegate.</summary>
+    private static readonly Func<bool> VkLmReadyLive = VkLmReadyCheck;
+
+    private static bool VkLmReadyCheck() => _vkb.Dev is VkBackend vk && _log != null && AlloyRenderer.VkLmReady(vk, _log);
 
     /// <summary>The sampler, the record buffer and the programs, once per device. Any refusal latches the bake
     /// off for the session with its reason; a cached bake is not read either, the pool being part of the build.</summary>
-    private static bool VkEnsure()
+    private static bool VkEnsure() => VkEnsure(VkLmReadyLive);
+
+    private static bool VkEnsure(Func<bool> lmReady)
     {
         BakeVkState s = _vkb;
         if (_down.Failed || s.Failed) return false;
+        // Check programs before s.Built: shader hot-reload (e.g. module/content switch) drops _vkLm programs
+        // while keeping the bake's sampler, chart buffer, and resident page arrays alive.
+        if (!lmReady()) { s.Failed = true; return _down.Fail(_log, "the Vulkan bake or encoder program was refused", "every surface keeps the real-time loop"); }
         if (s.Built) return true;
-        VkBackend vk = s.Dev!;
-        if (!AlloyRenderer.VkLmReady(vk, _log!)) { s.Failed = true; return _down.Fail(_log, "the Vulkan bake or encoder program was refused", "every surface keeps the real-time loop"); }
+        if (s.Dev is not VkBackend vk) return false;
         s.Clamp = vk.CreateSampler(new SamplerDesc(Filter.Linear, Filter.Linear, MipMode.Nearest, Wrap.Clamp));
         s.Chart = vk.CreateBuffer(new BufferDesc((long)_rec.Length * 4, BufferUse.Storage, MemoryKind.Upload, "vk lightmap records"));
         if (s.Clamp.IsNull || s.Chart.IsNull)
@@ -442,7 +451,7 @@ internal static unsafe partial class LightmapBake
 
     /// <summary>A cache hit's cell (or an adopted union's band) into the pages: A and B as block rows, C as half-res texels,
     /// each read out of a union <paramref name="uw"/> full-res texels wide from (<paramref name="ux"/>, <paramref name="uy"/>).</summary>
-    private static void VkUpload(byte[] data, int page, int x, int y, int w, int h, int ux, int uy, int uw, int uh)
+    private static void VkUpload(ReadOnlySpan<byte> data, int page, int x, int y, int w, int h, int ux, int uy, int uw, int uh)
     {
         BakeVkState s = _vkb;
         VkBackend vk = s.Dev!;
@@ -450,9 +459,9 @@ internal static unsafe partial class LightmapBake
         // a block row is uw * Block bytes apart; C is half-res (uw / 2 texels per row, 4 bytes per texel)
         int cw = w >> 1, ch = h >> 1, cuw = uw >> 1;
         int blk = (h / Block - 1) * uw * Block + w * Block, tex = ((ch - 1) * cuw + cw) * 4;
-        vk.UploadRegion(s.PageA, page, x, y, w, h, uw, data.AsSpan((int)a, blk));
-        vk.UploadRegion(s.PageB, page, x, y, w, h, uw, data.AsSpan((int)b, blk));
-        vk.UploadRegion(s.PageC, page, x >> 1, y >> 1, cw, ch, cuw, data.AsSpan((int)c, tex));
+        vk.UploadRegion(s.PageA, page, x, y, w, h, uw, data.Slice((int)a, blk));
+        vk.UploadRegion(s.PageB, page, x, y, w, h, uw, data.Slice((int)b, blk));
+        vk.UploadRegion(s.PageC, page, x >> 1, y >> 1, cw, ch, cuw, data.Slice((int)c, tex));
     }
 
     /// <summary><see cref="UploadRecords"/> on Vulkan: the whole table staged once, then the dirty range -- staged

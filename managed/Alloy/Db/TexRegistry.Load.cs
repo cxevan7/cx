@@ -72,6 +72,9 @@ internal static unsafe partial class TexRegistry
         /// <summary>The <c>.txi</c> says <c>data 1</c> (<see cref="ParseTxi"/>): its bytes go up as the file holds them,
         /// with no coverage scan and no rebuilt chain.</summary>
         public bool DataTexture;
+        /// <summary>The <c>.txi</c> says <c>blending punchthrough</c>: always drawn as a hard 0.2 cutout, so
+        /// <see cref="MipChain"/> preserves level-0 coverage even when edges are anti-aliased.</summary>
+        public bool Punchthrough;
         public int W, H, Levels, Channels;
         /// <summary>The GL internal format and the (format, type) pair of an uncompressed upload.</summary>
         public uint GlFmt;
@@ -602,7 +605,7 @@ internal static unsafe partial class TexRegistry
         j.W = j.H = j.Levels = 0; j.Bytes = 0; j.Channels = 0;
         j.Fast = fast; j.Urgent = urgent; j.Tail = false; j.Skipped = false;
         j.Pixels = null; j.FullW = 0; j.Ripple = null;
-        j.GridX = 1; j.GridY = 1; j.Cycle = false; j.Fps = 1f; j.DataTexture = false; j.Arturo = default;
+        j.GridX = 1; j.GridY = 1; j.Cycle = false; j.Fps = 1f; j.DataTexture = false; j.Punchthrough = false; j.Arturo = default;
         j.Compressed = false; j.GenMips = false; j.Clamp = false; j.Nearest = false; j.Mip = true;
         j.Cov = TexCoverage.Unknown; j.CovHoles = 0; j.CovGraded = 0; j.PltLayers = 0; j.CovWhy = null;
         j.Mean = default; j.MeanOk = false;
@@ -984,6 +987,7 @@ internal static unsafe partial class TexRegistry
     private static void ApplyWorkerTxiText(Job j, string txi)
     {
         ParseTxi(txi, out byte blend, out bool decal, out j.GridX, out j.GridY, out j.Cycle, out j.Fps, out j.DataTexture);
+        j.Punchthrough = blend == TxiBlendPunchthrough;
         ParseArturo(txi, out j.Arturo);
         j.BumpyShinyTarget = TxiBumpyShinyTarget(txi);
         j.EnvMap = TxiNamesEnvMap(txi);
@@ -1101,7 +1105,7 @@ internal static unsafe partial class TexRegistry
             }
             j.MeanOk = TexScan.MeanOfRaster(px, r.W, r.H, r.Px, out j.Mean);
             if (UpscaleTga(j, sheet, r.Px)) return;
-            if (j.Cuts && !j.EnvMap && !j.DataTexture && r.Px == 4 && j.GridX * j.GridY <= 1 && MipChain.RasterNative(sheet, r.W, r.H, out long chainBytes) is var built && built != null)
+            if (j.Cuts && !j.EnvMap && !j.DataTexture && r.Px == 4 && j.GridX * j.GridY <= 1 && MipChain.RasterNative(sheet, r.W, r.H, out long chainBytes, forceCoverage: j.Punchthrough) is var built && built != null)
             {
                 NativeMemory.Free(px);
                 j.Data = px = built; j.Chained = true; j.Bytes = chainBytes;
@@ -1172,7 +1176,7 @@ internal static unsafe partial class TexRegistry
         if (info.Format is DdsReader.Fmt.Bc1 or DdsReader.Fmt.Bc3)
             j.MeanOk = TexScan.MeanOfDxt(chain, info.W, info.H, info.Format == DdsReader.Fmt.Bc3, out j.Mean);
         if (!UpscaleDds(j, info.Format, stored) && j.Cuts && !j.EnvMap && !j.DataTexture)
-            MipChain.Dds(stored, info.W, info.H, info.Present, info.Format);
+            MipChain.Dds(stored, info.W, info.H, info.Present, info.Format, forceCoverage: j.Punchthrough);
         QueueUpgrade(j, info.Format, stored);
     }
 
@@ -1482,6 +1486,7 @@ internal static unsafe partial class TexRegistry
                 if (_samplerQ.Count == 0) break;
                 i = _samplerQ.Dequeue();
                 if (!_samplerWish[i] || _state[i] == TexState.Free) continue;
+                if (_state[i] == TexState.Idle || cxrs_tex_slot_refs(_tbl, i) <= 0) continue;
                 name = _name[i];
                 if (name == 0) continue;       // not uploaded yet; Upload reads _clamp/_nearest/_mipmap itself
                 clamp = _clamp[i]; nearest = _nearest[i]; mip = _mipmap[i];
@@ -1498,7 +1503,10 @@ internal static unsafe partial class TexRegistry
                 if (VkTextures.Has(name))
                     lock (_lock)
                         if (_state[i] != TexState.Free && _name[i] == name && !_samplerWish[i])
-                        { _samplerWish[i] = true; _samplerQ.Enqueue(i); }
+                        {
+                            _samplerWish[i] = true;
+                            if (_state[i] == TexState.Resident && cxrs_tex_slot_refs(_tbl, i) > 0) _samplerQ.Enqueue(i);
+                        }
                 continue;
             }
             ulong fresh = MintHandle(target, _resref[i] ?? "");

@@ -142,13 +142,13 @@ public sealed unsafe partial class WorkshopService
                 "HudToast hit-test matches drawn card bounds");
             check.Expect(HudToast.HoverAt(hitX, hitY), "HudToast.HoverAt highlights hovered toast card");
 
-            long tBefore = GC.GetAllocatedBytesForCurrentThread();
+            AllocMark tBefore = AllocMark.Start();
             for (int i = 0; i < 100; i++)
             {
                 tvb.Reset(body.SolidU, body.SolidV);
                 HudToast.Emit(tvb, body, small, 1280f, 720f, 1f);
             }
-            long tAlloc = GC.GetAllocatedBytesForCurrentThread() - tBefore;
+            long tAlloc = tBefore.Delta();
             check.Expect(tAlloc == 0, $"100 consecutive HudToast.Emit frames with coalesced badge allocate 0 bytes ({tAlloc})");
 
             check.Expect(HudToast.DismissAt(hitX, hitY)
@@ -198,13 +198,13 @@ public sealed unsafe partial class WorkshopService
         var iconTip = new Tooltip();
         var ivb = new VertexBatch(body.SolidU, body.SolidV);
         modsIcon.Emit(ivb, modGlyph, discGlyph, small, 1280f, 720f, true, "Mod Manager", iconTip, UiChrome.FlatOnly);
-        long iBefore = GC.GetAllocatedBytesForCurrentThread();
+        AllocMark iBefore = AllocMark.Start();
         for (int i = 0; i < 100; i++)
         {
             ivb.Reset(body.SolidU, body.SolidV);
             modsIcon.Emit(ivb, modGlyph, discGlyph, small, 1280f, 720f, false, "Mod Manager", iconTip, UiChrome.FlatOnly);
         }
-        long iAlloc = GC.GetAllocatedBytesForCurrentThread() - iBefore;
+        long iAlloc = iBefore.Delta();
         check.Expect(iAlloc == 0, $"100 consecutive MenuModsIcon.Emit frames allocate 0 bytes ({iAlloc})");
 
         // Shader reload state preservation & loose fresh-disk bypass.
@@ -842,13 +842,13 @@ public sealed unsafe partial class WorkshopService
             vb.Reset(body.SolidU, body.SolidV);
             win.Emit(vb);
             check.Expect(vb.VertexCount > 0, $"Emit on {view} produces vertices");
-            long beforeAlloc = GC.GetAllocatedBytesForCurrentThread();
+            AllocMark beforeAlloc = AllocMark.Start();
             for (int i = 0; i < 100; i++)
             {
                 vb.Reset(body.SolidU, body.SolidV);
                 win.Emit(vb);
             }
-            long allocDelta = GC.GetAllocatedBytesForCurrentThread() - beforeAlloc;
+            long allocDelta = beforeAlloc.Delta();
             check.Expect(allocDelta == 0, $"100 consecutive Emit frames on {view} allocate nothing ({allocDelta} bytes)");
         }
 
@@ -881,13 +881,13 @@ public sealed unsafe partial class WorkshopService
         vb.Reset(body.SolidU, body.SolidV);
         win.Emit(vb);
         check.Expect(vb.VertexCount > 0, "Emit with ProfileDrop open produces vertices");
-        long dropBeforeAlloc = GC.GetAllocatedBytesForCurrentThread();
+        AllocMark dropBeforeAlloc = AllocMark.Start();
         for (int i = 0; i < 100; i++)
         {
             vb.Reset(body.SolidU, body.SolidV);
             win.Emit(vb);
         }
-        long dropAllocDelta = GC.GetAllocatedBytesForCurrentThread() - dropBeforeAlloc;
+        long dropAllocDelta = dropBeforeAlloc.Delta();
         check.Expect(dropAllocDelta == 0, $"100 consecutive Emit frames with ProfileDrop open allocate nothing ({dropAllocDelta} bytes)");
         win.KeyDown(0x1B, 0);
         check.Expect(!win.ProfileDrop.Open && win.Open, "Escape closes ProfileDrop without closing modal");
@@ -927,13 +927,13 @@ public sealed unsafe partial class WorkshopService
             $"clicking overlap picker opens ConflictDrop with 3 choices (count={win.ConflictDrop.Choices.Length})");
         vb.Reset(body.SolidU, body.SolidV);
         win.Emit(vb);
-        long cdropBeforeAlloc = GC.GetAllocatedBytesForCurrentThread();
+        AllocMark cdropBeforeAlloc = AllocMark.Start();
         for (int i = 0; i < 100; i++)
         {
             vb.Reset(body.SolidU, body.SolidV);
             win.Emit(vb);
         }
-        long cdropAllocDelta = GC.GetAllocatedBytesForCurrentThread() - cdropBeforeAlloc;
+        long cdropAllocDelta = cdropBeforeAlloc.Delta();
         check.Expect(cdropAllocDelta == 0, $"100 consecutive Emit frames with ConflictDrop open allocate nothing ({cdropAllocDelta} bytes)");
         win.KeyDown(0x1B, 0);
         check.Expect(!win.ConflictDrop.Open && win.Open, "Escape closes ConflictDrop without closing modal");
@@ -1056,13 +1056,13 @@ public sealed unsafe partial class WorkshopService
         string badge1 = win.ActiveRows.Count > 1 ? win.ActiveRows[1].PinBadge : "";
         check.Expect(win.SelectedUid == "ws:1001" && win.ActiveRows.Count >= 2 && badge0 == "PIN:-1" && badge1 == "PIN:+1",
             $"ModManager rows show pin badges PIN:-1 and PIN:+1 ({badge0}, {badge1})");
-        long modPinBeforeAlloc = GC.GetAllocatedBytesForCurrentThread();
+        AllocMark modPinBeforeAlloc = AllocMark.Start();
         for (int i = 0; i < 100; i++)
         {
             vb.Reset(body.SolidU, body.SolidV);
             win.Emit(vb);
         }
-        long modPinAllocDelta = GC.GetAllocatedBytesForCurrentThread() - modPinBeforeAlloc;
+        long modPinAllocDelta = modPinBeforeAlloc.Delta();
         check.Expect(modPinAllocDelta == 0, $"100 Emit frames on ModManager with pin badges/pickers allocate nothing ({modPinAllocDelta} bytes)");
 
         win.InspOverlapControlsRect(0, true, out _, out _, out float inspRx0, out float inspRx1, out float inspRy0, out float inspRy1);
@@ -1074,13 +1074,13 @@ public sealed unsafe partial class WorkshopService
             $"Inspector overlap [x] button invokes OnClearFilePin (file={pinClearFile})");
 
         win.SetView(WorkshopWindow.ManagerView.AllOverlaps);
-        long ovPinBeforeAlloc = GC.GetAllocatedBytesForCurrentThread();
+        AllocMark ovPinBeforeAlloc = AllocMark.Start();
         for (int i = 0; i < 100; i++)
         {
             vb.Reset(body.SolidU, body.SolidV);
             win.Emit(vb);
         }
-        long ovPinAllocDelta = GC.GetAllocatedBytesForCurrentThread() - ovPinBeforeAlloc;
+        long ovPinAllocDelta = ovPinBeforeAlloc.Delta();
         check.Expect(ovPinAllocDelta == 0, $"100 Emit frames on AllOverlaps with Pinned banner/rows allocate nothing ({ovPinAllocDelta} bytes)");
 
         win.OverlapFilterRect(4, out float pfX0, out float pfX1, out float pfY0, out float pfY1);
@@ -1183,13 +1183,13 @@ public sealed unsafe partial class WorkshopService
             vb.Reset(body.SolidU, body.SolidV);
             hoveredIcon.Emit(vb, iconGlyph, iconGlyph, small, 1280f, 800f, true, "Mod Manager", hoveredTip, UiChrome.FlatOnly);
         }
-        long iconBeforeAlloc = GC.GetAllocatedBytesForCurrentThread();
+        AllocMark iconBeforeAlloc = AllocMark.Start();
         for (int i = 0; i < 100; i++)
         {
             vb.Reset(body.SolidU, body.SolidV);
             hoveredIcon.Emit(vb, iconGlyph, iconGlyph, small, 1280f, 800f, true, "Mod Manager", hoveredTip, UiChrome.FlatOnly);
         }
-        long iconAllocDelta = GC.GetAllocatedBytesForCurrentThread() - iconBeforeAlloc;
+        long iconAllocDelta = iconBeforeAlloc.Delta();
         check.Expect(iconAllocDelta == 0, $"100 hovered MenuModsIcon.Emit frames allocate nothing ({iconAllocDelta} bytes)");
 
         bool origWsEnabled = WorkshopKnobs.UiEnabled();
@@ -1214,13 +1214,13 @@ public sealed unsafe partial class WorkshopService
             vb.Reset(body.SolidU, body.SolidV);
             win.Emit(vb);
             check.Expect(vb.VertexCount > 0, "Settings tab Emit produces vertices");
-            long padBeforeAlloc = GC.GetAllocatedBytesForCurrentThread();
+            AllocMark padBeforeAlloc = AllocMark.Start();
             for (int i = 0; i < 100; i++)
             {
                 vb.Reset(body.SolidU, body.SolidV);
                 win.Emit(vb);
             }
-            long padAllocDelta = GC.GetAllocatedBytesForCurrentThread() - padBeforeAlloc;
+            long padAllocDelta = padBeforeAlloc.Delta();
             check.Expect(padAllocDelta == 0, $"Settings tab with padded path allocates nothing ({padAllocDelta} bytes)");
 
             WorkshopKnobs.Recursive.Set(true);
@@ -1497,13 +1497,13 @@ public sealed unsafe partial class WorkshopService
         truncWin.SetView(WorkshopWindow.ManagerView.ModManager);
         vb.Reset(body.SolidU, body.SolidV);
         truncWin.Emit(vb);
-        long truncBeforeAlloc = GC.GetAllocatedBytesForCurrentThread();
+        AllocMark truncBeforeAlloc = AllocMark.Start();
         for (int i = 0; i < 100; i++)
         {
             vb.Reset(body.SolidU, body.SolidV);
             truncWin.Emit(vb);
         }
-        long truncAlloc = GC.GetAllocatedBytesForCurrentThread() - truncBeforeAlloc;
+        long truncAlloc = truncBeforeAlloc.Delta();
         check.Expect(truncWin.SelectedUid == "ws:3000" && truncWin.SelectedInspector.Overlaps.Length == 0 && truncAlloc == 0,
             $"truncated conflicts with 0 mod overlaps allocate 0 bytes in Emit ({truncAlloc} bytes)");
         truncWin.Close();
@@ -1542,13 +1542,13 @@ public sealed unsafe partial class WorkshopService
             "Red Metadata row and boot-off Grey Recursive row reject clicks");
         vb.Reset(body.SolidU, body.SolidV);
         gateWin.Emit(vb);
-        long gateBeforeAlloc = GC.GetAllocatedBytesForCurrentThread();
+        AllocMark gateBeforeAlloc = AllocMark.Start();
         for (int i = 0; i < 100; i++)
         {
             vb.Reset(body.SolidU, body.SolidV);
             gateWin.Emit(vb);
         }
-        long gateAlloc = GC.GetAllocatedBytesForCurrentThread() - gateBeforeAlloc;
+        long gateAlloc = gateBeforeAlloc.Delta();
         check.Expect(gateAlloc == 0, $"Settings Emit with Red/Grey ADR-0062 notes allocates 0 bytes ({gateAlloc} bytes)");
         gateWin.Close();
 
@@ -1641,6 +1641,111 @@ public sealed unsafe partial class WorkshopService
         check.Expect(upWin.ActiveRows.Count == 1 && upWin.ActiveRows[0].Uid == "patch:ctp_override.hak",
             "HAK source filter matches userpatch.ini archives");
         upWin.Close();
+
+        // PLT palette live hot-reload slot matching (default + custom names, case-insensitive, all-slots flag).
+        var palSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "PAL_SKIN01", "pal_tattoo01", "gui_panel" };
+        int palMask = PltPalettes.MatchingSlotsMask(palSet, all: false, PltPalettes.Default);
+        check.Expect(palMask == ((1 << 0) | (1 << 6)),
+            $"PltPalettes.MatchingSlotsMask matches skin + tattoo slots case-insensitively (mask=0x{palMask:X})");
+        check.Expect(PltPalettes.MatchingSlotsMask(new[] { "gui_panel" }, all: false, PltPalettes.Default) == 0,
+            "PltPalettes.MatchingSlotsMask returns 0 for non-palette textures");
+        check.Expect(PltPalettes.MatchingSlotsMask(null, all: true, PltPalettes.Default) == ((1 << PltPalettes.Slots) - 1),
+            "PltPalettes.MatchingSlotsMask with all=true selects all 7 slots");
+        string[] customSlots = { "pal_custom01", "pal_hair01", "pal_armor01", "pal_armor02", "pal_cloth01", "pal_leath01", "pal_tattoo01" };
+        check.Expect(PltPalettes.MatchingSlotsMask(new[] { "pal_custom01" }, all: false, customSlots) == 1,
+            "PltPalettes.MatchingSlotsMask matches server-custom palette slot names");
+        if (!PltPalettes.Loaded)
+            check.Expect(PltPalettes.ReloadMatching(palSet, all: false) == 0,
+                "PltPalettes.ReloadMatching returns 0 cleanly when palettes have not been loaded yet");
+
+        // Dev tier tab badge, unambiguous Dev Tier: ON/OFF button + 0-alloc hover tooltip, and cross-tier source chip switching.
+        bool uxDevMasterOff = false;
+        WorkshopSnapshotData BuildDevUxSnap() => new()
+        {
+            EnabledBoot = true,
+            DevMasterOff = uxDevMasterOff,
+            MountedOverrideMods = 1,
+            MountedOverrideFiles = 3,
+            MountedDevMods = uxDevMasterOff ? 0u : 1u,
+            MountedDevFiles = uxDevMasterOff ? 0u : 7u,
+            ActiveProfile = "default",
+            Profiles = new[] { "default" },
+            Mods = new[]
+            {
+                new WorkshopModEntry
+                {
+                    Id = 5001,
+                    Uid = "ovr:pal_pack",
+                    Tier = 0,
+                    Enabled = true,
+                    Mounted = true,
+                    SourceKind = 3,
+                    OverrideFiles = 3,
+                    TotalFiles = 3,
+                    DisplayTitle = "Override Pack",
+                },
+                new WorkshopModEntry
+                {
+                    Id = 6001,
+                    Uid = "dev:pal_test",
+                    Tier = 1,
+                    Enabled = true,
+                    Mounted = !uxDevMasterOff,
+                    SourceKind = 6,
+                    OverrideFiles = 7,
+                    TotalFiles = 7,
+                    DisplayTitle = "Dev Palette Folder",
+                },
+            },
+        };
+        var devUxWin = new WorkshopWindow
+        {
+            SnapshotProvider = BuildDevUxSnap,
+            OnSetDevMasterOff = off => uxDevMasterOff = off,
+        };
+        devUxWin.OpenAt(1280f, 800f, 18f, body, small);
+        devUxWin.MouseUp();
+        check.Expect(devUxWin.DevTierTabLabel == "Dev (1)" && devUxWin.DevMasterButtonLabel == "Dev Tier: ON",
+            $"active Dev package shows Dev (1) tab badge and Dev Tier: ON button (tab='{devUxWin.DevTierTabLabel}', btn='{devUxWin.DevMasterButtonLabel}')");
+        devUxWin.DevMasterBtnRect(out float uxdmx0, out float uxdmx1, out float uxdmy0, out float uxdmy1);
+        devUxWin.MouseMove((uxdmx0 + uxdmx1) * 0.5f, (uxdmy0 + uxdmy1) * 0.5f);
+        check.Expect(devUxWin.Tip.Hovering && devUxWin.Tip.Text.Contains("Development tier is ON", StringComparison.Ordinal),
+            $"hovering Dev Tier: ON shows active status tooltip ('{devUxWin.Tip.Text}')");
+        var uxVb = new VertexBatch(body.SolidU, body.SolidV);
+        devUxWin.Emit(uxVb);
+        AllocMark uxTipBefore = AllocMark.Start();
+        for (int i = 0; i < 100; i++)
+        {
+            uxVb.Reset(body.SolidU, body.SolidV);
+            devUxWin.Emit(uxVb);
+        }
+        long uxTipAlloc = uxTipBefore.Delta();
+        check.Expect(uxTipAlloc == 0, $"100 Emit frames hovering Dev Tier toggle allocate 0 bytes ({uxTipAlloc})");
+
+        // Clicking DEV chip while on Override tier switches cleanly to Dev tier instead of showing empty lists.
+        devUxWin.SourceFilterRect(4, out float uxDevX0, out float uxDevX1, out float uxDevY0, out float uxDevY1);
+        devUxWin.MouseDown((uxDevX0 + uxDevX1) * 0.5f, (uxDevY0 + uxDevY1) * 0.5f); devUxWin.MouseUp();
+        check.Expect(devUxWin.ActiveTier == 1 && devUxWin.SourceFilter == 4 && devUxWin.ActiveRows.Count == 1 && devUxWin.ActiveRows[0].Uid == "dev:pal_test",
+            $"clicking DEV chip on Override tier switches to Dev tier and shows dev:pal_test (tier={devUxWin.ActiveTier}, rows={devUxWin.ActiveRows.Count})");
+        // Clicking OVR chip while on Dev tier switches back to Override tier cleanly.
+        devUxWin.SourceFilterRect(2, out float uxOvrX0, out float uxOvrX1, out float uxOvrY0, out float uxOvrY1);
+        devUxWin.MouseDown((uxOvrX0 + uxOvrX1) * 0.5f, (uxOvrY0 + uxOvrY1) * 0.5f); devUxWin.MouseUp();
+        check.Expect(devUxWin.ActiveTier == 0 && devUxWin.SourceFilter == 2 && devUxWin.ActiveRows.Count == 1 && devUxWin.ActiveRows[0].Uid == "ovr:pal_pack",
+            $"clicking OVR chip on Dev tier switches back to Override tier (tier={devUxWin.ActiveTier}, rows={devUxWin.ActiveRows.Count})");
+        // Manual SetTier(1) clears Override-only filter (OVR) back to All.
+        devUxWin.SetTier(1);
+        check.Expect(devUxWin.ActiveTier == 1 && devUxWin.SourceFilter == 0 && devUxWin.ActiveRows.Count == 1,
+            "switching to Dev tier resets Override-only source filter back to All");
+
+        // Toggling Dev Tier: ON -> OFF updates both tab badge and button label + tooltip cleanly.
+        devUxWin.DevMasterBtnRect(out uxdmx0, out uxdmx1, out uxdmy0, out uxdmy1);
+        devUxWin.MouseDown((uxdmx0 + uxdmx1) * 0.5f, (uxdmy0 + uxdmy1) * 0.5f); devUxWin.MouseUp();
+        check.Expect(uxDevMasterOff && devUxWin.DevTierTabLabel == "Dev (OFF)" && devUxWin.DevMasterButtonLabel == "Dev Tier: OFF",
+            $"toggling Dev Tier button sets Dev (OFF) and Dev Tier: OFF (tab='{devUxWin.DevTierTabLabel}', btn='{devUxWin.DevMasterButtonLabel}')");
+        devUxWin.MouseMove((uxdmx0 + uxdmx1) * 0.5f, (uxdmy0 + uxdmy1) * 0.5f);
+        check.Expect(devUxWin.Tip.Hovering && devUxWin.Tip.Text.Contains("Development tier is OFF", StringComparison.Ordinal),
+            $"hovering Dev Tier: OFF shows paused status tooltip ('{devUxWin.Tip.Text}')");
+        devUxWin.Close();
 
         Func<string, ushort, byte[]?>? prevGrassOverride = ShaderResource.FreshLooseOverride;
         try

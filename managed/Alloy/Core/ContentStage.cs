@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
+using CX.Framework;
 
 namespace CX.Alloy;
 
@@ -104,9 +105,6 @@ internal static partial class ContentStage
     /// hold. The engine has no cap; the scans here are not all linear in it, so a larger stage is refused rather than read.</summary>
     internal const int MaxStageChars = 1 << 19;
 
-    /// <summary>The built-ins that say which layer and viewport a vertex lands in: the pass's to set, never a stage's.</summary>
-    private static readonly Regex PassBuiltins = new(@"\bgl_(?:Layer|ViewportIndex)\b", RegexOptions.Compiled);
-
     /// <summary>The engine's 16-character resref field, which its include scanner caps the name at.</summary>
     private const int ResRefChars = 16;
 
@@ -114,11 +112,19 @@ internal static partial class ContentStage
     /// <c>ApplyStandardShader()</c>, zeroed before the stage runs and added where the illumination map's is.</summary>
     internal const string SelfIllumName = "cxSelfIllum";
 
-    /// <summary>A stage that names <see cref="SelfIllumName"/>: its program adds the term (<c>CX_CONTENT_SELFILLUM</c>).</summary>
-    private static readonly Regex SelfIllumUse = new(@"\b" + SelfIllumName + @"\b", RegexOptions.Compiled);
-
     /// <summary>The names a fragment half's <c>main</c> is split into, a sky fragment stage's renamed to, and a vertex half's renamed to.</summary>
     private const string PreFn = "CxContentMain", PostFn = "CxContentPost", SkyMainFn = "CxVanMain", SkyBodyFn = "CxSkyBody", VertexFn = "CxContentVertexMain";
+
+    /// <summary>Material-term macros defined by <c>cx_vanenv_defs</c> ahead of the content region. Undefining them
+    /// before a fragment stage lets <c>#ifndef MATERIAL_*_VALUE</c> guards override them before <c>inc_standard</c>,
+    /// matching vanilla <c>inc_material</c>.</summary>
+    private static readonly (string Macro, string Fallback)[] MaterialValueMacros =
+    [
+        ("MATERIAL_ROUGHNESS_VALUE", "fRoughness"),
+        ("MATERIAL_SPECULARITY_VALUE", "fSpecularity"),
+        ("MATERIAL_METALLICNESS_VALUE", "fMetallicness"),
+        ("MATERIAL_SPECULAR_COLOR_VALUE", "SpecularColor"),
+    ];
 
     /// <summary>One file-scope parameter variable emitted in place of a <c>#define</c> macro, so helper function
     /// parameters, locals, or struct fields sharing a uniform's name follow standard GLSL scoping instead of
@@ -157,25 +163,26 @@ internal static partial class ContentStage
         if (text == null) { r.Refused = missing; return r; }
         if (text.Length > MaxStageChars)
         { r.Refused = $"{resref}.shd resolves to {text.Length} characters with its includes, over the {MaxStageChars} a stage may be"; return r; }
-        text = StageBranch(VanillaShader.GlDepth(Directive.Replace(text, "")), fragment);
+        text = StageBranch(VanillaShader.GlDepth(RustHost.P17AcStripDirectives(text)), fragment);
         string[] cx = DefinedCx(env + "\n" + (vanillaDefs.Length > 0 ? vanillaDefs : ahead));
         if (fragment) text = AlloyBranch(text, cx);
-        if (!MainFn.IsMatch(text)) { r.Refused = $"{resref}.shd has no void main() to run"; return r; }
         // the stage's OWN text, the stand-in left out and its CX_ALLOY branch taken: what its facts are read off
         count = 0;
-        string flat = StageBranch(Comments.Replace(Resolve(stage, chain, "", new List<string> { resref.ToLowerInvariant() },
-                                                           0, ref count, out _) ?? text, " "), fragment);
+        string flat = StageBranch(RustHost.P17AcStripCommentsToSpace(Resolve(stage, chain, "", new List<string> { resref.ToLowerInvariant() },
+                                                                             0, ref count, out _) ?? text), fragment);
         if (fragment) flat = AlloyBranch(flat, cx);
-        if (!fragment && PassBuiltins.IsMatch(flat))
+        RustP17AcStageFacts facts = RustHost.P17AcStageFacts(text, flat, fragment, sky);
+        if (facts.HasMain == 0) { r.Refused = $"{resref}.shd has no void main() to run"; return r; }
+        if (facts.PassBuiltins != 0)
         { r.Refused = $"{resref}.shd names gl_Layer or gl_ViewportIndex, which are the pass's to set"; return r; }
-        r.ReadsPlt = Regex.IsMatch(flat, @"\bPLTscheme\b");
-        r.ReadsLights = fragment && LightArrays.IsMatch(flat);
+        r.ReadsPlt = facts.ReadsPlt != 0;
+        r.ReadsLights = facts.ReadsLights != 0;
         if (fragment)
         {
-            r.Cuts = Regex.IsMatch(flat, @"\bdiscard\b|\bAlphaDiscard\s*\(") || WritesAlpha(flat) || OwnCoverage.IsMatch(flat);
-            r.NoKeyhole = Keyholing(flat) == 0;
-            r.SelfIllum = SelfIllumUse.IsMatch(flat);
-            r.WritesDepth = !sky && FragDepthUse.IsMatch(flat);
+            r.Cuts = facts.Cuts != 0;
+            r.NoKeyhole = facts.NoKeyhole != 0;
+            r.SelfIllum = facts.SelfIllum != 0;
+            r.WritesDepth = facts.WritesDepth != 0;
         }
 
         var supplied = Supplied(env, vanillaDefs, ahead);
@@ -195,9 +202,9 @@ internal static partial class ContentStage
             if (r.WritesDepth) text = FragDepthUse.Replace(text, "cxContentFragDepth");
         }
         text = VanillaShader.PltSchemeDecl.Replace(text, "");
-        text = Indexed(text, PltSchemeOpen, fragment ? "CxPltScheme(vDraw, " : "CxPltScheme(cxConDraw, ");
+        text = RustHost.P17AcIndexedRewrite(text, "PLTscheme", fragment ? "CxPltScheme(vDraw, " : "CxPltScheme(cxConDraw, ");
         text = BonesDecl.Replace(text, "");
-        text = Indexed(text, BonesUse, "CxConBoneAt(");
+        text = RustHost.P17AcIndexedRewrite(text, "m_bones", "CxConBoneAt(");
         var paramList = new List<Param>(vertex?.Params ?? []);
         var paramVars = new List<ParamVar>();
         var macros = new List<string>();
@@ -237,7 +244,7 @@ internal static partial class ContentStage
         sb.Append("#define BUILD_VERSION ").Append(buildVersion).Append('\n');
         sb.Append("#define BUILD_REVISION ").Append(buildRevision).Append('\n');
         if (fragment && !sky)
-            sb.Append("#define CX_CONTENT_SLOT_MASK (~31 | ").Append(MapSlotBits(flat)).Append(")\n");
+            sb.Append("#define CX_CONTENT_SLOT_MASK (~31 | ").Append(facts.MapSlotBits).Append(")\n");
         foreach (string f in fns) sb.Append("#define CX_CON_HAS_").Append(f).Append('\n');
         sb.Append(env);
         if (!env.EndsWith('\n')) sb.Append('\n');
@@ -247,6 +254,8 @@ internal static partial class ContentStage
         if (fragment && !sky && r.WritesDepth)
             sb.Append("float cxContentFragDepth = -1.0;\n");
         foreach (string n in undef) sb.Append("#undef ").Append(n).Append('\n');
+        if (fragment && !sky)
+            foreach (var (m, _) in MaterialValueMacros) sb.Append("#undef ").Append(m).Append('\n');
         foreach (ParamVar pv in paramVars) sb.Append(pv.Type).Append(' ').Append(pv.Name).Append(";\n");
         sb.Append(text).Append('\n');
         bool hasParams = paramVars.Count > 0;
@@ -269,6 +278,7 @@ internal static partial class ContentStage
         sb.Append("#undef BUILD_VERSION\n#undef BUILD_REVISION\n");
         if (fragment && !sky)
         {
+            foreach (var (m, _) in MaterialValueMacros) sb.Append("#undef ").Append(m).Append('\n');
             sb.Append(vanillaDefs);
             if (!vanillaDefs.EndsWith('\n')) sb.Append('\n');
             sb.Append("#define CX_CONTENT_PROGRAM 1\n");
@@ -276,7 +286,7 @@ internal static partial class ContentStage
             if (r.Post) sb.Append("#define CX_CONTENT_POST 1\n");
             if (r.AlphaPost) sb.Append("#define CX_CONTENT_ALPHA_POST 1\n");
             if (r.UnlitPost) sb.Append("#define CX_CONTENT_UNLIT_POST 1\n");
-            if (EnvStage.IsMatch(flat)) sb.Append("#define CX_CONTENT_ENVMAP 1\n");
+            if (facts.EnvStage != 0) sb.Append("#define CX_CONTENT_ENVMAP 1\n");
             if (r.SelfIllum) sb.Append("#define CX_CONTENT_SELFILLUM 1\n");
             if (r.WritesDepth) sb.Append("#define CX_CONTENT_FRAGDEPTH 1\n");
             sb.Append("bool CxHostSurface(int feat)\n{\n")
@@ -300,6 +310,8 @@ internal static partial class ContentStage
     /// material globals read back) and, for a stage that edits the lit colour, the post body over that colour.</summary>
     private static void FragmentWrapper(StringBuilder sb, Result r, bool hasParams)
     {
+        foreach (var (m, fallback) in MaterialValueMacros)
+            sb.Append("#ifndef ").Append(m).Append("\n#define ").Append(m).Append(' ').Append(fallback).Append("\n#endif\n");
         sb.Append("void CxContentBody()\n{\n")
           .Append("    cxConUV = CxHostUV;\n")
           .Append("    cxConRow = CxContentRow(vDraw);\n");
@@ -463,14 +475,7 @@ internal static partial class ContentStage
     /// under <see cref="OwnPrefix"/>, calls and all: the stage's calls reach its own copy, the program's code its own.
     /// ponytail: by name, so a stage adding one overload while calling the program's others loses those; rename per
     /// signature if content ever does that.</summary>
-    private static string OwnCopies(string text, string ahead)
-    {
-        if (ahead.Length == 0) return text;
-        var have = FnDef.Matches(Comments.Replace(ahead, " ")).Select(m => m.Groups[1].Value).ToHashSet(StringComparer.Ordinal);
-        foreach (string f in FnDef.Matches(Comments.Replace(text, " ")).Select(m => m.Groups[1].Value).Distinct().Where(have.Contains).ToList())
-            text = Regex.Replace(text, $@"\b{f}\b", OwnPrefix + f);
-        return text;
-    }
+    private static string OwnCopies(string text, string ahead) => RustHost.P17AcOwnCopies(text, ahead);
 
     /// <summary>A vertex half as its own region translates it, for its fragment half's lanes and varyings: against the
     /// lit vertex stage's text ahead of the region, as its own build sees it, since that decides the declarations it drops.</summary>
@@ -509,11 +514,5 @@ internal static partial class ContentStage
     /// <summary>The running client's <c>BUILD_VERSION</c> and <c>BUILD_REVISION</c> as the engine prologue states them,
     /// off the build file's name (<c>8193.37-17</c>); the build CX is pinned to.</summary>
     private static (int Version, int Revision) Build()
-    {
-        string name = CX.Framework.ClientBuilds.Current?.Name ?? "";
-        Match m = BuildName.Match(name);
-        return m.Success ? (int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value)) : (0, 0);
-    }
-
-    private static readonly Regex BuildName = new(@"^(\d+)\.(\d+)", RegexOptions.Compiled);
+        => RustHost.P17AcParseBuildVersion(CX.Framework.ClientBuilds.Current?.Name ?? "");
 }

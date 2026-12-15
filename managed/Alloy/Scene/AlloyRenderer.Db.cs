@@ -1036,7 +1036,9 @@ public sealed unsafe partial class AlloyRenderer
         // #302's mover level, stamped HERE as well as in StageDbPart: this fold write consumes the move, so the
         // stage that runs after it in the same frame sees the model already in place and would never stamp it.
         var (casterMoved, moverMoved) = MoveLevels(in r.Model, in f.Model);
-        bool moved = WritePerFrame(ref r, in f, roll: true, fresh: fresh);
+        // A second fold in one frame must keep the same previous model as the previous skin palette.
+        bool roll = _gate[i].RecFrame != _frameSeq;
+        bool moved = WritePerFrame(ref r, in f, roll: roll, fresh: fresh);
         if (fresh || moved || revealMoved || wetMoved || leafMoved) MarkRecordDirty(i);
         if (casterMoved || enrolledNew) _recMovedAt[i] = _frameSeq;
         if (moverMoved) _mvMovedAt[i] = _frameSeq;
@@ -1121,8 +1123,10 @@ public sealed unsafe partial class AlloyRenderer
         r.Cos = _oCos[i]; r.Sin = _oSin[i];
         int fo = i * 4;
         r.FeatZ = _oFeat[fo + 2];
-        // feat.w = -1 marks a DANGLY part for the receiver gate, exactly as the engine path's vtable probe did.
-        r.FeatW = (DrawRecipe.Flags(recipe) & RecipeFlag.Dangly) != 0 ? -1f : _oFeat[fo + 3];
+        // feat.w carries dangly in its sign (< 0) and CarriesUvSets in bit 1 of abs(feat.w).
+        bool dangly = (DrawRecipe.Flags(recipe) & RecipeFlag.Dangly) != 0;
+        bool uvSets = MeshArena.CarriesUvSets(MeshArena.PubFormat(DrawRecipe.Range(recipe)));
+        r.FeatW = DrawRecordBlock.EncodeFeatW(dangly, uvSets);
         if (!_oLit[i]) return;
         // emi.w, the contact-shadow receiver class and the snow gate: 1 tileset, 0 object, -1 creature. Up the
         // ATTACHMENT chain (CreaturePart), because a body piece, a held weapon or a creature's VFX is its own
@@ -1193,7 +1197,8 @@ public sealed unsafe partial class AlloyRenderer
         MarkSphereDirty(i);
     }
 
-    /// <summary>1f for small non-tile, non-creature, non-sky clutter props (<c>0 &lt; rad &lt;= 2.5m</c>), else 0f.</summary>
+    /// <summary>1f for small non-tile, non-creature, non-sky clutter props (<c>0 &lt; rad &lt;= 2.5m</c>,
+    /// and neither the owning object nor its run-root exceeds <c>2.5m</c> radius when known), else 0f.</summary>
     private static float SmallPropFlag(int i, float rad)
     {
         if (!(rad > 0f && rad <= 2.5f)) return 0f;
@@ -1201,7 +1206,11 @@ public sealed unsafe partial class AlloyRenderer
         if ((uint)part >= (uint)SceneDb.MaxParts) return 0f;
         DbId obj = SceneDb.PartObj[part];
         if (!SceneDb.Objects.Valid(obj)) return 0f;
-        if ((SceneDb.ObjFlags[obj.Index] & (ObjFlag.Tile | ObjFlag.Creature | ObjFlag.Sky)) != 0) return 0f;
+        int oi = obj.Index;
+        if ((SceneDb.ObjFlags[oi] & (ObjFlag.Tile | ObjFlag.Creature | ObjFlag.Sky)) != 0) return 0f;
+        if (SceneDb.ObjSphere[oi].W > 2.5f) return 0f;
+        DbId root = SceneDb.ObjRunRoot[oi];
+        if (SceneDb.Objects.Valid(root) && SceneDb.ObjSphere[root.Index].W > 2.5f) return 0f;
         return CreaturePart(i) ? 0f : 1f;
     }
 
@@ -1757,8 +1766,8 @@ public sealed unsafe partial class AlloyRenderer
 
     /// <summary>Rebuild the draw order and only the spatial/dynamic index slice affected since the last build;
     /// returns the live order count. Static membership/box edges rebuild <see cref="AreaGrid"/>, mover seat/release
-    /// edges refresh only <see cref="_dynList"/> and order ranks, and class-only reclassifications refresh order
-    /// ranks alone.</summary>
+    /// edges refresh <see cref="_dynList"/> and rebuild the visible set, and class-only reclassifications refresh
+    /// order ranks and <see cref="_dynList"/> while re-sorting the visible set in place.</summary>
     internal static int DbOrder()
     {
         if (_dbOrderGen == DbSetGen) return _orderCount;
@@ -1859,6 +1868,167 @@ public sealed unsafe partial class AlloyRenderer
         int liveAfterInval = DbOrder();
         check.Expect(liveAfterInval == slots.Length && _orderSort.DynFastRebuilds == fastBeforeInval && _orderSort.StaticValid,
                      "InvalidateStaticOrder bypasses the cached-static fast path and refreshes the static cache");
+        return check.Ok;
+    }
+
+    /// <summary>Off-device: <see cref="OrderIndexMode.RankOnly"/> reclassifications (both mover-only cached-static
+    /// merges and full-radix static+mover reclassifications, plus the fallback <see cref="RefreshOrderRank"/>) keep
+    /// <see cref="_dynList"/> strictly ordered by <see cref="_orderRank"/> so <see cref="RoutePartsFromCache"/>'s
+    /// <c>UseDynFastRoute</c> never drops or misroutes <c>Opaque</c>/<c>Cutout</c> movers.</summary>
+    internal static bool DbRankOnlyDynRouteSelfCheck(ExtenderLog log, int[] moverSlots, int[] staticSlots)
+    {
+        var check = new Checker(log, "AlloyRenderer.DbRankOnlyDynRouteSelfCheck");
+        if (moverSlots.Length < 4 || staticSlots.Length < 2)
+        {
+            check.Expect(false, "fixture supplied fewer than 4 movers and 2 statics");
+            return false;
+        }
+        int total = moverSlots.Length + staticSlots.Length;
+        var savedCls = new byte[total];
+        for (int k = 0; k < moverSlots.Length; k++) savedCls[k] = _oCls[moverSlots[k]];
+        for (int k = 0; k < staticSlots.Length; k++) savedCls[moverSlots.Length + k] = _oCls[staticSlots[k]];
+        DbId savedScene = _dbPassScene;
+        bool savedFrustumOk = _passFrustumOk;
+
+        static bool DynListMatchesOrder(int expectedMovers)
+        {
+            if (_dynN != expectedMovers) return false;
+            int prevRank = -1;
+            int di = 0;
+            for (int k = 0; k < _orderCount; k++)
+            {
+                int s = _order[k];
+                if (!IsMover(s)) continue;
+                if (di >= _dynN || _dynList[di] != s) return false;
+                int rank = _orderRank[s];
+                if (rank != k || rank <= prevRank) return false;
+                prevRank = rank;
+                di++;
+            }
+            return di == _dynN;
+        }
+
+        var cacheSlot = new BatchCacheSlot
+        {
+            Valid = true,
+            FullAreaStatic = true,
+            UseDynFastRoute = true,
+        };
+
+        bool VerifyFastRoute(int[] movers, int[] statics, int uncachedStaticSlot, out string why)
+        {
+            cacheSlot.UncachedStaticOcCount = uncachedStaticSlot >= 0 ? 1 : 0;
+            if (uncachedStaticSlot >= 0) cacheSlot.UncachedStaticOc[0] = uncachedStaticSlot;
+            Span<int> dynFrom = stackalloc int[StaticCacheBuckets];
+            Span<int> dynTo = stackalloc int[StaticCacheBuckets];
+            RoutePartsFromCache(cacheSlot, dynFrom, dynTo, out int dynOcCount);
+
+            int expectedOc = 0;
+            for (int k = 0; k < movers.Length; k++)
+                if (_oCls[movers[k]] <= (byte)AlloyClass.Cutout) expectedOc++;
+            if (uncachedStaticSlot >= 0 && _oCls[uncachedStaticSlot] <= (byte)AlloyClass.Cutout) expectedOc++;
+            if (dynOcCount != expectedOc)
+            {
+                why = $"uc={uncachedStaticSlot} dynOcCount={dynOcCount} expected={expectedOc} clsEnd=[{_clsEnd[0]},{_clsEnd[1]}] dynN={_dynN}";
+                return false;
+            }
+
+            for (int k = 0; k < movers.Length; k++)
+            {
+                int s = movers[k];
+                byte want = _oCls[s];
+                if (want > (byte)AlloyClass.Cutout) continue;
+                bool found = false;
+                for (int r = 0; r < dynOcCount; r++)
+                    if (_pass[r] == s && _passCls[r] == want) { found = true; break; }
+                if (!found) { why = $"uc={uncachedStaticSlot} missing mover slot={s} want={want} rank={_orderRank[s]}"; return false; }
+            }
+            if (uncachedStaticSlot >= 0 && _oCls[uncachedStaticSlot] <= (byte)AlloyClass.Cutout)
+            {
+                bool found = false;
+                byte want = _oCls[uncachedStaticSlot];
+                for (int r = 0; r < dynOcCount; r++)
+                    if (_pass[r] == uncachedStaticSlot && _passCls[r] == want) { found = true; break; }
+                if (!found) { why = $"uc={uncachedStaticSlot} missing static slot want={want} rank={_orderRank[uncachedStaticSlot]}"; return false; }
+            }
+            _ = statics;
+            why = "ok";
+            return true;
+        }
+
+        try
+        {
+            _dbPassScene = SceneDb.ObjScene[SceneDb.PartObj[_oDbPart[moverSlots[0]]].Index];
+            _passFrustumOk = false;
+
+            // Baseline FullGrid build: 2 Opaque movers, 1 Cutout mover, 1 Blended mover + 2 Opaque/Cutout statics.
+            _oCls[moverSlots[0]] = (byte)AlloyClass.Opaque;
+            _oCls[moverSlots[1]] = (byte)AlloyClass.Opaque;
+            _oCls[moverSlots[2]] = (byte)AlloyClass.Cutout;
+            _oCls[moverSlots[3]] = (byte)AlloyClass.Blended;
+            _oCls[staticSlots[0]] = (byte)AlloyClass.Opaque;
+            _oCls[staticSlots[1]] = (byte)AlloyClass.Cutout;
+            DbSetChanged(world: true);
+            DbOrder();
+            check.Expect(DynListMatchesOrder(moverSlots.Length),
+                         "baseline FullGrid order builds _dynList strictly ordered by _orderRank");
+
+            // Case 1: RankOnly mover-only reclassification (hits cached-static linear merge).
+            // Reclassify earliest Opaque mover -> Blended, second Opaque -> Cutout, Blended -> Opaque.
+            int earliestOpaque = _dynList[0];
+            int secondOpaque = _dynList[1];
+            int blendedMover = _dynList[3];
+            _oCls[earliestOpaque] = (byte)AlloyClass.Blended;
+            _oCls[secondOpaque] = (byte)AlloyClass.Cutout;
+            _oCls[blendedMover] = (byte)AlloyClass.Opaque;
+            long fastBefore = _orderSort.DynFastRebuilds;
+            int visOrderBefore = _gridOrder.VisOrderGen;
+            int visDynBefore = _gridOrder.VisDynGen;
+            DbSetGen++;
+            DbOrder();
+            check.Expect(_orderSort.DynFastRebuilds == fastBefore + 1
+                         && _gridOrder.VisOrderGen == visOrderBefore + 1
+                         && _gridOrder.VisDynGen == visDynBefore
+                         && DynListMatchesOrder(moverSlots.Length),
+                         "mover-only RankOnly reclassification reuses cached static keys, avoids AreaGrid re-query, and keeps _dynList sorted by _orderRank");
+            bool r1a = VerifyFastRoute(moverSlots, staticSlots, -1, out string w1a);
+            bool r1b = VerifyFastRoute(moverSlots, staticSlots, staticSlots[0], out string w1b);
+            check.Expect(r1a && r1b,
+                         $"RoutePartsFromCache (ucN==0 and ucN>0) routes all remaining Opaque/Cutout movers with exact classes after mover-only RankOnly ({w1a}; {w1b})");
+
+            // Case 2: RankOnly full packed-key radix (static + mover reclassification, e.g. streaming textures landing).
+            int nextOpaque = _dynList[0];
+            _oCls[nextOpaque] = (byte)AlloyClass.Blended;
+            _oCls[earliestOpaque] = (byte)AlloyClass.Opaque;
+            _oCls[staticSlots[1]] = (byte)AlloyClass.Opaque;
+            InvalidateStaticOrder();
+            long fastBeforeFull = _orderSort.DynFastRebuilds;
+            DbSetGen++;
+            DbOrder();
+            check.Expect(_orderSort.DynFastRebuilds == fastBeforeFull && DynListMatchesOrder(moverSlots.Length),
+                         "static+mover RankOnly reclassification rebuilds _dynList in _orderRank order on the full radix path");
+            bool r2a = VerifyFastRoute(moverSlots, staticSlots, -1, out string w2a);
+            bool r2b = VerifyFastRoute(moverSlots, staticSlots, staticSlots[0], out string w2b);
+            check.Expect(r2a && r2b,
+                         $"RoutePartsFromCache routes every Opaque/Cutout mover after static+mover RankOnly reclassification ({w2a}; {w2b})");
+
+            // Case 3: Fallback RefreshOrderRank keeps _dynList aligned with _order after an out-of-order class change.
+            _dynList[0] = nextOpaque;
+            _dynList[moverSlots.Length - 1] = earliestOpaque;
+            RefreshOrderRank();
+            check.Expect(DynListMatchesOrder(moverSlots.Length),
+                         "RefreshOrderRank refreshes _dynList in _orderRank order on the fallback radix path");
+        }
+        finally
+        {
+            for (int k = 0; k < moverSlots.Length; k++) _oCls[moverSlots[k]] = savedCls[k];
+            for (int k = 0; k < staticSlots.Length; k++) _oCls[staticSlots[k]] = savedCls[moverSlots.Length + k];
+            _dbPassScene = savedScene;
+            _passFrustumOk = savedFrustumOk;
+            InvalidateStaticOrder();
+            DbSetChanged(world: true);
+            DbOrder();
+        }
         return check.Ok;
     }
 

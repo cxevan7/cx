@@ -195,6 +195,8 @@ internal static class MapSelfCheck
         bool savedPlaced = MapKnobs.MmPlaced.V;
         bool savedLock = MapKnobs.Lock.V;
         string savedLabel = MapKnobs.LabelPos.V;
+        string savedShape = MapKnobs.Shape.V;
+        bool savedRotate = MapKnobs.Rotate.V;
         float savedSize = MapKnobs.MinimapSize.V;
         float savedEdge = Chat.Core.ChatWindow.EdgeThresh;
         float savedVpW = Chat.Core.ChatWindow.EdgeVpW;
@@ -204,6 +206,8 @@ internal static class MapSelfCheck
             MapKnobs.MmPlaced.V = false;
             MapKnobs.Lock.V = false;
             MapKnobs.MinimapSize.V = 210f;
+            MapKnobs.Shape.V = MapKnobs.ShapeCircle;
+            MapKnobs.Rotate.V = false;
             MapKnobs.LabelPos.V = MapKnobs.LabelBelow;
             mm.EnsurePlaced(1920, 1080);
             check.Expect(mm.X > 1920f * 0.5f && mm.Y > 1080f * 0.5f && mm.GripLeft && mm.GripTop,
@@ -214,11 +218,12 @@ internal static class MapSelfCheck
                          "label-above mode stays cleanly anchored in bottom-right");
 
             // Resize from inner top-left corner while anchored bottom-right: dragging up-left grows size
-            // and keeps the bottom-right corner pinned.
+            // and keeps the outer bottom-right corner pinned.
             MapKnobs.LabelPos.V = MapKnobs.LabelBelow;
             mm.EnsurePlaced(1920, 1080);
-            float origRight = mm.X + mm.Size;
-            float origBot = mm.Y + mm.TotalH;
+            var origOuter = mm.OuterRect;
+            float origOuterRight = origOuter.X + origOuter.W;
+            float origOuterBot = origOuter.Y + origOuter.H;
             float origSize = mm.Size;
             float resizedTo = 0f;
             mm.OnResized = sz => resizedTo = sz;
@@ -227,10 +232,11 @@ internal static class MapSelfCheck
             check.Expect(mm.MouseButton(model, true, 1, gx, gy, 0, 1), "pressing top-left resize grip starts resize");
             mm.MouseMove(model, gx - 50, gy - 50, 1920, 1080, 0, 8.0);
             mm.MouseButton(model, false, 1, gx - 50, gy - 50, 0, 1);
+            var resizedOuter = mm.OuterRect;
             check.Expect(mm.Size > origSize + 40f && resizedTo > 240f
-                         && MathF.Abs((mm.X + mm.Size) - origRight) < 1.5f
-                         && MathF.Abs((mm.Y + mm.TotalH) - origBot) < 1.5f,
-                         "dragging inner resize grip grows minimap while keeping bottom-right corner pinned");
+                         && MathF.Abs((resizedOuter.X + resizedOuter.W) - origOuterRight) < 1.5f
+                         && MathF.Abs((resizedOuter.Y + resizedOuter.H) - origOuterBot) < 1.5f,
+                         "dragging inner resize grip grows minimap while keeping outer bottom-right corner pinned");
 
             // Locked minimap ignores resize grabber
             MapKnobs.MinimapSize.V = 210f;
@@ -245,31 +251,163 @@ internal static class MapSelfCheck
             check.Expect(resizedTo == 0f && MathF.Abs(mm.Size - 210f * CX.Ui.Metrics.Scale) < 1f,
                          "locked minimap refuses resize-grip drag");
 
-            // Drag-move snaps to screen edges and neighbour windows
+            // Drag-move snaps outer visual bounds (including rim micro-buttons & compass badges) to neighbour windows
             MapKnobs.Lock.V = false;
             Chat.Core.ChatWindow.EdgeThresh = 12;
             Chat.Core.ChatWindow.EdgeVpW = 1920;
             Chat.Core.ChatWindow.EdgeVpH = 1080;
-            mm.X = 300f; mm.Y = 300f;
+            mm.X = 200f; mm.Y = 300f;
             mm.ComputeGeometry(1920, 1080);
             check.Expect(!mm.GripLeft && !mm.GripTop, "top-left minimap places resize grip in bottom-right");
+            var mCircle = mm.OuterMargins(mm.Size);
+            check.Expect(mCircle.Left > 0f && mCircle.Right > 0f && mCircle.Top > 0f && mCircle.Bottom == 0f,
+                         "circle minimap with label below reserves top & side rim margins and keeps bottom flush");
             mm.GatherSnapRects = () => new[] { (500f, 300f, 200f, 200f) };
             int dragX = (int)MathF.Round(mm.X + mm.Size * 0.5f);
             int dragY = (int)MathF.Round(mm.Y + mm.Size * 0.5f);
             mm.MouseButton(model, true, 1, dragX, dragY, 0, 1);
-            // Drag so right edge is 5 px left of neighbour at x=500 -> snaps flush to 500 - Size
-            float wantX = 500f - mm.Size - 5f;
-            int targetMx = (int)MathF.Round(dragX + (wantX - 300f));
+            // Drag so outer right edge is 5 px left of neighbour at x=500 -> outer right snaps flush to 500
+            float wantX = 500f - mm.Size - mCircle.Right - 5f;
+            int targetMx = (int)MathF.Round(dragX + (wantX - 200f));
             mm.MouseMove(model, targetMx, dragY, 1920, 1080, 0, 10.0);
             mm.MouseButton(model, false, 1, targetMx, dragY, 0, 1);
-            check.Expect(MathF.Abs((mm.X + mm.Size) - 500f) < 1f,
-                         "minimap drag-move snaps flush against neighbour window");
+            var snappedOuter = mm.OuterRect;
+            check.Expect(MathF.Abs((snappedOuter.X + snappedOuter.W) - 500f) < 1f
+                         && mm.X + mm.Size < 500f - 1f,
+                         "minimap drag-move snaps outer rim flush against neighbour window without clipping into it");
+
+            // Drag-move snaps cleanly to viewport edges: top/left/right keep rim controls on-screen, bottom stays flush
+            mm.GatherSnapRects = () => Array.Empty<(float, float, float, float)>();
+            void DragTo(float destX, float destY, double t)
+            {
+                mm.ComputeGeometry(1920, 1080);
+                int sx0 = (int)MathF.Round(mm.X + mm.Size * 0.5f);
+                int sy0 = (int)MathF.Round(mm.Y + mm.Size * 0.5f);
+                mm.MouseButton(model, true, 1, sx0, sy0, 0, 1);
+                int sx1 = (int)MathF.Round(sx0 + (destX - mm.X));
+                int sy1 = (int)MathF.Round(sy0 + (destY - mm.Y));
+                mm.MouseMove(model, sx1, sy1, 1920, 1080, 0, t);
+                mm.MouseButton(model, false, 1, sx1, sy1, 0, 1);
+            }
+
+            mm.X = 500f; mm.Y = 500f;
+            DragTo(1920f - mm.Size - mCircle.Right - 4f, mCircle.Top + 4f, 11.0);
+            var trOuter = mm.OuterRect;
+            check.Expect(MathF.Abs((trOuter.X + trOuter.W) - 1920f) < 1f && MathF.Abs(trOuter.Y) < 1f
+                         && mm.X + mm.Size <= 1920f - mCircle.Right + 0.5f && mm.Y >= mCircle.Top - 0.5f,
+                         "snapping circle minimap to top-right screen edges keeps rim buttons and N badge inside viewport");
+
+            mm.X = 500f; mm.Y = 500f;
+            DragTo(mCircle.Left + 4f, 1080f - mm.TotalH - 4f, 12.0);
+            var blOuter = mm.OuterRect;
+            check.Expect(MathF.Abs(blOuter.X) < 1f && MathF.Abs((blOuter.Y + blOuter.H) - 1080f) < 1f
+                         && MathF.Abs((mm.Y + mm.TotalH) - 1080f) < 1f,
+                         "snapping circle minimap to bottom-left keeps left rim inside viewport and pill flush with bottom");
+
+            // Label-above flips vertical rim clearance to the bottom; square north-up reserves only top N clearance
+            MapKnobs.LabelPos.V = MapKnobs.LabelAbove;
+            var mAbove = mm.OuterMargins(mm.Size);
+            check.Expect(mAbove.Top == 0f && mAbove.Bottom > 0f && mAbove.Left == mCircle.Left,
+                         "circle minimap with label above keeps top pill flush and reserves bottom compass margin");
+            MapKnobs.LabelPos.V = MapKnobs.LabelBelow;
+            MapKnobs.Shape.V = MapKnobs.ShapeSquare;
+            var mSq = mm.OuterMargins(mm.Size);
+            check.Expect(mSq.Left == 0f && mSq.Right == 0f && mSq.Bottom == 0f && mSq.Top > 0f,
+                         "square north-up minimap reserves top N badge margin while keeping sides and bottom flush");
+
+            // Info pill centers the area name when coords and clock are both off, and left-aligns when either joins it
+            bool savedCoords = MapKnobs.Coords.V;
+            string savedClock = MapKnobs.Clock.V;
+            try
+            {
+                MapKnobs.Shape.V = MapKnobs.ShapeCircle;
+                MapKnobs.LabelPos.V = MapKnobs.LabelAbove;
+                MapKnobs.MinimapSize.V = 210f;
+                MapKnobs.Lock.V = true;
+                mm.X = 100f; mm.Y = 100f;
+                mm.ComputeGeometry(1920, 1080);
+
+                var atlas = new CX.Ui.GlyphAtlas { LineHeight = 16, Ascent = 12 };
+                foreach (char ch in "Arcane Tower0123456789:, ·")
+                    atlas.SetTestGlyph(ch, 8f, 6, 10);
+                var pillSnap = new MapSnapshot
+                {
+                    Valid = true,
+                    AreaName = "Arcane",
+                    PlayerX = 12f,
+                    PlayerY = 34f,
+                    Hour = 9,
+                };
+                var vb = new CX.Ui.VertexBatch(atlas.SolidU, atlas.SolidV);
+                float s = CX.Ui.Metrics.Scale;
+                float px0 = mm.X + 4f * s;
+                float px1 = mm.X + mm.Size - 4f * s;
+                float nameW = CX.Ui.UiText.Measure(atlas, pillSnap.AreaName);
+                int nameVerts = pillSnap.AreaName.Length * 6;
+
+                MapKnobs.Coords.V = false;
+                MapKnobs.Clock.V = MapKnobs.ClockOff;
+                mm.DrawInfoPill(vb, CX.Ui.UiChrome.FlatOnly, atlas, pillSnap, unavailable: false, opacity: 1f, nowSec: 1.0);
+                float[] soloVerts = vb.ToArray();
+                int soloStart = (vb.VertexCount - nameVerts) * CX.Ui.VertexBatch.Floats;
+                float soloX = soloStart >= 0 && soloStart < soloVerts.Length ? soloVerts[soloStart] : -1f;
+                float expectedCenterX = RustHost.UiSnapCoord((px0 + px1 - nameW) * 0.5f, true);
+                check.Expect(soloStart >= 0 && MathF.Abs(soloX - expectedCenterX) < 0.5f,
+                             $"minimap header text centers when coords and clock are off (got {soloX}, expected {expectedCenterX})");
+
+                // Enabling clock or coords returns the title to left-aligned beside the right readout
+                MapKnobs.Clock.V = MapKnobs.ClockModule;
+                vb.Clear();
+                mm.DrawInfoPill(vb, CX.Ui.UiChrome.FlatOnly, atlas, pillSnap, unavailable: false, opacity: 1f, nowSec: 1.0);
+                float[] pairedVerts = vb.ToArray();
+                int pairedStart = (vb.VertexCount - nameVerts) * CX.Ui.VertexBatch.Floats;
+                float pairedX = pairedStart >= 0 && pairedStart < pairedVerts.Length ? pairedVerts[pairedStart] : -1f;
+                float expectedLeftX = RustHost.UiSnapCoord(px0 + 6f * s, true);
+                check.Expect(pairedStart >= 0 && MathF.Abs(pairedX - expectedLeftX) < 0.5f,
+                             $"minimap header text left-aligns when clock joins it (got {pairedX}, expected {expectedLeftX})");
+
+                // Coords-only also keeps the title left-aligned
+                MapKnobs.Clock.V = MapKnobs.ClockOff;
+                MapKnobs.Coords.V = true;
+                vb.Clear();
+                mm.DrawInfoPill(vb, CX.Ui.UiChrome.FlatOnly, atlas, pillSnap, unavailable: false, opacity: 1f, nowSec: 1.0);
+                float[] coordsVerts = vb.ToArray();
+                int coordsStart = (vb.VertexCount - nameVerts) * CX.Ui.VertexBatch.Floats;
+                float coordsX = coordsStart >= 0 && coordsStart < coordsVerts.Length ? coordsVerts[coordsStart] : -1f;
+                check.Expect(coordsStart >= 0 && MathF.Abs(coordsX - expectedLeftX) < 0.5f,
+                             $"minimap header text left-aligns when coords join it (got {coordsX}, expected {expectedLeftX})");
+
+                // Oversized solo title falls back to left-aligned clipping rather than overflowing left
+                MapKnobs.Coords.V = false;
+                pillSnap.AreaName = "Arcane Tower Arcane Tower Arcane Tower";
+                vb.Clear();
+                int preVerts = vb.VertexCount;
+                mm.DrawInfoPill(vb, CX.Ui.UiChrome.FlatOnly, atlas, pillSnap, unavailable: false, opacity: 1f, nowSec: 1.0);
+                var overflowLayout = RustHost.MapMinimapPillLayout(px0, px1, s, false, true, CX.Ui.UiText.Measure(atlas, pillSnap.AreaName), 0f);
+                check.Expect(overflowLayout.DrawName != 0 && MathF.Abs(overflowLayout.NameX - (px0 + 6f * s)) < 0.5f
+                             && vb.VertexCount > preVerts,
+                             $"oversized solo minimap title stays left-aligned at inner padding (nameX={overflowLayout.NameX})");
+
+                // Layout helper allocates nothing
+                AllocMark pillMark = AllocMark.Start();
+                for (int k = 0; k < 100; k++)
+                    _ = RustHost.MapMinimapPillLayout(px0, px1, s, false, true, nameW, 0f);
+                long pillAlloc = pillMark.Delta();
+                check.Expect(pillAlloc == 0, $"MapMinimapPillLayout allocates nothing ({pillAlloc} bytes)");
+            }
+            finally
+            {
+                MapKnobs.Coords.V = savedCoords;
+                MapKnobs.Clock.V = savedClock;
+            }
         }
         finally
         {
             MapKnobs.MmPlaced.V = savedPlaced;
             MapKnobs.Lock.V = savedLock;
             MapKnobs.LabelPos.V = savedLabel;
+            MapKnobs.Shape.V = savedShape;
+            MapKnobs.Rotate.V = savedRotate;
             MapKnobs.MinimapSize.V = savedSize;
             Chat.Core.ChatWindow.EdgeThresh = savedEdge;
             Chat.Core.ChatWindow.EdgeVpW = savedVpW;

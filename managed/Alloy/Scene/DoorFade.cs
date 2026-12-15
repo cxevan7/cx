@@ -45,7 +45,6 @@ internal static unsafe class DoorFade
         public long ObjClock = -1, SceneClock = -1;
         public DbId[] DoorIds = new DbId[32];
         public int DoorCount;
-        public readonly int[] CacheIdxPlus1 = new int[SceneDb.MaxObjects];
         public DoorCacheEntry[] Cache = new DoorCacheEntry[32];
         public int CacheCount;
     }
@@ -104,7 +103,7 @@ internal static unsafe class DoorFade
             long afterMark = SceneDb.Objects.MarkAt(o);
             if (afterMark != oMark)
             {
-                int ci = st.CacheIdxPlus1[o] - 1;
+                int ci = RustHost.P17DbDoorCacheLookup(o);
                 if ((uint)ci < (uint)st.CacheCount)
                 {
                     st.Cache[ci].ObjMark = afterMark;
@@ -119,12 +118,28 @@ internal static unsafe class DoorFade
     {
         if (st.SceneVal != scene.Value)
         {
+            RustHost.P17DbDoorCacheReset(scene.Value);
+            st.CacheCount = 0;
+        }
+        else
+        {
             for (int k = 0; k < st.DoorCount; k++)
             {
-                int prevO = st.DoorIds[k].Index;
-                if ((uint)prevO < (uint)st.CacheIdxPlus1.Length) st.CacheIdxPlus1[prevO] = 0;
+                DbId prevId = st.DoorIds[k];
+                if (!SceneDb.Objects.Valid(prevId))
+                {
+                    int ci = RustHost.P17DbDoorCacheLookup(prevId.Index);
+                    int last = RustHost.P17DbDoorCacheActiveCount() - 1;
+                    if (ci >= 0 && RustHost.P17DbDoorCacheUntrack(prevId.Index))
+                    {
+                        if (ci < last && (uint)last < (uint)st.CacheCount)
+                            st.Cache[ci] = st.Cache[last];
+                        if ((uint)last < (uint)st.CacheCount)
+                            st.Cache[last] = default;
+                        st.CacheCount = RustHost.P17DbDoorCacheActiveCount();
+                    }
+                }
             }
-            st.CacheCount = 0;
         }
         int n = 0, mc = members.Count;
         for (int k = 0; k < mc; k++)
@@ -159,12 +174,17 @@ internal static unsafe class DoorFade
     private static bool CachedLocalBounds(DoorFadeState st, int o, long partsClockNow,
                                           out Vector3 lo, out Vector3 hi, out Vector3 pos, out Quaternion rot, out long oMark)
     {
-        int ci = st.CacheIdxPlus1[o] - 1;
+        int ci = RustHost.P17DbDoorCacheLookup(o);
         if (ci < 0)
         {
-            if (st.CacheCount == st.Cache.Length) Array.Resize(ref st.Cache, st.Cache.Length * 2);
-            ci = st.CacheCount++;
-            st.CacheIdxPlus1[o] = ci + 1;
+            ci = RustHost.P17DbDoorCacheTrack(o);
+            if (ci < 0)
+            {
+                oMark = SceneDb.Objects.MarkAt(o);
+                return LocalBounds(o, out lo, out hi, out pos, out rot);
+            }
+            if (ci >= st.Cache.Length) Array.Resize(ref st.Cache, Math.Max(ci + 1, st.Cache.Length * 2));
+            if (ci >= st.CacheCount) st.CacheCount = ci + 1;
             st.Cache[ci] = default;
         }
         ref DoorCacheEntry c = ref st.Cache[ci];
@@ -201,28 +221,32 @@ internal static unsafe class DoorFade
     }
 
     /// <summary>Object <paramref name="o"/>'s bounding box in its own unrotated frame (scaled, as
-    /// <c>Part::GetMinimumBoundingBox</c> computes <c>Gob+0x160..0x174</c>), plus its world position and
-    /// unit orientation from <c>ObjWorld</c> (falling back to <c>ObjPos</c>/<c>ObjRot</c>).</summary>
+    /// <c>Part::GetMinimumBoundingBox</c> computes <c>Gob+0x160..0x174</c>), plus its raw position and unit
+    /// orientation (<c>ObjPos</c>/<c>ObjRot</c>). <c>Scene::FadeDoors</c> @0x567990 reads raw <c>Gob+0xa8</c>
+    /// and <c>Gob+0xb4</c>, never <c>GetAdjustedPosition</c>/<c>GetAdjustedOrientation</c>: feeding a visual
+    /// transform's pitch/roll and translation into the vertical-door fade test permanently fades horizontal
+    /// trapdoors and ceiling hatches to <c>mindooralpha</c>, making them unclickable.</summary>
     internal static bool LocalBounds(int o, out Vector3 lo, out Vector3 hi, out Vector3 pos, out Quaternion rot)
     {
         lo = new Vector3(float.MaxValue);
         hi = new Vector3(float.MinValue);
-        if (Matrix4x4.Decompose(SceneDb.ObjWorld[o], out Vector3 sc, out Quaternion wRot, out Vector3 wPos)
-            && sc.X != 0f && sc.Y != 0f && sc.Z != 0f && wRot.LengthSquared() > 0f)
+        pos = SceneDb.ObjPos[o];
+        Quaternion q = SceneDb.ObjRot[o];
+        rot = q.LengthSquared() > 0f ? Quaternion.Normalize(q) : Quaternion.Identity;
+        int first = SceneDb.ObjPartFirst[o], count = SceneDb.ObjPartCount[o];
+        if (count <= 0) return false;
+        Matrix4x4 objWorld = SceneDb.ObjWorld[o];
+        Matrix4x4 worldToLocal;
+        if (Matrix4x4.Invert(objWorld, out Matrix4x4 invObj))
         {
-            pos = wPos;
-            rot = Quaternion.Normalize(wRot);
+            float s = DbAnim.ScaleOf(objWorld);
+            worldToLocal = s > 0f ? invObj * Matrix4x4.CreateScale(s) : invObj;
         }
         else
         {
-            pos = SceneDb.ObjPos[o];
-            Quaternion q = SceneDb.ObjRot[o];
-            rot = q.LengthSquared() > 0f ? Quaternion.Normalize(q) : Quaternion.Identity;
+            worldToLocal = Matrix4x4.CreateTranslation(-pos)
+                         * Matrix4x4.CreateFromQuaternion(Quaternion.Conjugate(rot));
         }
-        int first = SceneDb.ObjPartFirst[o], count = SceneDb.ObjPartCount[o];
-        if (count <= 0) return false;
-        Matrix4x4 worldToLocal = Matrix4x4.CreateTranslation(-pos)
-                               * Matrix4x4.CreateFromQuaternion(Quaternion.Conjugate(rot));
         byte lod = SceneDb.ObjLodShown[o];
         for (int p = first; p < first + count; p++)
         {
@@ -244,8 +268,8 @@ internal static unsafe class DoorFade
     }
 
     /// <summary>The engine's clamp, in its order: ceiling at 1 first, then the <c>mindooralpha</c> floor, so a
-    /// floor above 1 wins. Both branches of the original land here.</summary>
-    internal static float Clamp(float alpha, float floor) => MathF.Max(floor, MathF.Min(1f, alpha));
+    /// floor above 1 wins (NaN-safe in Rust).</summary>
+    internal static float Clamp(float alpha, float floor) => RustHost.P17DbDoorClamp(alpha, floor);
 
     /// <summary>One door object's new fade, into the two columns that carry it. The single writer on purpose:
     /// <see cref="SceneDb.HitObjFadeAlpha"/> is what the hit test gates a click on (<c>Gob::HitCheck</c>'s
@@ -302,43 +326,9 @@ internal static unsafe class DoorFade
         return len2 == 0f ? new Vector3(1f, 0f, 0f) : v * (1f / MathF.Sqrt(len2));
     }
 
-    // Outcode bits, in the order BoxIntersect @0x4b7f20 ORs them (0x467f20 disassembly, @0x4b7f20..0x4b7fbc).
-    private const int OutXLo = 0x20, OutXHi = 0x10, OutYLo = 0x08, OutYHi = 0x04, OutZLo = 0x02, OutZHi = 0x01;   // not-an-offset: the engine's own outcode bit values
-
-    /// <summary><c>BoxIntersect(A, B, min, max)</c> @0x4b7f20: which face of the box the segment A-&gt;B
-    /// enters. -1 when A is inside the box, 0 when the segment misses it, else 1..6 for -x, +x, -y, +y, -z,
-    /// +z. Cohen-Sutherland outcodes, a trivial reject on the shared bits, then one slab crossing per outcode
-    /// bit A carries, in x, y, z order -- the first crossing that lands inside the other two spans wins.</summary>
+    /// <summary><c>BoxIntersect(A, B, min, max)</c> @0x4b7f20: delegated to NaN-safe Rust <c>door_box_enter_face</c>.</summary>
     internal static int BoxEnterFace(Vector3 a, Vector3 b, Vector3 min, Vector3 max)
-    {
-        int ca = OutCode(a, min, max);
-        if (ca == 0) return -1;
-        if ((ca & OutCode(b, min, max)) != 0) return 0;
-        if ((ca & OutXLo) != 0 && Crosses(a.X, b.X, min.X, a, b, min, max, 0)) return 1;
-        if ((ca & OutXHi) != 0 && Crosses(a.X, b.X, max.X, a, b, min, max, 0)) return 2;
-        if ((ca & OutYLo) != 0 && Crosses(a.Y, b.Y, min.Y, a, b, min, max, 1)) return 3;
-        if ((ca & OutYHi) != 0 && Crosses(a.Y, b.Y, max.Y, a, b, min, max, 1)) return 4;
-        if ((ca & OutZLo) != 0 && Crosses(a.Z, b.Z, min.Z, a, b, min, max, 2)) return 5;
-        if ((ca & OutZHi) != 0 && Crosses(a.Z, b.Z, max.Z, a, b, min, max, 2)) return 6;
-        return 0;
-    }
-
-    private static int OutCode(Vector3 p, Vector3 min, Vector3 max)
-        => (p.X < min.X ? OutXLo : p.X > max.X ? OutXHi : 0)
-         | (p.Y < min.Y ? OutYLo : p.Y > max.Y ? OutYHi : 0)
-         | (p.Z < min.Z ? OutZLo : p.Z > max.Z ? OutZHi : 0);
-
-    /// <summary>Does the segment cross the <paramref name="axis"/> plane at <paramref name="plane"/> inside
-    /// the box's other two spans?</summary>
-    private static bool Crosses(float pa, float pb, float plane, Vector3 a, Vector3 b,
-                                Vector3 min, Vector3 max, int axis)
-    {
-        float t = (plane - pa) / (pb - pa);
-        Vector3 hit = a + (b - a) * t;
-        return (axis == 0 || (hit.X >= min.X && hit.X <= max.X))
-            && (axis == 1 || (hit.Y >= min.Y && hit.Y <= max.Y))
-            && (axis == 2 || (hit.Z >= min.Z && hit.Z <= max.Z));
-    }
+        => RustHost.P17DbDoorBoxEnterFace(a, b, min, max);
 
     /// <summary>Off-device (run-demo.sh): the fade integrator, the clamp and the face test. All three fail
     /// SILENTLY on the screen -- a wrong face normal picks the wrong side of the door, a wrong clamp order
@@ -472,6 +462,7 @@ internal static unsafe class DoorFade
 
         DbId door = default, behind = default, sideDoor = default, hiddenDoor = default, guiDoor = default;
         DbId staticTile = default, staticProp = default;
+        DbId vtCeilDoor = default, vtFloorDoor = default, vtPlaceable = default;
         float savedMin = HitTest.MinDoorAlpha;
         try
         {
@@ -558,12 +549,69 @@ internal static unsafe class DoorFade
             Tick(world, camSameSide, focus, 0.1f, 0.25f);
             check.Expect(SceneDb.Objects.MarkAt(door.Index) == objMark2 && SceneDb.Parts.MarkAt(dp) == partMark2,
                          "a settled opaque door emits no dirty marks");
+
+            // Visual-transformed doors (ceiling hatch pitched 90 deg and lifted to Z=3.5; floor trapdoor pitched 90 deg
+            // at Z=0.1) and a VT usable placeable: Scene::FadeDoors uses raw Gob+0xa8/Gob+0xb4 while HitTest casts
+            // against the visual-transformed PartWorld.
+            Quaternion pitch90 = Quaternion.CreateFromAxisAngle(Vector3.UnitX, MathF.PI * 0.5f);
+            Quaternion vtRot = yaw90 * pitch90;
+            vtCeilDoor = MakeObj(world, doorModel, new Vector3(10f, 10f, 0f), yaw90, 1f, visible: true,
+                                 worldPos: new Vector3(10f, 10f, 3.5f), worldRot: vtRot);
+            vtFloorDoor = MakeObj(world, doorModel, new Vector3(10f, -10f, 0f), yaw90, 1f, visible: true,
+                                  worldPos: new Vector3(10f, -10f, 0.1f), worldRot: vtRot);
+            vtPlaceable = MakeObj(world, propModel, new Vector3(10f, 20f, 0f), yaw90, 1f, visible: true,
+                                  worldPos: new Vector3(10f, 20f, 3.5f), worldRot: vtRot, worldScale: 1.5f);
+
+            int vcp = SceneDb.ObjPartFirst[vtCeilDoor.Index];
+            int vfp = SceneDb.ObjPartFirst[vtFloorDoor.Index];
+            bool okVtBounds = LocalBounds(vtCeilDoor.Index, out Vector3 vtMin, out Vector3 vtMax,
+                                          out Vector3 vtPos, out Quaternion vtOutRot);
+            check.Expect(okVtBounds
+                         && (vtMin - new Vector3(-1f, -0.1f, 0f)).Length() < 1e-4f
+                         && (vtMax - new Vector3(1f, 0.1f, 3f)).Length() < 1e-4f
+                         && (vtPos - new Vector3(10f, 10f, 0f)).Length() < 1e-4f
+                         && MathF.Abs(Quaternion.Dot(vtOutRot, yaw90)) > 0.9999f,
+                         "LocalBounds recovers unrotated gob-local bounds and raw ObjPos/ObjRot for a visual-transformed door");
+
+            // Basement ceiling hatch: player on floor below, camera above ceiling plane on same side of raw node.
+            Vector3 basementFocus = new(14f, 10f, 0f), basementCam = new(16f, 10f, 4.5f);
+            Tick(world, basementCam, basementFocus, 0.5f, 0.25f);
+            check.Expect(SceneDb.HitObjFadeAlpha[vtCeilDoor.Index] == 1f && SceneDb.PartFade[vcp] == 1f,
+                         "a horizontal ceiling-hatch VT door stays opaque when camera and focus share the raw node side");
+            HitQuery pickCeil = HitQuery.Pick(world, new Vector3(12f, 10f, 1.5f), new Vector3(11.5f, 10f, 5f));
+            check.Expect(HitTest.Cast(pickCeil, out HitResult rCeil) && rCeil.Obj == vtCeilDoor,
+                         "a pick ray aimed up at the visual-transformed ceiling hatch hits it");
+
+            // Opposite side of the raw node still fades like vanilla Scene::FadeDoors, and rotating back recovers it.
+            Tick(world, new Vector3(4f, 10f, 3f), basementFocus, 0.5f, 0.25f);
+            check.Expect(SceneDb.HitObjFadeAlpha[vtCeilDoor.Index] == 0.25f && SceneDb.PartFade[vcp] == 0.25f,
+                         "a VT door fades when camera and focus sit on opposite sides of its raw node");
+            Tick(world, basementCam, basementFocus, 0.5f, 0.25f);
+            check.Expect(SceneDb.HitObjFadeAlpha[vtCeilDoor.Index] == 1f && SceneDb.PartFade[vcp] == 1f,
+                         "rotating the camera back to the player side restores the VT door to opaque");
+
+            // Upstairs floor hatch: player standing beside it on the ground, camera looking down from above.
+            Vector3 floorFocus = new(14f, -10f, 0f), floorCam = new(16f, -10f, 4f);
+            Tick(world, floorCam, floorFocus, 0.5f, 0.25f);
+            check.Expect(SceneDb.HitObjFadeAlpha[vtFloorDoor.Index] == 1f && SceneDb.PartFade[vfp] == 1f,
+                         "a horizontal floor-hatch VT door stays opaque from above when camera and focus share the raw node side");
+            HitQuery pickFloor = HitQuery.Pick(world, new Vector3(11.5f, -10f, 3f), new Vector3(11.5f, -10f, -1f));
+            check.Expect(HitTest.Cast(pickFloor, out HitResult rFloor) && rFloor.Obj == vtFloorDoor,
+                         "a pick ray aimed down at the visual-transformed floor hatch hits it");
+
+            // Usable VT placeable: hit at its visual-transformed pose, missed at its untransformed node.
+            HitQuery pickPlc = HitQuery.Pick(world, new Vector3(10f, 20f, 6f), new Vector3(10f, 20f, 2f));
+            HitQuery missNode = HitQuery.Pick(world, new Vector3(10f, 20f, 1.5f), new Vector3(10f, 20f, -1f));
+            check.Expect(HitTest.Cast(pickPlc, out HitResult rPlc) && rPlc.Obj == vtPlaceable
+                         && (!HitTest.Cast(missNode, out HitResult rMiss) || rMiss.Obj != vtPlaceable),
+                         "a visual-transformed placeable picks at its transformed mesh pose and not at its raw node");
         }
         finally
         {
             HitTest.MinDoorAlpha = savedMin;
             FreeObj(door); FreeObj(behind); FreeObj(sideDoor); FreeObj(hiddenDoor); FreeObj(guiDoor);
             FreeObj(staticTile); FreeObj(staticProp);
+            FreeObj(vtCeilDoor); FreeObj(vtFloorDoor); FreeObj(vtPlaceable);
             SceneDb.SceneObjects[world.Index]?.Clear();
             SceneDb.SceneObjects[gui.Index]?.Clear();
             SceneDb.Scenes.Free(world);
@@ -575,7 +623,8 @@ internal static unsafe class DoorFade
     }
 
     private static DbId MakeObj(DbId scene, ModelDef model, Vector3 pos, Quaternion rot, float scale, bool visible,
-                                ObjFlag flags = ObjFlag.None, bool isStatic = false)
+                                ObjFlag flags = ObjFlag.None, bool isStatic = false,
+                                Vector3? worldPos = null, Quaternion? worldRot = null, float? worldScale = null)
     {
         DbId o = SceneDb.Objects.Alloc();
         int i = o.Index;
@@ -588,8 +637,9 @@ internal static unsafe class DoorFade
         SceneDb.ObjPos[i] = pos;
         SceneDb.ObjRot[i] = rot;
         SceneDb.ObjScale[i] = scale;
-        SceneDb.ObjWorld[i] = Matrix4x4.CreateScale(scale) * Matrix4x4.CreateFromQuaternion(rot)
-                            * Matrix4x4.CreateTranslation(pos);
+        SceneDb.ObjWorld[i] = Matrix4x4.CreateScale(worldScale ?? scale)
+                            * Matrix4x4.CreateFromQuaternion(worldRot ?? rot)
+                            * Matrix4x4.CreateTranslation(worldPos ?? pos);
         SceneDb.ObjVisible[i] = visible;
         DbId p = SceneDb.Parts.Alloc();
         int pi = p.Index;

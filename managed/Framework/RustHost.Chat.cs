@@ -253,7 +253,7 @@ public static unsafe partial class RustHost
     private static extern int cxrs_chat_store_choose_source(nint tIdx, long tellMark, nuint seen, nuint size, long written);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-    private static extern byte cxrs_chat_store_line_matches(uint channelMask, uint lineChannel, byte hasPid, uint filterPid, uint linePid, byte hasPin, byte recipMatches, byte senderMatches);
+    private static extern byte cxrs_chat_store_line_matches(uint channelMask, uint lineChannel, byte hasPid, uint filterPid, uint linePid, byte hasPin, byte hasRecip, byte recipMatches, byte hasSender, byte senderMatches);
 
     internal static int ChatStoreAdvanceRing(ref RustStoreRingState state)
     {
@@ -276,8 +276,8 @@ public static unsafe partial class RustHost
     internal static int ChatStoreChooseSource(int tIdx, long tellMark, int seen, int size, long written)
         => cxrs_chat_store_choose_source(tIdx, tellMark, (nuint)seen, (nuint)size, written);
 
-    internal static bool ChatStoreLineMatches(uint channelMask, uint lineChannel, bool hasPid, uint filterPid, uint linePid, bool hasPin, bool recipMatches, bool senderMatches)
-        => cxrs_chat_store_line_matches(channelMask, lineChannel, hasPid ? (byte)1 : (byte)0, filterPid, linePid, hasPin ? (byte)1 : (byte)0, recipMatches ? (byte)1 : (byte)0, senderMatches ? (byte)1 : (byte)0) != 0;
+    internal static bool ChatStoreLineMatches(uint channelMask, uint lineChannel, bool hasPid, uint filterPid, uint linePid, bool hasPin, bool hasRecip, bool recipMatches, bool hasSender, bool senderMatches)
+        => cxrs_chat_store_line_matches(channelMask, lineChannel, hasPid ? (byte)1 : (byte)0, filterPid, linePid, hasPin ? (byte)1 : (byte)0, hasRecip ? (byte)1 : (byte)0, recipMatches ? (byte)1 : (byte)0, hasSender ? (byte)1 : (byte)0, senderMatches ? (byte)1 : (byte)0) != 0;
 
     // ---- ColorRunParser + ChatAnim + ChatCommands + InputMarkup + Snippets ----
 
@@ -304,6 +304,12 @@ public static unsafe partial class RustHost
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern void cxrs_chat_parse_command_u16(char* src, nuint srcLen, RustParsedCommand* outCmd);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern byte cxrs_chat_parse_console_u16(char* src, nuint srcLen, uint* outStart, uint* outLen);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern byte cxrs_chat_run_console_utf8(byte* cmd, nuint cmdLen);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern void cxrs_chat_classify_markup_u16(char* src, nuint srcLen, byte* outCls, nuint outLen);
@@ -349,6 +355,25 @@ public static unsafe partial class RustHost
         fixed (char* sp = s)
             cxrs_chat_parse_command_u16(sp, (nuint)s.Length, &cmd);
         return cmd;
+    }
+
+    internal static bool ChatParseConsole(string s, out int cmdStart, out int cmdLen)
+    {
+        uint start = 0, len = 0;
+        fixed (char* sp = s)
+        {
+            byte hit = cxrs_chat_parse_console_u16(sp, (nuint)s.Length, &start, &len);
+            cmdStart = (int)start;
+            cmdLen = (int)len;
+            return hit != 0;
+        }
+    }
+
+    internal static bool ChatRunConsole(string cmd)
+    {
+        byte[] utf8 = cmd.Length == 0 ? Array.Empty<byte>() : Encoding.UTF8.GetBytes(cmd);
+        fixed (byte* p = utf8)
+            return cxrs_chat_run_console_utf8(p, (nuint)utf8.Length) != 0;
     }
 
     internal static void ChatClassifyMarkup(string text, Span<byte> cls)

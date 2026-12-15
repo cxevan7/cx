@@ -66,6 +66,9 @@ internal sealed unsafe partial class VkBackend
     /// (the pool's floor block stays): ~2-4 s in play so LoadArea's 200+ MiB upload burst does not stay pinned
     /// in host-visible RAM while walking.</summary>
     private const long StagingIdleSubmits = 120;
+    /// <summary>Maximum idle staging blocks destroyed per submit in <see cref="TrimStaging"/> so post-load
+    /// bulk <c>vkFreeMemory</c>/unmap bursts are paced across frames instead of stalling one frame.</summary>
+    private const int MaxTrimBlocksPerSubmit = 1;
     /// <summary>Each staged copy starts on this boundary: a BC block, a texel of every format, and the device's
     /// optimalBufferCopyOffsetAlignment floor.</summary>
     private const ulong UploadAlign = 16;
@@ -217,14 +220,18 @@ internal sealed unsafe partial class VkBackend
         return ok;
     }
 
-    /// <summary><paramref name="d"/> as Vulkan creates it, optimally tiled. A cube's layers are its faces, six per cube.</summary>
+    /// <summary><paramref name="d"/> as Vulkan creates it, optimally tiled. A cube's layers are its faces, six per cube.
+    /// Aliased images carry <c>VK_IMAGE_CREATE_ALIAS_BIT</c> so drivers (notably RADV GFX11 DCC) disable incompatible
+    /// compression and fast-clear metadata across differently-formatted lane members.</summary>
     private static VkImageCreateInfo ImageInfo(in ImageDesc d, void* next)
     {
         bool cube = d.Kind is ImageKind.Cube or ImageKind.CubeArray;
+        VkImageCreateFlags flags = cube ? VkImageCreateFlags.CubeCompatible : VkImageCreateFlags.None;
+        if (d.Alias != null) flags |= VkImageCreateFlags.Alias;
         return new VkImageCreateInfo
         {
             pNext = next, imageType = d.Kind == ImageKind.Tex3D ? VkImageType.Image3D : VkImageType.Image2D,
-            flags = cube ? VkImageCreateFlags.CubeCompatible : VkImageCreateFlags.None, format = Of(d.Fmt),
+            flags = flags, format = Of(d.Fmt),
             extent = new VkExtent3D { width = (uint)d.W, height = (uint)d.H, depth = d.Kind == ImageKind.Tex3D ? (uint)Math.Max(d.D, 1) : 1 },
             mipLevels = (uint)d.Mips, arrayLayers = (uint)(d.Kind == ImageKind.Tex3D ? 1 : cube ? d.Layers * 6 : d.Layers),
             samples = (VkSampleCountFlags)Math.Max(d.Samples, 1), tiling = VkImageTiling.Optimal,
@@ -556,18 +563,21 @@ internal sealed unsafe partial class VkBackend
         return true;
     }
 
-    /// <summary>Free the spare blocks unused for <see cref="StagingIdleSubmits"/> submits, so a load's high water goes
-    /// back to the pool's floor block once the loads stop.</summary>
+    /// <summary>Free spare blocks unused for <see cref="StagingIdleSubmits"/> submits, paced to at most
+    /// <see cref="MaxTrimBlocksPerSubmit"/> per submit so bulk <c>vkFreeMemory</c>/unmap bursts cannot hitch one frame.</summary>
     private void TrimStaging()
     {
         List<UploadBlock> spare = _upload.Spare;
-        for (int k = spare.Count - 1; k >= 0; k--)
+        int freed = 0;
+        for (int k = spare.Count - 1; k >= 0 && freed < MaxTrimBlocksPerSubmit; k--)
         {
             if (_submits - spare[k].At < StagingIdleSubmits || !Passed(spare[k].At)) continue;
             Vma.vmaDestroyBuffer(_vma, spare[k].Buffer, spare[k].Alloc);
             spare.RemoveAt(k);
+            freed++;
         }
-        TrimAsyncStaging();
+        if (freed == 0)
+            TrimAsyncStaging(MaxTrimBlocksPerSubmit);
     }
 
     /// <summary>The staging blocks held and their bytes: the pool's blocks as VMA counts them, plus the allocations of
@@ -661,7 +671,9 @@ internal sealed unsafe partial class VkBackend
         UploadState u = _upload;
         foreach (UploadBlock b in u.Blocks) { b.At = Next; u.Spare.Add(b); }
         u.Blocks.Clear();
+        long tTrim = System.Diagnostics.Stopwatch.GetTimestamp();
         TrimStaging();
+        _lastHold.Trim += System.Diagnostics.Stopwatch.GetTimestamp() - tTrim;
         u.Copies.Clear();
         u.Zero.Clear();
         u.Touched.Clear();

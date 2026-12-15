@@ -67,6 +67,7 @@ public sealed unsafe partial class WorkshopService : IExtenderService
         public long ShaderRetryNextTick;
         public bool WasInModule, WasAtMenu;
         public bool EngineTexRefreshAllPending;
+        public byte PendingVanillaPaletteMask;
         public readonly HashSet<string> PendingEngineTex = new(StringComparer.OrdinalIgnoreCase);
         public readonly byte[] HotReloadScratch = new byte[128 * 1024];
         public readonly List<HotReloadItem> ReloadBatch = new(64);
@@ -769,14 +770,10 @@ public sealed unsafe partial class WorkshopService : IExtenderService
                 TextRig.ReleaseFace(_s.ToastSmallPx, ToastFaceOwner);
             _s.ToastBodyPx = wantBody;
             _s.ToastSmallPx = wantSmall;
-            GlyphAtlas bodyFace = TextRig.Face(wantBody, ToastFaceOwner) ?? TextRig.Atlas;
-            int epAfterBody = TextRig.AtlasEpoch;
-            GlyphAtlas smallFace = TextRig.Face(wantSmall, ToastFaceOwner) ?? bodyFace;
-            if (TextRig.AtlasEpoch != epAfterBody)
-                bodyFace = TextRig.BakedFace(wantBody) ?? bodyFace;
+            TextRig.FacePair(wantBody, wantSmall, ToastFaceOwner, out GlyphAtlas? bodyFace, out GlyphAtlas? smallFace, out int toastEpoch);
             _s.ToastBodyFace = bodyFace;
             _s.ToastSmallFace = smallFace;
-            _s.ToastEpoch = TextRig.AtlasEpoch;
+            _s.ToastEpoch = toastEpoch;
         }
         GlyphAtlas? body = _s.ToastBodyFace ?? TextRig.Atlas;
         if (body == null) return;
@@ -842,14 +839,10 @@ public sealed unsafe partial class WorkshopService : IExtenderService
             TextRig.ReleaseFace(_s.SmallPx, FaceOwner);
         _s.FacePx = bodyPx;
         _s.SmallPx = smallPx;
-        GlyphAtlas body = TextRig.Face(_s.FacePx, FaceOwner) ?? TextRig.Atlas;
-        int epAfterBody = TextRig.AtlasEpoch;
-        GlyphAtlas small = TextRig.Face(_s.SmallPx, FaceOwner) ?? body;
-        if (TextRig.AtlasEpoch != epAfterBody)
-            body = TextRig.BakedFace(_s.FacePx) ?? body;
+        TextRig.FacePair(_s.FacePx, _s.SmallPx, FaceOwner, out GlyphAtlas? body, out GlyphAtlas? small, out int epoch);
         _s.BodyFace = body;
         _s.SmallFace = small;
-        _s.Epoch = TextRig.AtlasEpoch;
+        _s.Epoch = epoch;
     }
 
     private static void SyncRect(Window? w)
@@ -984,9 +977,16 @@ public sealed unsafe partial class WorkshopService : IExtenderService
         if (winOpen && Visible) Refit();
         if (!WorkshopKnobs.Enabled.Boot) return;
 
-        if ((_s.EngineTexRefreshAllPending || _s.PendingEngineTex.Count > 0) && !TexStream.InTransition)
+        if ((_s.EngineTexRefreshAllPending || _s.PendingEngineTex.Count > 0 || _s.PendingVanillaPaletteMask != 0) && !TexStream.InTransition)
         {
             if (Renderer.On) TexLoad.InvalidateAll();
+            else if (_s.PendingVanillaPaletteMask != 0)
+            {
+                byte mask = _s.PendingVanillaPaletteMask;
+                _s.PendingVanillaPaletteMask = 0;
+                if (ApplyVanillaPaletteMask(mask) > 0)
+                    _s.EngineTexRefreshAllPending = true;
+            }
             if ((_s.EngineTexRefreshAllPending || _s.PendingEngineTex.Count > RefreshAllEngineTexThreshold) && EngineFn.AurTextureRefreshAll != null)
             {
                 _s.EngineTexRefreshAllPending = false;
@@ -1163,7 +1163,30 @@ public sealed unsafe partial class WorkshopService : IExtenderService
             }
         }
 
-        bool wantEngineRefreshAll = fullRefresh || anyArchive || _s.ReloadTex.Count > RefreshAllEngineTexThreshold;
+        int palettesReloaded = 0;
+        if (fullRefresh || anyArchive || _s.ReloadTex.Count > 0)
+        {
+            if (alloyOn)
+            {
+                palettesReloaded = PltPalettes.ReloadMatching(_s.ReloadTex, fullRefresh || anyArchive);
+            }
+            else
+            {
+                byte palMask = (byte)PltPalettes.MatchingSlotsMask(_s.ReloadTex, fullRefresh || anyArchive, PltPalettes.Default);
+                if (palMask != 0)
+                {
+                    if (!TexStream.InTransition)
+                        palettesReloaded = ApplyVanillaPaletteMask(palMask);
+                    else
+                    {
+                        _s.PendingVanillaPaletteMask |= palMask;
+                        _s.EngineTexRefreshAllPending = true;
+                    }
+                }
+            }
+        }
+
+        bool wantEngineRefreshAll = fullRefresh || anyArchive || _s.ReloadTex.Count > RefreshAllEngineTexThreshold || (!alloyOn && palettesReloaded > 0);
         bool ranEngineRefreshAll = false;
         if (wantEngineRefreshAll)
         {
@@ -1237,7 +1260,7 @@ public sealed unsafe partial class WorkshopService : IExtenderService
         _ = GetSnapshot();
 
         _s.Log?.Info($"WorkshopService: hot-reload dispatched {_s.ReloadBatch.Count} item(s) "
-                   + $"(tex={_s.ReloadTex.Count}, mtr={_s.ReloadMtr.Count}, shd={_s.ReloadShd.Count}, "
+                   + $"(tex={_s.ReloadTex.Count}, plt={palettesReloaded}, mtr={_s.ReloadMtr.Count}, shd={_s.ReloadShd.Count}, "
                    + $"mdl={_s.ReloadMdl.Count}, swapped={modelsSwapped}, full={fullRefresh}, engAll={ranEngineRefreshAll})");
 
         if (WorkshopKnobs.DevReloadToast.V)
@@ -1272,6 +1295,24 @@ public sealed unsafe partial class WorkshopService : IExtenderService
                     $"{first.ResRef}.{first.Ext} ({first.PackageName}) +{_s.ReloadBatch.Count - 1} more{suffix}",
                     kind);
         }
+    }
+
+    private static int ApplyVanillaPaletteMask(byte mask)
+    {
+        if (mask == 0 || EngineFn.AurSetPalette == null) return 0;
+        int reloaded = 0;
+        byte* nameBuf = stackalloc byte[ShaderResource.ResRefBytes + 1];
+        for (int s = 0; s < PltPalettes.Slots; s++)
+        {
+            if ((mask & (1 << s)) == 0) continue;
+            string resref = PltPalettes.Default[s];
+            int len = Math.Min(resref.Length, ShaderResource.ResRefBytes);
+            for (int i = 0; i < len; i++) nameBuf[i] = (byte)resref[i];
+            nameBuf[len] = 0;
+            if (EngineFn.AurSetPalette(s, nameBuf) >= 0)
+                reloaded++;
+        }
+        return reloaded;
     }
 
     private static bool MatchesLoadedFont(string resref)
@@ -1342,11 +1383,9 @@ public sealed unsafe partial class WorkshopService : IExtenderService
             SyncKeyboardLocked(_s.HostWin);
             if (_s.Epoch != TextRig.AtlasEpoch)
             {
-                _s.BodyFace = TextRig.BakedFace(_s.FacePx) ?? TextRig.Atlas;
-                _s.SmallFace = TextRig.BakedFace(_s.SmallPx) ?? _s.BodyFace;
+                TextRig.BakedFacePair(_s.FacePx, _s.SmallPx, out _s.BodyFace, out _s.SmallFace, out _s.Epoch);
                 _s.Win.Body = _s.BodyFace;
                 _s.Win.Small = _s.SmallFace;
-                _s.Epoch = TextRig.AtlasEpoch;
                 _s.WinRelayoutDirty = true;
             }
             if (_s.WinRelayoutDirty)

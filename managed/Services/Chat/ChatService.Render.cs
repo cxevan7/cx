@@ -40,7 +40,7 @@ public sealed unsafe partial class ChatService
         // input through the window's delegates. The chatbox owns many sub-windows internally (ChatLayout), so it
         // stays one framework Window with a hit-test override (its UI extends outside any single rect -- channel
         // lists) and self-manages focus; WantsKeyboard is driven via KeyboardMode -> RequestKeyboard.
-        _uiWindow = NewSurfaces().Below;
+        _uiWindow = NewSurfaces(static () => ChatKnobs.BehindWindows.V).Below;
         VoiceMenu.Init(log, hooks);   // after the chat surfaces: the menu draws above the main chat window
         UiHost.AddChordConsumer(new SlashChord());   // "/" opens a command line
         log.Info("ChatService: registered as a framework Window (content-draw + routed input), \"/\" opens a command line");
@@ -48,17 +48,18 @@ public sealed unsafe partial class ChatService
 
     /// <summary>Registers the two framework Windows the chatbox draws and takes input through: the one above NUI for
     /// the chat windows set to draw there, first, and the one under NUI for the rest.</summary>
-    internal static (Window Below, Window Above) NewSurfaces()
+    internal static (Window Below, Window Above) NewSurfaces(Func<bool>? behindWindows = null)
     {
-        Window above = Surface(true);
-        return (Surface(false), above);
+        Window above = Surface(true, behindWindows);
+        return (Surface(false, behindWindows), above);
     }
 
     /// <summary>The framework Window for the chat windows on <paramref name="above"/>'s side of NUI: their draw, routed
     /// input, hit-test and open lists. The settings panel goes with the focused window's side.</summary>
-    private static Window Surface(bool above) => new(0, 0, 0, 0)
+    private static Window Surface(bool above, Func<bool>? behindWindows) => new(0, 0, 0, 0)
     {
         Focusable = false,
+        DropUnderGui = behindWindows,
         Layer = above ? UiLayer.AboveNui : UiLayer.BelowNui,
         DrawContent = above ? OnFrameAbove : OnFrame,
         OnMouseButton = OnMouseButton,
@@ -203,12 +204,13 @@ public sealed unsafe partial class ChatService
             // Re-bake edge: the sheet was re-baked (ui.typeface, a per-window face) -> every cached face is stale.
             if (TextRig.AtlasEpoch != _appliedEpoch)
             {
-                _appliedEpoch = TextRig.AtlasEpoch;
+                int nextEpoch = TextRig.AtlasEpoch;
                 if (_settings.Open)
                 {
-                    GlyphAtlas? body = TextRig.BakedFace(_panelPx) ?? TextRig.Atlas;
-                    _settings.SetFaces(body, TextRig.BakedFace(_panelSmallPx) ?? body);
+                    TextRig.BakedFacePair(_panelPx, _panelSmallPx, out GlyphAtlas? body, out GlyphAtlas? small, out nextEpoch);
+                    _settings.SetFaces(body, small);
                 }
+                _appliedEpoch = nextEpoch;
                 DirtyAll();
                 Rebuild();
             }
@@ -396,8 +398,7 @@ public sealed unsafe partial class ChatService
         if (_panelPx > 0f && _panelPx != bodyPx && _panelPx != smallPx) TextRig.ReleaseFace(_panelPx, SettingsFaceOwner);
         if (_panelSmallPx > 0f && _panelSmallPx != _panelPx && _panelSmallPx != bodyPx && _panelSmallPx != smallPx) TextRig.ReleaseFace(_panelSmallPx, SettingsFaceOwner);
         _panelPx = bodyPx; _panelSmallPx = smallPx;
-        body = TextRig.Face(_panelPx, SettingsFaceOwner) ?? TextRig.Atlas;
-        small = TextRig.Face(_panelSmallPx, SettingsFaceOwner) ?? body;
+        TextRig.FacePair(_panelPx, _panelSmallPx, SettingsFaceOwner, out body, out small, out _);
     }
 
     /// <summary>Reconcile every chat window's custom face under <see cref="WindowFaceOwner"/> and release stale ones. Cold.</summary>
@@ -469,19 +470,33 @@ public sealed unsafe partial class ChatService
         TypingSignal.Reset();               // session edge: drop the latch, never send (the connection is gone)
         KeyboardMode(false);                // drop any keyboard capture left from the old session
         _settings.Reset();                  // close + drop any half-owned press so no stray up gets eaten next session
-        if (_layout != null)
+        if (_layout != null) ResetLayoutForSession(_layout);
+    }
+
+    /// <summary>Reset per-session tab and window state across <paramref name="layout"/> at a module boundary:
+    /// clears stale session <see cref="Tab.PlayerId"/>s (while preserving <see cref="Tab.PinnedName"/>), unread
+    /// flags, scrollback, and channel memory so a recycled ID in the next session cannot leak into a pinned tab.
+    /// Idempotent and zero-alloc.</summary>
+    internal static void ResetLayoutForSession(ChatLayout layout)
+    {
+        ChatWindow[] wins = layout.Windows;
+        for (int wi = 0; wi < wins.Length; wi++)
         {
-            ChatWindow[] wins = _layout.Windows;
-            for (int wi = 0; wi < wins.Length; wi++)
+            ChatWindow w = wins[wi];
+            var wt = w.Tabs;
+            for (int ti = 0; ti < wt.Count; ti++)
             {
-                ChatWindow w = wins[wi];
-                var wt = w.Tabs; for (int ti = 0; ti < wt.Count; ti++) { wt[ti].ScrollPx = 0f; wt[ti].SendChannel = null; wt[ti].StickyChannel = Channel.Talk; }
-                w.SendChannel = Channel.Talk;
-                w.ClampSendChannel();
-                w.ChannelListOpen = false;
-                w.Dirty = true;
-                w.LastScroll = System.DateTime.MinValue;
+                wt[ti].ScrollPx = 0f;
+                wt[ti].PlayerId = null;
+                wt[ti].Unread = false;
+                wt[ti].SendChannel = null;
+                wt[ti].StickyChannel = Channel.Talk;
             }
+            w.SendChannel = Channel.Talk;
+            w.ClampSendChannel();
+            w.ChannelListOpen = false;
+            w.Dirty = true;
+            w.LastScroll = System.DateTime.MinValue;
         }
     }
 }
