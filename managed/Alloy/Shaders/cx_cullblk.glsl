@@ -12,6 +12,10 @@ layout(std140, binding = 3) uniform CxCull
     vec4 uPlanes[6];
     vec4 uFogOrigin;  // xyz = the player's feet, w = 1 radial from it, 0 = view depth (as the fog)
     vec4 uCullEye;    // xyz = this pass's eye; w unused
+    // The volumetric fog's cull terms (cx_alloy::cull::stage), zero where the ramp draws: the wall hides a ray keeping
+    // `share` of the bank past x + y / share metres from uFogOrigin; z = the bank is whole up to here above it,
+    // w = then thinning by e every this much.
+    vec4 uFogBank;
     vec2 uPyrSize;
     float uMaxLod;
     float uLodPx;
@@ -36,5 +40,10 @@ layout(std140, binding = 3) uniform CxCull
     float uHlodDist;
     // Small-prop clutter screen-radius cull threshold in pixels (0 = off).
     float uSmallPx;
+    // Effective GPU mesh LOD screen-diameter thresholds for characters (already divided by Lod.Bias; 0 = full detail).
+    float uCharLodPx1;
+    float uCharLodPx2;
+    // Non-zero keeps the player's own character parts (CullBox.hi.w bit 2) at LOD 0.
+    int uPlayerFull;
 };
 #endif

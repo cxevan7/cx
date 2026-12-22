@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text;
 using CX.Alloy.Db;
 using CX.Alloy.Mdl;
 using CX.Engine;
@@ -27,6 +28,16 @@ internal static unsafe class ModelFeed
     /// <summary>Split a cache key into the resref the containers know and the restype to ask for.</summary>
     private static ushort TypeOf(string resref, out string name)
     {
+        if (!string.IsNullOrEmpty(resref) && resref.Length <= 64)
+        {
+            Span<byte> buf = stackalloc byte[256];
+            int n = Encoding.UTF8.GetBytes(resref, buf);
+            if (RustHost.P18SaModelFeedSplitKey(buf[..n], out RustSaModelKeySplit sp))
+            {
+                name = sp.IsWok != 0 ? resref[..^WokSuffix.Length] : resref;
+                return sp.ResType;
+            }
+        }
         if (resref.EndsWith(WokSuffix, StringComparison.OrdinalIgnoreCase))
         { name = resref[..^WokSuffix.Length]; return WokResType; }
         name = resref;
@@ -420,5 +431,70 @@ internal static unsafe class ModelFeed
         Source? src = _source;
         if (src == null) { why = "the model source is not attached"; return null; }
         return ((IModelSource)src).Parse(token, out why);
+    }
+
+    /// <summary>Main thread: read and parse one <c>.mdl</c> resource straight from the engine's resource chain
+    /// without inserting it into <see cref="ModelCache"/> (used by <c>compileall*</c> batch compilation). When
+    /// <paramref name="asciiOnly"/> is true, binary payloads (first dword zero) are skipped without parsing.</summary>
+    internal static bool TryParseFresh(string resref, bool asciiOnly, out ModelDef? def, out bool skippedBinary, out string? why)
+    {
+        def = null;
+        skippedBinary = false;
+        Source? src = Current(out why);
+        if (src == null) return false;
+        object? tokObj = ((IModelSource)src).Locate(resref, out why);
+        if (tokObj is not Token t) return false;
+
+        ReadOnlySpan<byte> raw;
+        byte* nwsyncPtr = null;
+        byte[]? fallbackCopy = null;
+        try
+        {
+            if (t.EngineOnly)
+            {
+                fallbackCopy = ResLocate.EngineRead(t.Name, MdlExt);
+                if (fallbackCopy == null) { why = "engine read failed"; return false; }
+                raw = fallbackCopy;
+            }
+            else if (t.Loc.Kind == KindNwSync)
+            {
+                Span<byte> nm = stackalloc byte[t.Loc.Path.Length];
+                System.Text.Encoding.ASCII.GetBytes(t.Loc.Path, nm);
+                if (!NwSyncReader.TryRead(nm, t.Type, out nwsyncPtr, out int size, background: false))
+                {
+                    fallbackCopy = ResLocate.EngineRead(t.Name, MdlExt);
+                    if (fallbackCopy == null) { why = "NWSync and engine read failed"; return false; }
+                    raw = fallbackCopy;
+                }
+                else
+                {
+                    // Copy out of raw pointer without constructing a span directly from a raw pointer outside Framework.
+                    fallbackCopy = new byte[size];
+                    if (size > 0) Marshal.Copy((IntPtr)nwsyncPtr, fallbackCopy, 0, size);
+                    raw = fallbackCopy;
+                }
+            }
+            else if (!(_handles ??= new Handles()).Read(t.Loc, out raw, out why))
+            {
+                fallbackCopy = ResLocate.EngineRead(t.Name, MdlExt);
+                if (fallbackCopy == null) { why ??= "container and engine read failed"; return false; }
+                raw = fallbackCopy;
+            }
+
+            if (asciiOnly && raw.Length >= 4 && System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(raw) == 0)
+            {
+                skippedBinary = true;
+                return false;
+            }
+
+            bool prevSync = MtrFeed.SetThreadSyncHint(true);
+            try { def = MdlParser.Parse(raw, t.Name, out why); }
+            finally { MtrFeed.SetThreadSyncHint(prevSync); }
+            return def != null;
+        }
+        finally
+        {
+            if (nwsyncPtr != null) NativeMemory.Free(nwsyncPtr);
+        }
     }
 }

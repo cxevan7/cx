@@ -17,6 +17,9 @@ use cx_host::services::nui::scrollbars as nui_scrollbars;
 use cx_host::services::nui::scrollbars::{NoticeCb as ScrollNoticeCb};
 use cx_host::services::nui::widget as nui_widget;
 use cx_host::services::nui::widget::{NoticeCb as WidgetNoticeCb, RowSave, WidgetBox};
+use cx_host::services::nui::window_place as nui_window_place;
+use cx_host::services::nui::window_place::SnapRectsCb;
+use cx_core::nui::window_place::PlaceRect;
 
 use crate::host::services::{slice_or_empty, with_ffi_host_ctx};
 
@@ -403,6 +406,32 @@ pub extern "C" fn cxrs_nui_hit_armed() -> u8 {
     u8::from(nui_hit_test::armed())
 }
 
+// ---------------------------------------------------------------------------
+// NuiWindowPlace
+// ---------------------------------------------------------------------------
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_nui_place_init(
+    hooks: *mut HookManager,
+    frames: *mut FrameHost,
+    rects_cb: usize,
+) -> u8 {
+    let cb = unsafe { opt_fn::<SnapRectsCb>(rects_cb) };
+    unsafe { with_ffi_host_ctx(hooks, frames, |ctx| nui_window_place::init(ctx, cb)) }
+        .map(u8::from)
+        .unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_nui_place_placing() -> u8 {
+    u8::from(nui_window_place::placing())
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_nui_place_rects(out: *mut PlaceRect, cap: usize) -> usize {
+    unsafe { nui_window_place::window_rects(out, cap) }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cxrs_nui_hit_try_get(out_hit: *mut NuiHit) -> u8 {
     if out_hit.is_null() {
@@ -630,6 +659,48 @@ pub unsafe extern "C" fn cxrs_nui_spot_track() {
     unsafe { nui_hit_test::track_spots() };
 }
 
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_nui_hydration_rects(
+    out_rects: *mut cx_core::nui::hydration::LoadingRect,
+    cap: usize,
+) -> usize {
+    unsafe { cx_host::services::nui::hydration::loading_rects(out_rects, cap) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_nui_hydration_plan(
+    rect: *const cx_core::nui::hydration::LoadingRect,
+    scale: f32,
+    animate: u8,
+    out_fills: *mut cx_core::nui::hydration::OverlayFill,
+    cap: usize,
+) -> usize {
+    if rect.is_null() || out_fills.is_null() || cap == 0 {
+        return 0;
+    }
+    let r = unsafe { &*rect };
+    let out = unsafe { core::slice::from_raw_parts_mut(out_fills, cap) };
+    cx_core::nui::hydration::plan_loading_overlay(r, scale, animate != 0, out)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_nui_hydration_status(
+    out_active: *mut usize,
+    out_held: *mut u64,
+    out_overlay: *mut u64,
+) {
+    let (active, held, overlay) = cx_host::services::nui::hydration::status();
+    if !out_active.is_null() {
+        unsafe { *out_active = active };
+    }
+    if !out_held.is_null() {
+        unsafe { *out_held = held };
+    }
+    if !out_overlay.is_null() {
+        unsafe { *out_overlay = overlay };
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Miri-clean unit tests
 // ---------------------------------------------------------------------------
@@ -670,6 +741,18 @@ mod tests {
         assert_eq!(offset_of!(ColorPiece, length), 4);
         assert_eq!(offset_of!(ColorPiece, x), 8);
         assert_eq!(offset_of!(ColorPiece, color), 12);
+        assert_eq!(size_of::<cx_core::nui::hydration::LoadingRect>(), 20);
+        assert_eq!(offset_of!(cx_core::nui::hydration::LoadingRect, x), 0);
+        assert_eq!(offset_of!(cx_core::nui::hydration::LoadingRect, y), 4);
+        assert_eq!(offset_of!(cx_core::nui::hydration::LoadingRect, w), 8);
+        assert_eq!(offset_of!(cx_core::nui::hydration::LoadingRect, h), 12);
+        assert_eq!(offset_of!(cx_core::nui::hydration::LoadingRect, elapsed_ms), 16);
+        assert_eq!(size_of::<cx_core::nui::hydration::OverlayFill>(), 20);
+        assert_eq!(offset_of!(cx_core::nui::hydration::OverlayFill, x0), 0);
+        assert_eq!(offset_of!(cx_core::nui::hydration::OverlayFill, y0), 4);
+        assert_eq!(offset_of!(cx_core::nui::hydration::OverlayFill, x1), 8);
+        assert_eq!(offset_of!(cx_core::nui::hydration::OverlayFill, y1), 12);
+        assert_eq!(offset_of!(cx_core::nui::hydration::OverlayFill, alpha), 16);
     }
 
     #[test]

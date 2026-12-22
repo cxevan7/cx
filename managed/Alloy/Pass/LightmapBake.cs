@@ -113,11 +113,67 @@ internal static unsafe partial class LightmapBake
     /// <summary>The per-area "known differences" line went out with this area's first page.</summary>
     private static bool _knownLogged;
 
+    private sealed class EnrolEpochState
+    {
+        public int Gen = 1;
+        public int WinGen = 1;
+        public bool LastWinOn;
+        public Vector3 LastWinC;
+        public float LastWinRadius = float.NaN;
+    }
+    private static readonly EnrolEpochState _enrolEpoch = new();
+
+    private static void TouchEnrolEpoch() => _enrolEpoch.Gen++;
+
+    private static void SyncWinEpoch()
+    {
+        EnrolEpochState e = _enrolEpoch;
+        float radius = Lightmap.Window.V;
+        if (_win.On != e.LastWinOn || radius != e.LastWinRadius
+            || (_win.On && Vector3.DistanceSquared(_win.C, e.LastWinC) > 1e-4f))
+        {
+            e.LastWinOn = _win.On;
+            e.LastWinC = _win.C;
+            e.LastWinRadius = radius;
+            e.WinGen++;
+        }
+    }
+
+    internal static bool CanSkipEnrolBatch(int cachedGen, int cachedWinGen, bool cachedCanEnrol, bool anyUnenrolled)
+    {
+        bool canEnrol = Enabled && SetHash != 0 && !AreaAwaited;
+        if (cachedGen != _enrolEpoch.Gen || cachedCanEnrol != canEnrol) return false;
+        if (!anyUnenrolled || !canEnrol) return true;
+        SyncWinEpoch();
+        return cachedWinGen == _enrolEpoch.WinGen;
+    }
+
+    internal static void CaptureEnrolEpoch(out int gen, out int winGen, out bool canEnrol)
+    {
+        SyncWinEpoch();
+        gen = _enrolEpoch.Gen;
+        winGen = _enrolEpoch.WinGen;
+        canEnrol = Enabled && SetHash != 0 && !AreaAwaited;
+    }
+
+    internal static void SnapshotCensus(out long baked, out long noRect, out long refused, out long pending, out long landedUnbaked)
+    {
+        baked = _drewBaked; noRect = _drewNoRect; refused = _drewRefused;
+        pending = _drewPending; landedUnbaked = _drewLandedUnbaked;
+    }
+
+    internal static void AddCachedCensus(int baked, int noRect, int refused, int pending, int landedUnbaked)
+    {
+        _drewBaked += baked; _drewNoRect += noRect; _drewRefused += refused;
+        _drewPending += pending; _drewLandedUnbaked += landedUnbaked;
+    }
+
     internal static void Attach(ExtenderLog log)
     {
         _log = log;
         Array.Fill(_slotRect, -1);
         Array.Fill(_rec, -1f);
+        TouchEnrolEpoch();
         _cache.Attach(log);
     }
 
@@ -169,7 +225,7 @@ internal static unsafe partial class LightmapBake
         float s = density / MeshChart.AtlasTexelsPerUnit * MathF.Max(sx, 1e-3f) / (1 << halved);
         int rw = (int)MathF.Ceiling(w * s), rh = (int)MathF.Ceiling(h * s);
         if (rw > MaxRect || rh > MaxRect) { s *= (float)MaxRect / Math.Max(rw, rh); rw = (int)MathF.Ceiling(w * s); rh = (int)MathF.Ceiling(h * s); }
-        if (rw <= 0 || rh <= 0) { _slotRect[i] = -2; return; }
+        if (rw <= 0 || rh <= 0) { _slotRect[i] = -2; TouchEnrolEpoch(); return; }
         ulong key0 = BakeKey(content, model, c, r, density), key = Halve(key0, halved);
         LogKeySample(content, model, c, r, key);
         if (_byKey.TryGetValue(key, out int ri))
@@ -187,7 +243,7 @@ internal static unsafe partial class LightmapBake
                 s = density / MeshChart.AtlasTexelsPerUnit * MathF.Max(sx, 1e-3f) / (1 << halved);
                 rw = (int)MathF.Ceiling(w * s); rh = (int)MathF.Ceiling(h * s);
                 if (rw > MaxRect || rh > MaxRect) { s *= (float)MaxRect / Math.Max(rw, rh); rw = (int)MathF.Ceiling(w * s); rh = (int)MathF.Ceiling(h * s); }
-                if (rw <= 0 || rh <= 0) { _slotRect[i] = -2; return; }
+                if (rw <= 0 || rh <= 0) { _slotRect[i] = -2; TouchEnrolEpoch(); return; }
                 key = Halve(key0, halved);
                 if (_byKey.TryGetValue(key, out ri))
                 {
@@ -196,13 +252,14 @@ internal static unsafe partial class LightmapBake
                 }
             }
         }
-        if (_free.Count == 0 && _rectN == MaxRects) { _slotRect[i] = -2; _refused++; return; }
+        if (_free.Count == 0 && _rectN == MaxRects) { _slotRect[i] = -2; _refused++; TouchEnrolEpoch(); return; }
         ri = NewRect();
         _rects[ri] = new Rect { Key = key, Key0 = key0, Slot = i, Vao = vao, Item = item, Page = -1, W = rw, H = rh, S = s, C = c, R = r, State = RState.Packing, Content = content, Halved = halved, Tier = tier };
         (_owners[ri] ??= new List<int>(2)).Clear();
         _owners[ri]!.Add(i);
         _byKey[key] = ri;
         _slotRect[i] = ri;
+        TouchEnrolEpoch();
         _toPack.Add(ri); _newAt = _frame; if (_areaAdopted) _areaNew++;
         Enrolled(minted: true);
     }
@@ -210,6 +267,7 @@ internal static unsafe partial class LightmapBake
     private static void AttachSlot(int i, int ri)
     {
         _slotRect[i] = ri;
+        TouchEnrolEpoch();
         (_owners[ri] ??= new List<int>(2)).Add(i);
         if (_rects[ri].Slot < 0) _rects[ri].Slot = i;
         if (_rects[ri].State == RState.Landed) WriteRecord(i, ri);
@@ -228,6 +286,7 @@ internal static unsafe partial class LightmapBake
         if ((uint)i >= (uint)_slotRect.Length) return;
         int ri = _slotRect[i];
         _slotRect[i] = -1;
+        if (ri != -1) TouchEnrolEpoch();
         if (ri >= 0) Disown(ri, i);
         if (_rec[i * RecFloats] >= 0f) SetRecord(i, -1f, 0f, 0f, 0f, Pick.None);
     }
@@ -237,7 +296,7 @@ internal static unsafe partial class LightmapBake
     {
         if (queued) _pending--; _refused++;
         var o = _owners[ri];
-        if (o != null) { for (int k = 0; k < o.Count; k++) _slotRect[o[k]] = -1; o.Clear(); }
+        if (o != null && o.Count > 0) { for (int k = 0; k < o.Count; k++) _slotRect[o[k]] = -1; o.Clear(); TouchEnrolEpoch(); }
         Kill(ri);
     }
 
@@ -311,6 +370,7 @@ internal static unsafe partial class LightmapBake
         int o = i * RecFloats;
         _rec[o] = page; _rec[o + 1] = x; _rec[o + 2] = y; _rec[o + 3] = s;
         _rec[o + 4] = pick.L0; _rec[o + 5] = pick.L1; _rec[o + 6] = pick.L2; _rec[o + 7] = pick.L3;
+        TouchEnrolEpoch();
         if (i < _dirtyLo) _dirtyLo = i;
         if (i > _dirtyHi) _dirtyHi = i;
     }
@@ -340,6 +400,7 @@ internal static unsafe partial class LightmapBake
     private static void Land(int ri, bool hit)
     {
         _rects[ri].State = RState.Landed;
+        TouchEnrolEpoch();
         _landed++; if (hit) _landedHits++;
         if (Held && _firstLandT == 0) _firstLandT = Stopwatch.GetTimestamp();
         var o = _owners[ri];
@@ -356,7 +417,7 @@ internal static unsafe partial class LightmapBake
     /// <see cref="AreaSnap"/> reads a resident page back whole, off the same one-at-a-time fence.</summary>
     private static void QueueReadback(int page, int x0, int y0, int w, int h, List<int> rects)
     {
-        if (w * h * TexelBytes <= 0 || rects.Count == 0) return;
+        if (RustHost.P18PassLightLmValidateReadbackBytes(w, h) <= 0 || rects.Count == 0) return;
         VkQueueReadback(page, x0, y0, w, h);
         if (!_vkb.ReadQueued) return;
         _ux0 = x0; _uy0 = y0; _uw = w; _uh = h; _uPage = page;
@@ -445,11 +506,11 @@ internal static unsafe partial class LightmapBake
     private const long ReadCopyPerFrame = 4L << 20, HoldReadCopyPerFrame = 48L << 20;
 
     /// <summary>Pure: how far a sliced copy stands after one slice -- never past the total.</summary>
-    private static long SliceEnd(long done, long total, long per) => Math.Min(done + per, total);
+    private static long SliceEnd(long done, long total, long per) => RustHost.P18PassLightLmSliceEnd(done, total, per);
 
     /// <summary>One frame's share of a copy: the budget, whatever the union's size. Under the hold the backdrop
     /// hides a far bigger one.</summary>
-    private static long CopyPer(bool hold) => hold ? HoldReadCopyPerFrame : ReadCopyPerFrame;
+    private static long CopyPer(bool hold) => RustHost.P18PassLightLmCopyPer(hold);
 
     /// <summary>One frame's slice of the open map's copy; the last one unmaps and files the blob.</summary>
     private static void CopySlice()
@@ -493,7 +554,7 @@ internal static unsafe partial class LightmapBake
 
     /// <summary>Whether <paramref name="key"/> replaces the area's sample. Pure: first one in, then strictly
     /// lower keys.</summary>
-    private static bool KeySampleBeats(bool have, ulong held, ulong key) => !have || key < held;
+    private static bool KeySampleBeats(bool have, ulong held, ulong key) => RustHost.P18PassLightLmKeySampleBeats(have, held, key);
 
     private static void LogKeySample(ulong content, in Matrix4x4 m, Vector3 c, float r, ulong key)
     {
@@ -524,6 +585,7 @@ internal static unsafe partial class LightmapBake
     private const double AdoptBudgetMs = 2.0;
     private static void Adopt()
     {
+        if (_vkb.PagesClearFrame) return;
         long uploaded = 0, budget = Hold ? HoldAdoptBytesPerFrame : AdoptBytesPerFrame;
         long t0 = Held ? Stopwatch.GetTimestamp() : 0;
         long deadline = Hold ? long.MaxValue : Stopwatch.GetTimestamp() + (long)(AdoptBudgetMs * Stopwatch.Frequency / 1000.0);
@@ -539,6 +601,7 @@ internal static unsafe partial class LightmapBake
                 ref Rect r = ref _rects[ri];
                 if (union == null) { r.State = RState.Queued; _queuedAt = _frame; continue; }
                 CellOf(r, out int cx, out int cy, out int cw, out int ch);
+                if (r.Page >= Layers && !VkEnsurePages(r.Page + 1, exact: false)) { r.State = RState.Queued; _queuedAt = _frame; continue; }
                 int ux = x - Gutter, uy = y - Gutter;
                 uploaded += (long)cw * ch * TexelBytes;
                 VkUpload(union.Span, r.Page, cx, cy, cw, ch, ux, uy, uw, uh);
@@ -561,6 +624,8 @@ internal static unsafe partial class LightmapBake
         AreaForget();
         _areaHalve = 0; _refineAt = 0;
         Repack();
+        if (_areaEdge && _vkb.Layers > 0) _vkb.AreaEdgeHeldMib = (long)_vkb.Layers * PageMiB;
+        if (_vkb.Layers > 0) VkFreePages();
         _landed = _landedHits = _refused = _pastCap = _bakeSkips = _uncached = 0; _pageMs = 0; _pageMsN = 0;
         _logLeft = LogCap; _knownLogged = false; _keyReported = false; _keyHave = false; _keyKey = 0;
         // CX-56: _loadArmed is deliberately untouched -- it says the CURRENT area's lights are all spawned,
@@ -616,7 +681,7 @@ internal static unsafe partial class LightmapBake
         Span<int> per = stackalloc int[MaxTiers]; per.Clear();
         for (int ri = 0; ri < _rectN; ri++) if (_rects[ri].State == RState.Landed) per[_rects[ri].Tier]++;
         int fine = 0, basePages = 0;
-        for (int p = 0; p < Layers; p++)
+        for (int p = 0; p < PagesUsed; p++)
         {
             byte cls = cxrs_lm_packer_page_class(_packer, p);
             if (cls == ClassFine) fine++; else if (cls == ClassBase) basePages++;

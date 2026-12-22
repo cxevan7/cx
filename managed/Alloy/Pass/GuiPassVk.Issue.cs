@@ -12,27 +12,6 @@ namespace CX.Alloy;
 
 internal static unsafe partial class GuiPassVk
 {
-    /// <summary>What the recorded run has bound since its render pass began, so a draw re-records only what changed.</summary>
-    private struct Bound
-    {
-        public PipelineId Pipe;
-        public GuiVkProg? Prog;
-        public BufferId Vtx, Idx;
-        public DepthState Depth;
-        public RasterState Raster;
-        public int Loose, Tex, EnvTex, ConAt;
-        public bool StateSet;
-    }
-
-    /// <summary>The render pass being recorded: which image pair it writes and at what size, and whether a draw has
-    /// gone into it (a pass with none is dropped rather than submitted empty).</summary>
-    private struct Pass
-    {
-        public bool Open;
-        public ImageId Colour, Depth;
-        public int W, H;
-    }
-
     /// <summary>The GUI's buffers sized and filled for this flush: the records and bone palettes in one storage
     /// buffer, the stream vertices and indices in their own. False (logged) when the device refused one.</summary>
     private static bool Stage(VkBackend vk, ExtenderLog log)
@@ -42,12 +21,10 @@ internal static unsafe partial class GuiPassVk
         long bones = (long)GuiCapture.SkinN * GuiCapture.BoneFloats * sizeof(float);
         long looseNeed = Math.Min(LooseMax, Math.Max(LooseInit, Math.Max((long)s.ArenaNeed, (long)(GuiCapture.Con.N + GuiCapture.LayerN + 4) * 512)));
         // the whole-word lengths the uploads below write, not the staged counts: a recorded update is words
-        bool ok = Grow(vk, ref s.Recs, ref s.RecCap, Math.Max(rec + bones, 64), BufferUse.Storage, "vk gui records", log)
+        return Grow(vk, ref s.Recs, ref s.RecCap, Math.Max(rec + bones, 64), BufferUse.Storage, "vk gui records", log)
             && Grow(vk, ref s.Vtx, ref s.VtxCap, Math.Max(VtxBytes, 64), BufferUse.Vertex, "vk gui stream vertices", log)
             && Grow(vk, ref s.Idx, ref s.IdxCap, Math.Max(IdxBytes, 64), BufferUse.Index, "vk gui stream indices", log)
             && Grow(vk, ref s.Loose, ref s.LooseCap, looseNeed, BufferUse.Uniform, "vk gui loose arena", log);
-        if (ok && s.Arena.Length < s.LooseCap) s.Arena = new byte[(int)s.LooseCap];
-        return ok;
     }
 
     /// <summary>The stream vertex and index bytes this flush uploads, each rounded up to a whole word.</summary>
@@ -60,18 +37,18 @@ internal static unsafe partial class GuiPassVk
         GuiVkState s = _s;
         int rec = GuiCapture.DrawN * GuiCapture.RecFloats * sizeof(float);
         int bones = GuiCapture.SkinN * GuiCapture.BoneFloats * sizeof(float);
-        if (rec > 0)
-        {
-            ReadOnlySpan<byte> recBytes = s.RecStageN == GuiCapture.DrawN
-                ? MemoryMarshal.AsBytes(s.RecStage.AsSpan(0, GuiCapture.DrawN))
-                : MemoryMarshal.AsBytes(GuiCapture.Records.AsSpan(0, GuiCapture.DrawN));
-            cl.UpdateBuffer(s.Recs, 0, recBytes);
-        }
+        if (rec > 0) cl.UpdateBuffer(s.Recs, 0, RecBytes());
         if (bones > 0) cl.UpdateBuffer(s.Recs, rec, MemoryMarshal.AsBytes(GuiCapture.Bones.AsSpan(0, GuiCapture.SkinN)));
         if (GuiCapture.VtxN > 0) cl.UpdateBuffer(s.Vtx, 0, GuiCapture.Vtx.AsSpan(0, VtxBytes));
         if (GuiCapture.IdxN > 0) cl.UpdateBuffer(s.Idx, 0, MemoryMarshal.AsBytes(GuiCapture.Idx.AsSpan(0, IdxBytes / sizeof(ushort))));
         if (GuiCapture.Con.N > 0 && s.Dev != null) ContentRows(s.Dev, cl, log);
     }
+
+    /// <summary>This flush's records as the GPU reads them: the stamped stage when it holds every draw, else the capture's.</summary>
+    private static ReadOnlySpan<byte> RecBytes()
+        => _s.RecStageN == GuiCapture.DrawN
+            ? MemoryMarshal.AsBytes(_s.RecStage.AsSpan(0, GuiCapture.DrawN))
+            : MemoryMarshal.AsBytes(GuiCapture.Records.AsSpan(0, GuiCapture.DrawN));
 
     /// <summary>Copy captured GPU records into <see cref="GuiVkState.RecStage"/> and stamp bindless texture slots for
     /// diffuse (<c>R10.W</c>) and env (<c>R12.W</c>) sampling so draws skip per-texture set-0 rebinds.</summary>
@@ -113,7 +90,7 @@ internal static unsafe partial class GuiPassVk
     private static uint BindlessSlot(VkBackend vk, GuiVkState s, int tex, ExtenderLog log)
     {
         if (tex == 0) return s.StandInIdx;
-        if (NuiModelDoll.OfTexture((uint)tex) != null || !ViewImage(tex).IsNull || !TextAtlas.VkImage(tex).IsNull) return 0;
+        if (NuiModelDoll.OfTexture((uint)tex) != null || !TextAtlas.VkImage(tex).IsNull) return 0;
         uint idx = VkTextures.Index(tex);
         if (idx != 0) return idx;
         if (MirrorEngine(vk, tex, log)) idx = VkTextures.Index(tex);
@@ -127,9 +104,199 @@ internal static unsafe partial class GuiPassVk
         return false;
     }
 
+    /// <summary>A grown-by-doubling array the Rust list reuses, at least <paramref name="n"/> long, keeping what it held.</summary>
+    private static void Room<T>(ref T[] a, int n)
+    {
+        if (a.Length < n) Array.Resize(ref a, Math.Max(n, Math.Max(a.Length * 2, 64)));
+    }
+
+    /// <summary>The capture's layers <paramref name="from"/>..<paramref name="to"/> as the Rust pass reads them, once
+    /// per flush: each layer's model view resolved first (so no view target is remade after a draw named it), then
+    /// every draw of a layer that draws, with its geometry, programs, textures and flags. Programs a draw needs are
+    /// built here, as the C# recorder built them on first ask.</summary>
+    private static void Fill(VkBackend vk, int from, int to, ExtenderLog log)
+    {
+        GuiVkState s = _s;
+        Room(ref s.Layers, GuiCapture.LayerN);
+        Room(ref s.Draws, GuiCapture.DrawN);
+        s.MapN = 0;
+        uint target = uint.MaxValue;
+        int view = RustHost.GuiViewScreen;
+        for (int li = from; li < to; li++)
+        {
+            ref GuiCapture.Layer l = ref GuiCapture.Layers[li];
+            if (l.Target != target)
+            {
+                target = l.Target;
+                view = RustHost.GuiViewScreen;
+                if (target != 0)
+                {
+                    // A released view's texture may be a reused GL name: draw nothing into it.
+                    NuiModelDoll.ModelSlot? owner = NuiModelDoll.OfTexture(target);
+                    view = owner == null || ViewOf(vk, target, l.W, l.H, log).Colour.IsNull ? RustHost.GuiViewReleased : owner.Index;
+                }
+            }
+            s.Layers[li] = new RustAlloyGuiLayer
+            {
+                X = l.X, Y = l.Y, W = l.W, H = l.H, SX = l.SX, SY = l.SY, SW = l.SW, SH = l.SH, First = l.First, Count = l.Count,
+                Near = l.Near, Far = l.Far, Target = l.Target, View = view, Clear = (byte)(l.Clear ? 1 : 0),
+            };
+        }
+        bool wantCover = false;
+        bool boot = Renderer.ModelMaterials.Boot;
+        bool cover = ModelSamples(Renderer.A2c.V, vk.Caps.MaxSamples) >= 2;
+        for (int li = from; li < to; li++)
+        {
+            ref RustAlloyGuiLayer l = ref s.Layers[li];
+            if (l.View == RustHost.GuiViewReleased || l.Count == 0 || l.W <= 0 || l.H <= 0) continue;
+            bool model = l.View >= 0 && boot;
+            for (int di = l.First; di < l.First + l.Count; di++)
+            {
+                FillDraw(vk, di, model, log);
+                wantCover |= model && cover && IsCoverage(in GuiCapture.Draws[di]);
+            }
+        }
+        if (wantCover && !s.CoverTried)
+        {
+            s.CoverTried = true;
+            LoadStage(vk, RustHost.GuiProgCoverSeed, "cx_fullscreen_v.glsl", "cx_a2cseed_f.glsl", CoverSeedUnits, "model coverage seed",
+                      false, log, out _, out _, out _);
+            LoadStage(vk, RustHost.GuiProgCoverResolve, "cx_fullscreen_v.glsl", "cx_mvcover_f.glsl", EmptyUnits, "model coverage resolve",
+                      false, log, out _, out _, out _);
+        }
+    }
+
+    /// <summary>Draw <paramref name="di"/> resolved for the Rust pass: what GL state the capture holds as flags, the
+    /// buffers its geometry is in, the content program it runs and the weighted variants it may take in a model view,
+    /// and the images its texture, environment map and material units mean.</summary>
+    private static void FillDraw(VkBackend vk, int di, bool model, ExtenderLog log)
+    {
+        GuiVkState s = _s;
+        ref GuiCapture.Draw d = ref GuiCapture.Draws[di];
+        ref RustAlloyGuiDraw o = ref s.Draws[di];
+        o = default;
+        o.Prog = o.Front = o.Accum = RustHost.GuiNoProg;
+        o.MapsAt = -1;
+        uint flags = (d.Indexed ? RustHost.GuiIndexed : 0) | (d.Blend ? RustHost.GuiBlend : 0)
+                   | (d.DepthTest ? RustHost.GuiDepthTest : 0) | (d.DepthWrite ? RustHost.GuiDepthWrite : 0)
+                   | (d.Cull ? RustHost.GuiCull : 0) | (d.Arena ? RustHost.GuiArena : 0)
+                   | (d.Content != 0 ? RustHost.GuiContent : 0) | (d.ModelCoverage ? RustHost.GuiModelCoverage : 0)
+                   | (d.ModelClass == AlloyClass.Blended ? RustHost.GuiBlended : 0)
+                   | (d.ModelClass == AlloyClass.Cutout ? RustHost.GuiCutout : 0);
+        int recFlags = (uint)di < (uint)s.RecStageN ? (int)s.RecStage[di].Misc.X : 0;
+        if (d.Arena)
+        {
+            // CX-120: a DB draw's geometry is the mesh arena's, so Vulkan binds that layout's buffers. Nothing
+            // else changes: the record, the storage buffer and the per-rect viewport are the captured path's.
+            if ((uint)d.ArenaFmt < MeshArena.Formats)
+            {
+                o.Layout = s.ArenaLayout[d.ArenaFmt];
+                o.Vtx = MeshArena.VkVbo((MeshArena.Fmt)d.ArenaFmt);
+                o.Idx = MeshArena.VkEbo;
+            }
+        }
+        else if (d.Stream) { o.Layout = StreamLayout(vk, d.Format, d.Stride, log); o.Vtx = s.Vtx; o.Idx = s.Idx; }
+        o.Count = d.Count;
+        o.First = d.Indexed ? (int)(d.Offset / sizeof(ushort)) : (int)d.Offset;
+        o.BaseVertex = d.BaseVertex;
+        o.ConAt = d.ConAt;
+        if (d.ConAt >= 0)
+        {
+            ref GuiCapture.ConDraw c = ref GuiCapture.Con.Draws[d.ConAt];
+            o.Row = c.Row;
+            o.Slots = c.Slots;
+        }
+        o.TexName = d.Tex;
+        o.EnvName = d.EnvTex;
+        o.Prim = d.Prim;
+        o.Src = d.Src;
+        o.Dst = d.Dst;
+        o.ModelZ = d.ModelZ;
+        o.Discard = AlloyClasses.Discard((int)d.ModelClass);
+        GuiContent.VkPair? pair = d.Content == 0 ? null : ContentProgram(vk, d.Content, d.ConAt, log, d.Arena && model);
+        if (pair != null)
+        {
+            o.Prog = pair.Id;
+            if (pair.Twin != null) flags |= RustHost.GuiTwin;
+        }
+        if (HostedAlpha(in d))
+        {
+            int feat = GuiCapture.Con.Draws[d.ConAt].Feat;
+            if (Issue.BlendedAlphaHost(true, feat) && ContentPrograms.HasDeferred(feat)
+                && Issue.SplitsSolid(0, true, false, DrawRecipe.BlendSrcAlpha, DrawRecipe.BlendInvSrcAlpha))
+                flags |= RustHost.GuiSplit;
+        }
+        if (model && SortedAlpha(in d) && CanAccumulate(vk, in d, pair, log, out GuiContent.VkPair? variants))
+        {
+            flags |= RustHost.GuiAccumOk;
+            o.Front = variants!.Front;
+            o.Accum = variants.Accum;
+        }
+        // the pass binds the stand-in where a draw samples through its bindless slot; the images are resolved
+        // either way, as the draw may fall back to a program that samples them
+        if ((recFlags & FlagBindlessTex) != 0) flags |= RustHost.GuiBindlessTex;
+        if ((recFlags & FlagBindlessEnv) != 0) flags |= RustHost.GuiBindlessEnv;
+        o.Tex = Texture(s, d.Tex);
+        o.Env = Texture(s, d.EnvTex);
+        if (d.Content != 0 && d.ConAt >= 0)
+        {
+            Room(ref s.Maps, s.MapN + RustHost.GuiMaps);
+            o.MapsAt = s.MapN;
+            for (int unit = 1; unit <= RustHost.GuiMaps; unit++) s.Maps[s.MapN++] = Map(s, in d, unit);
+        }
+        Vector4 colour = GuiCapture.Records[di].Colour;
+        bool gamma = !PostChain.GammaOff();
+        o.R = GuiContent.Lin(colour.X, gamma);
+        o.G = GuiContent.Lin(colour.Y, gamma);
+        o.B = GuiContent.Lin(colour.Z, gamma);
+        o.A = colour.W;
+        o.Flags = flags;
+    }
+
+    /// <summary>The Rust pass's frame: the screen this flush lands in, the buffers and stand-ins it binds, the
+    /// flush-wide terms its programs read, and each model view's targets. False = the pass refused it (logged by Rust).</summary>
+    private static bool BeginFrame(VkBackend vk, ImageId screen)
+    {
+        GuiVkState s = _s;
+        float* bg = stackalloc float[4];
+        for (int k = 0; k < RustHost.GuiMaxViews; k++)
+        {
+            ref RustAlloyGuiView t = ref s.ViewTerms[k];
+            View v = s.Views[k < s.Views.Length ? k : 0];
+            NuiModelDoll.ModelSlot? slot = k < s.Views.Length ? NuiModelDoll.OfTexture(v.Tex) : null;
+            bg[0] = bg[1] = bg[2] = 0f;
+            bg[3] = 1f;
+            if (slot != null) NuiModelDoll.Background(slot, bg);
+            t = k < s.Views.Length
+                ? new RustAlloyGuiView
+                {
+                    Colour = v.Colour, Depth = v.Depth, Black = v.Black, White = v.White, W = v.W, H = v.H, Tex = v.Tex,
+                    Closed = (byte)(slot == null ? 1 : 0), BgR = bg[0], BgG = bg[1], BgB = bg[2], BgA = bg[3],
+                }
+                : default;
+        }
+        var f = new RustAlloyGuiFrame
+        {
+            Screen = screen, Depth = s.Depth, W = s.W, H = s.H, Loose = s.Loose, LooseCap = (int)s.LooseCap, UniformAlign = vk.UniformAlign,
+            Recs = s.Recs, ConRows = s.ConRows, ConBytes = s.ConSentN,
+            StandIn = s.StandIn, MapStandIn = s.MapStandIn, StandInCube = s.StandInCube, Palette = s.Palette,
+            Linear = s.Linear, Nearest = s.Nearest,
+            EngineBytes = AlloyRenderer.EngineBytes, BoneStart = GuiCapture.DrawN * (GuiCapture.RecFloats / 4),
+            TimeOfDay = AlloyRenderer.TimeOfDay, CoverCut = CoverageLayer.Cut,
+            A2c = Renderer.A2c.V, MaxSamples = vk.Caps.MaxSamples,
+            Gamma = (byte)(PostChain.GammaOff() ? 0 : 1), Boot = (byte)(Renderer.ModelMaterials.Boot ? 1 : 0),
+            Armed = (byte)(CoverageLayer.Armed ? 1 : 0), OrderFree = (byte)(OitPass.OrderFree ? 1 : 0),
+            ScreenFmt = (byte)(vk.DescOf(screen, out ImageDesc sd) ? sd.Fmt : ViewFormat),
+        };
+        ReadOnlySpan<byte> engine = AlloyRenderer.EngineBlockBytes(in AlloyRenderer.EngineBlockStaged());
+        fixed (RustAlloyGuiView* views = s.ViewTerms)
+        fixed (byte* e = engine)
+            return RustHost.cxrs_alloy_gui_begin(vk.Handle, &f, views, (nuint)s.ViewTerms.Length, e, (nuint)engine.Length) == RustHost.PassReady;
+    }
+
     /// <summary>The engine's swallowed frame clear when this flush owes it, in its own clear colour and unscissored,
     /// ahead of everything the flush draws. False = there is no screen or depth to draw into, and the flush refuses.</summary>
-    private static bool FrameClear(VkBackend vk, CommandList cl)
+    private static bool FrameClear(VkBackend vk, CommandList cl, ExtenderLog log)
     {
         GuiVkState s = _s;
         ImageId screen = s.Into.IsNull ? vk.Screen() : s.Into;
@@ -137,264 +304,90 @@ internal static unsafe partial class GuiPassVk
         if (!s.ClearOwed) return true;
         s.ClearOwed = false;
         float[] c = ScreenOwner.ClearRgba;
-        var pass = new Pass();
-        var b = new Bound();
-        Open(cl, ref pass, ref b, screen, s.Depth, s.W, s.H, true, true, s.Black ? Zero : new Vector4(c[0], c[1], c[2], c[3]));
-        Close(cl, ref pass);
-        return true;
+        float* rgba = stackalloc float[4];
+        rgba[0] = s.Black ? 0f : c[0];
+        rgba[1] = s.Black ? 0f : c[1];
+        rgba[2] = s.Black ? 0f : c[2];
+        rgba[3] = s.Black ? 1f : c[3];
+        RustAlloyGuiOut o;
+        RustHost.cxrs_alloy_gui_clear(vk.Handle, rgba, &o);
+        return Took(cl, in o, log);
     }
 
-    /// <summary>Layers <paramref name="from"/>..<paramref name="to"/> recorded into <paramref name="cl"/>, in capture
-    /// order: one render pass per run of layers sharing a target, split again where a layer clears the depth. The
-    /// model-view solve draws its run twice into scratch images and resolves. False = the flush refuses.</summary>
+    /// <summary>Layers <paramref name="from"/>..<paramref name="to"/> recorded by the Rust pass into
+    /// <paramref name="cl"/>, in capture order: one render pass per run of layers sharing a target, split again where a
+    /// layer clears the depth, a model view's run solved, cut out at two samples and accumulated where it asks.
+    /// False = the flush refuses.</summary>
     private static bool Record(VkBackend vk, CommandList cl, int from, int to, ExtenderLog log)
     {
         GuiVkState s = _s;
         ImageId screen = s.Into.IsNull ? vk.Screen() : s.Into;
         if (screen.IsNull || s.Depth.IsNull) return false;
-        var pass = new Pass();
-        var b = new Bound();
-        bool gamma = !PostChain.GammaOff();
-        // No target yet, which 0 does NOT mean here: 0 is the screen, so the first layer must open its pass. GL
-        // binds the base framebuffer before the loop instead, which is why its own latch starts at 0.
-        uint curTarget = uint.MaxValue;
-        bool released = false;
-        int li = from, solve = 0, runStart = 0, runEnd = 0;
-        while (li < to || solve != 0)
+        RustAlloyGuiOut o;
+        fixed (RustAlloyGuiLayer* layers = s.Layers)
+        fixed (RustAlloyGuiDraw* draws = s.Draws)
+        fixed (RustAlloyGuiBind* maps = s.Maps)
+        fixed (byte* recs = RecBytes())
         {
-            if (solve != 0 && li == runEnd)
+            var a = new RustAlloyGuiArrays
             {
-                ref GuiCapture.Layer last = ref GuiCapture.Layers[runStart];
-                View v = ViewOf(vk, curTarget, last.W, last.H, log);
-                if (solve == 1)
-                {
-                    solve = 2; li = runStart;
-                    Open(cl, ref pass, ref b, v.White, v.Depth, last.W, last.H, true, true, One);
-                    v.Solved = true;
-                }
-                else
-                {
-                    solve = 0;
-                    Open(cl, ref pass, ref b, v.Colour, v.Depth, last.W, last.H, true, true, Background(curTarget));
-                    v.Drawn = true;
-                    Resolve(cl, ref pass, ref b, v, last.W, last.H, curTarget, log);
-                    curTarget = uint.MaxValue;
-                    if (li >= to) break;
-                }
-                continue;
-            }
-            ref GuiCapture.Layer l = ref GuiCapture.Layers[li++];
-            bool reopen = l.Clear;
-            if (l.Target != curTarget)
-            {
-                curTarget = l.Target;
-                NuiModelDoll.ModelSlot? owner = NuiModelDoll.OfTexture(curTarget);
-                // A released view's texture may be a reused GL name: draw nothing into it.
-                released = curTarget != 0 && owner == null;
-                if (released) continue;
-                if (curTarget != 0)
-                {
-                    View v = ViewOf(vk, curTarget, l.W, l.H, log);
-                    if (v.Colour.IsNull) { released = true; continue; }
-                    bool wanted = s.Solve != null && GuiModelSolve.Wanted(li - 1, to, owner, out runEnd);
-                    if (wanted)
-                    {
-                        solve = 1; runStart = li - 1;
-                        Open(cl, ref pass, ref b, v.Black, v.Depth, l.W, l.H, true, true, Zero);
-                    }
-                    else
-                    {
-                        Open(cl, ref pass, ref b, v.Colour, v.Depth, l.W, l.H, true, true, Background(curTarget));
-                        v.Drawn = true;
-                    }
-                }
-                // A screen pass clears the depth only where the layer asks, as GL's loop does; a model view's own
-                // depth is cleared with its colour above.
-                else Open(cl, ref pass, ref b, screen, s.Depth, s.W, s.H, l.Clear, false);
-                reopen = false;
-            }
-            else if (released) continue;
-            // The run's depth clear rides on its FIRST view, drawn or not: skipped with an empty layer, it left last
-            // flush's text quads (0.001 nearer) in the buffer, and everything behind them failed there.
-            if (reopen) Open(cl, ref pass, ref b, pass.Colour, pass.Depth, pass.W, pass.H, true, false);
-            if (l.Count == 0 || l.W <= 0 || l.H <= 0) continue;
-            CommandList side = s.Side!;
-            side.SetViewport(l.X, l.Y, l.W, l.H);
-            side.SetScissor(l.SX, l.SY, l.SW, l.SH);
-            side.SetDepthRange(l.Near, l.Far);
-            bool cw = curTarget != 0;
-            if (!Draws(vk, side, ref b, in l, cw, gamma, log)) return false;
+                Layers = layers, LayerN = (nuint)GuiCapture.LayerN, Draws = draws, DrawN = (nuint)GuiCapture.DrawN,
+                Maps = maps, MapN = (nuint)s.MapN, Recs = (float*)recs, RecN = (nuint)(GuiCapture.DrawN * GuiCapture.RecFloats),
+            };
+            RustHost.cxrs_alloy_gui_record(vk.Handle, &a, (uint)from, (uint)to, &o);
         }
-        Close(cl, ref pass);
-        return true;
-    }
-
-    /// <summary>The clear colours a model-view pass takes: the solve's black and white passes, and the server's
-    /// background for a single-pass view.</summary>
-    private static readonly Vector4 Zero = new(0f, 0f, 0f, 1f), One = new(1f, 1f, 1f, 1f);
-
-    /// <summary>The background colour the slot drawing into <paramref name="tex"/> names, opaque black for none.</summary>
-    private static Vector4 Background(uint tex)
-    {
-        NuiModelDoll.ModelSlot? slot = NuiModelDoll.OfTexture(tex);
-        if (slot == null) return Zero;
-        float* c = stackalloc float[4];
-        NuiModelDoll.Background(slot, c);
-        return new Vector4(c[0], c[1], c[2], c[3]);
-    }
-
-    /// <summary>Close whatever pass is open and begin one over <paramref name="colour"/> and
-    /// <paramref name="depth"/>. The draws recorded aside go in when it closes, so the loose arena they read is
-    /// uploaded ahead of them.</summary>
-    private static void Open(CommandList cl, ref Pass pass, ref Bound b, ImageId colour, ImageId depth, int w, int h,
-                             bool clearDepth, bool clearColour, Vector4 clear = default)
-    {
-        Close(cl, ref pass);
-        GuiVkState s = _s;
-        pass = new Pass { Open = true, Colour = colour, Depth = depth, W = w, H = h };
-        s.Fmt = s.Dev is { } vk && vk.DescOf(colour, out ImageDesc cd) ? cd.Fmt : ViewFormat;
-        s.Side!.Reset();
-        s.Arena0 = s.ArenaUsed;
-        b = new Bound();
-        s.ClearDepth = clearDepth;
-        s.ClearColour = clearColour;
-        s.Clear = clear;
-    }
-
-    /// <summary>Every image this flush has drawn into that the pass about to begin may sample -- a model view's own
-    /// texture, and the solve's two scratches -- handed over before it, where the backend can place the barrier. The
-    /// panel that shows a doll need not be the pass's first draw.</summary>
-    private static void Readable(CommandList cl, GuiVkState s, ImageId colour)
-    {
-        Span<ImageId> read = stackalloc ImageId[NuiModelDoll.MaxViews * 3];
-        int n = 0;
-        foreach (View v in s.Views)
+        if (!Took(cl, in o, log)) return false;
+        for (int li = from; li < to; li++)
         {
-            if (v.Drawn && v.Colour != colour && !v.Colour.IsNull) read[n++] = v.Colour;
-            if (!v.Solved) continue;
-            if (v.Black != colour && !v.Black.IsNull) read[n++] = v.Black;
-            if (v.White != colour && !v.White.IsNull) read[n++] = v.White;
-        }
-        if (n > 0) cl.ReadImages(read[..n]);
-    }
-
-    /// <summary>The open pass: the arena bytes its binds gathered, uploaded ahead of it, then the pass and its draws.
-    /// A pass whose attachments only wanted clearing still begins, so the clears happen.</summary>
-    private static void Close(CommandList cl, ref Pass pass)
-    {
-        if (!pass.Open) return;
-        GuiVkState s = _s;
-        int len = (s.ArenaUsed - s.Arena0 + 3) & ~3;
-        if (len > 0) cl.UpdateBuffer(s.Loose, s.Arena0, s.Arena.AsSpan(s.Arena0, Math.Min(len, s.Arena.Length - s.Arena0)));
-        Span<ColorAttachment> colors = stackalloc ColorAttachment[1];
-        Vector4 clear = s.ClearColour ? s.Clear : default;
-        colors[0] = new ColorAttachment(pass.Colour, 0, 0, s.ClearColour ? LoadOp.Clear : LoadOp.Load, StoreOp.Store, clear);
-        var d = new DepthAttachment(pass.Depth, 0, 0, s.ClearDepth ? LoadOp.Clear : LoadOp.Load, StoreOp.Store, GlDepth.Clear);
-        Readable(cl, s, pass.Colour);
-        cl.BeginRenderPass(new RenderPassDesc(colors, d));
-        cl.Append(s.Side!);
-        cl.EndRenderPass();
-        pass.Open = false;
-    }
-
-    /// <summary>One layer's draws, in capture order: a stream draw out of the GUI's own buffers and a database part
-    /// out of the mesh arena's, each through Alloy's GUI program or the content program its material names.</summary>
-    private static bool Draws(VkBackend vk, CommandList side, ref Bound b, in GuiCapture.Layer l, bool cw, bool gamma, ExtenderLog log)
-    {
-        GuiVkState s = _s;
-        for (int di = l.First; di < l.First + l.Count; di++)
-        {
-            ref GuiCapture.Draw d = ref GuiCapture.Draws[di];
-            VertexLayoutId layout;
-            BufferId vtx, idx;
-            if (d.Arena)
+            ref RustAlloyGuiLayer l = ref s.Layers[li];
+            if (l.View < 0) continue;
+            for (int di = l.First; di < l.First + l.Count; di++)
             {
-                // CX-120: a DB draw's geometry is the mesh arena's, so Vulkan binds that layout's buffers. Nothing
-                // else changes: the record, the storage buffer and the per-rect viewport are the captured path's.
-                int fmt = d.ArenaFmt;
-                if ((uint)fmt >= MeshArena.Formats) { s.NoLayout++; continue; }
-                layout = s.ArenaLayout[fmt];
-                vtx = MeshArena.VkVbo((MeshArena.Fmt)fmt);
-                idx = MeshArena.VkEbo;
+                ref RustAlloyGuiDraw rd = ref s.Draws[di];
+                GuiCapture.Draws[di].Weighted = (rd.Flags & RustHost.GuiWeighted) != 0;
+                if (rd.Route != 0 && Renderer.ModelTrace.V) TraceModel(l.Target, in GuiCapture.Draws[di], rd.Route, log);
             }
-            else if (d.Stream) { layout = StreamLayout(vk, d.Format, d.Stride, log); vtx = s.Vtx; idx = s.Idx; }
-            else { s.NoLayout++; continue; }
-            if (layout.IsNull || vtx.IsNull || (d.Indexed && idx.IsNull)) { s.NoLayout++; continue; }
-            if (Topo(d.Prim, log) is not { } topo) { s.Skipped++; continue; }
-            if (Blend(in d, log) is not { } blend) { s.Skipped++; continue; }
-            GuiContent.VkPair? content = d.Content == 0 ? null : ContentProgram(vk, d.Content, d.ConAt, log);
-            // a twin with no terms for this draw or no table to read takes the baked texel
-            if (content?.Twin != null && (d.ConAt < 0 || s.ConRows.IsNull)) content = null;
-            GuiVkProg prog = content?.Program ?? s.Prog!;
-            PipelineId pipe = Pipeline(prog, layout, blend, topo, log);
-            if (pipe.IsNull) { s.Skipped++; continue; }
-            int loose = content == null ? GuiBlock(prog, gamma, log) : ContentBlock(content, di, l.W, l.H, gamma, log);
-            if (loose < 0) return false;
-            if (pipe != b.Pipe) { side.SetPipeline(pipe); b.Pipe = pipe; b.StateSet = false; }
-            var depth = new DepthState(d.DepthTest, d.DepthWrite, GlDepth.NearerOrEqual);
-            var raster = new RasterState(d.Cull ? CullMode.Back : CullMode.None, cw);
-            if (!b.StateSet || depth != b.Depth) { side.SetDepthState(depth); b.Depth = depth; }
-            if (!b.StateSet || raster != b.Raster) { side.SetRasterState(raster); b.Raster = raster; }
-            b.StateSet = true;
-            if (vtx != b.Vtx) { side.BindVertexBuffer(vtx); b.Vtx = vtx; }
-            if (d.Indexed && idx != b.Idx) { side.BindIndexBuffer(idx, IndexType.U16, 0); b.Idx = idx; }
-            bool usesBindless = content == null || content.Twin != null;
-            int flags = (uint)di < (uint)s.RecStageN ? (int)s.RecStage[di].Misc.X : 0;
-            bool bindlessTex = usesBindless && (flags & FlagBindlessTex) != 0;
-            bool bindlessEnv = usesBindless && (flags & FlagBindlessEnv) != 0;
-            int texKey = bindlessTex ? b.Tex : d.Tex;
-            int envKey = bindlessEnv ? b.EnvTex : d.EnvTex;
-            if (b.Prog != prog || b.Loose != loose || b.Tex != texKey || b.EnvTex != envKey || b.ConAt != d.ConAt)
-            {
-                BindSet(side, prog, loose, in d, bindlessTex, bindlessEnv);
-                b.Prog = prog;
-                b.Loose = loose;
-                b.Tex = bindlessTex ? -1 : d.Tex;
-                b.EnvTex = bindlessEnv ? -1 : d.EnvTex;
-                b.ConAt = d.ConAt;
-            }
-            if (d.Indexed) side.DrawIndexed(d.Count, 1, (int)(d.Offset / sizeof(ushort)), d.BaseVertex, di);
-            else side.Draw(d.Count, 1, (int)d.Offset, di);
-            s.Drawn++;
         }
         return true;
     }
 
-    /// <summary>The solved model view into the pass open over the view's own texture: the same full-screen draw GL
-    /// makes, reading the two scratch images.</summary>
-    private static void Resolve(CommandList cl, ref Pass pass, ref Bound b, View v, int w, int h, uint tex, ExtenderLog log)
+    /// <summary>Each route a model-view content draw took this flush (the Rust pass's bits), said once per material,
+    /// class and route, with the units whose texture did not load.</summary>
+    private static void TraceModel(uint target, in GuiCapture.Draw d, byte routes, ExtenderLog log)
     {
-        GuiVkState s = _s;
-        if (s.Solve == null) return;
-        if (!s.SolveSaid)
+        ref GuiCapture.ConDraw c = ref GuiCapture.Con.Draws[d.ConAt];
+        bool alpha = ShaderFeatures.IsContent(c.Feat) && ContentPrograms.MayAlterAlpha(c.Feat);
+        bool blended = d.ModelClass == AlloyClass.Blended;
+        for (int bit = 0; bit < 7; bit++)
         {
-            s.SolveSaid = true;
-            log.Always($"GuiPassVk: a model view with additive draws is solved over black and white ({w}x{h})");
+            if ((routes & (1 << bit)) == 0) continue;
+            var route = (ModelRoute)bit;
+            var seen = _s.ModelRoutes;
+            if (seen.Count >= 4096) seen.Clear();
+            if (!seen.Add((target, c.Recipe, DrawRecipe.Gen(c.Recipe), d.Content, c.FailedUnits, d.ModelClass, alpha, route, OitPass.Mode))) continue;
+            string world = !blended ? d.ModelClass.ToString() : OitPass.Mode == 0 ? "sorted"
+                : Issue.SitsOitOut(alpha, DrawRecipe.Src(c.Recipe), DrawRecipe.Dst(c.Recipe)) ? "hosted" : "weighted eligible";
+            string material = DrawRecipe.Mtr(c.Recipe)?.Name ?? "unnamed";
+            log.Always($"ModelView target={target} material={material} {GuiContent.What(d.Content)} class={d.ModelClass} "
+                     + $"altersAlpha={alpha} worldPolicy={world} preview={route} depthWrite={!d.Weighted && d.DepthWrite}");
+            for (int unit = 1; unit <= GuiCapture.ConMapCount; unit++)
+                if ((c.FailedUnits & (1 << unit)) != 0)
+                    log.Always($"ModelView material={material} unit={unit} recipeTexture={DrawRecipe.TexName(c.Recipe, DrawRecipe.SlotOfUnit(unit))} load failed, slot disabled");
         }
-        Vector4 bg = Background(tex);
-        int loose = Block(s.Solve, new SolveFill(s.SolveBg, bg), log);
-        if (loose < 0) return;
-        PipelineId pipe = Pipeline(s.Solve, default, 0, Topology.Triangles, log);
-        if (pipe.IsNull) return;
-        CommandList side = s.Side!;
-        side.SetPipeline(pipe);
-        side.SetViewport(0, 0, w, h);
-        side.SetScissor(0, 0, w, h);
-        side.SetDepthRange(0f, 1f);
-        side.SetDepthState(default);
-        side.SetRasterState(default);
-        ReadOnlySpan<BufferBinding> ubo = [new(UboSlots.Loose, s.Loose, loose, s.Solve.Block.Length)];
-        ReadOnlySpan<ImageBinding> tex2 = [new(0, v.Black, s.Linear), new(1, v.White, s.Linear)];
-        VkBindTally.Count(VkBindBy.Gui);
-        side.BindSet(0, new BindSet(ubo, default, tex2, default));
-        side.Draw(3);
-        b = new Bound();
     }
+
+    // Keep the original draw indices for SSBO and bone lookups. Sort only the draws left outside weighted transparency.
+    internal static bool HostedAlpha(in GuiCapture.Draw d)
+        => d.Content != 0 && SortedAlpha(in d);
+
+    private static bool SortedAlpha(in GuiCapture.Draw d)
+        => d.Arena && (d.Content == 0 || d.ConAt >= 0) && d.ModelClass == AlloyClass.Blended
+           && d.Blend && d.Src == EngineTokens.SRC_ALPHA && d.Dst == EngineTokens.ONE_MINUS_SRC_ALPHA;
 
     /// <summary>Model view slot <paramref name="tex"/>'s Vulkan targets at <paramref name="w"/> x
     /// <paramref name="h"/>, remade when the view or its size changed. The colour image stands in for the view's GL
     /// texture on both sides: Vulkan draws into it and a later panel samples it, and GL never reads it under this
-    /// backend.</summary>
+    /// backend. The Rust pass lets the targets it made beside them go when it sees these change.</summary>
     private static View ViewOf(VkBackend vk, uint tex, int w, int h, ExtenderLog log)
     {
         GuiVkState s = _s;
@@ -405,7 +398,7 @@ internal static unsafe partial class GuiPassVk
         v.Tex = tex; v.W = w; v.H = h;
         v.Colour = vk.CreateImage(new ImageDesc(ImageKind.Tex2D, ViewFormat, w, h, 1, 1, 1, 1,
                                                 ImageUse.ColorTarget | ImageUse.Sampled | ImageUse.CopyDst, $"vk gui model view {k}"));
-        v.Depth = vk.CreateImage(new ImageDesc(ImageKind.Tex2D, DepthFormat, w, h, 1, 1, 1, 1, ImageUse.DepthTarget, $"vk gui model view {k} depth"));
+        v.Depth = vk.CreateImage(new ImageDesc(ImageKind.Tex2D, DepthFormat, w, h, 1, 1, 1, 1, ImageUse.DepthTarget | ImageUse.Sampled, $"vk gui model view {k} depth"));
         v.Black = vk.CreateImage(new ImageDesc(ImageKind.Tex2D, ViewFormat, w, h, 1, 1, 1, 1,
                                                ImageUse.ColorTarget | ImageUse.Sampled, $"vk gui model view {k} over black"));
         v.White = vk.CreateImage(new ImageDesc(ImageKind.Tex2D, ViewFormat, w, h, 1, 1, 1, 1,
@@ -423,7 +416,7 @@ internal static unsafe partial class GuiPassVk
         if (AlloyDevice.Vulkan(log) is not VkBackend vk || px.Length != w * h) return;
         View v = ViewOf(vk, tex, w, h, log);
         if (v.Colour.IsNull) return;
-        if (!vk.Upload(v.Colour, 0, 0, System.Runtime.InteropServices.MemoryMarshal.AsBytes(px.AsSpan())))
+        if (!vk.Upload(v.Colour, 0, 0, MemoryMarshal.AsBytes(px.AsSpan())))
             log.Always($"GuiPassVk: the stand-in for model view texture {tex} was REFUSED (logged above) -- it shows blank");
     }
 
@@ -431,7 +424,10 @@ internal static unsafe partial class GuiPassVk
     /// name.</summary>
     private static ImageId ViewImage(int tex)
     {
-        foreach (View v in _s.Views) if (v.Tex == (uint)tex && v.Tex != 0) return v.Colour;
-        return default;
+        // GL names can be recycled across slots. Only the current owner may supply a preview.
+        var owner = NuiModelDoll.OfTexture((uint)tex);
+        if (owner == null) return default;
+        View v = _s.Views[owner.Index];
+        return v.Tex == (uint)tex ? v.Colour : default;
     }
 }

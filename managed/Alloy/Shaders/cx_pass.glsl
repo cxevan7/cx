@@ -47,6 +47,9 @@ layout(std140, binding = 0) uniform CxPass
     float uSearchTaps;        // CX-49: shadow.search -- blocker-search ring taps, both receivers; 0 in a self-filled block reads as the ring's own ceiling
     vec4 uBorderBox;          // xy = playable area extent (m); z = border mode (0 off, 1 vanilla, 2 smooth); w = 1 interior/no-sky
     vec4 uBorderColor;        // rgb = vanilla AurGetTileColor (0.5 * display-space area diffuse), w = light.fardist (0 = off)
-    vec4 uCxPlug[16];         // cx.shader: plugin parameters, read as CX_PLUG_<NAME> (cx_plug_params.glsl); zero until set
+    vec4 uCloudMap;           // the clouds' shadow on the ground: xy = world point of cell (0, 0), z = cells per metre (0 = none), w unused
+    vec4 uCloudSlope;         // xy = metres its light walks sideways per metre up
+    uvec4 uCloudShade[128];   // 32 x 32 cells, two unorm16 to a word: the share of that light that reaches the ground
+    vec4 uCxPlug[16];         // cx.shader: plugin parameters, read as CX_PLUG_<NAME> (cx_plug_params.glsl); zero until set; past Rust's fill
 };
 #endif

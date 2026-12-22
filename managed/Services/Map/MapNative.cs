@@ -33,16 +33,7 @@ internal struct PartyMarker
     public string Name;
 }
 
-/// <summary>One explored area-transition door or trigger in the current area.</summary>
-internal struct TransitionMarker
-{
-    public uint ObjectId;
-    public bool IsDoor;
-    public float Wx, Wy;
-    public string Name;
-}
-
-/// <summary>Zero-alloc per-frame snapshot of the live area, tile grid, pins, party, transitions, and camera.</summary>
+/// <summary>Zero-alloc per-frame snapshot of the live area, tile grid, pins, party, and camera.</summary>
 internal sealed class MapSnapshot
 {
     public const int MaxTiles = 1024;
@@ -79,18 +70,14 @@ internal sealed class MapSnapshot
 
     public readonly List<MapPinEntry> Pins = new(64);
     public readonly List<PartyMarker> Party = new(16);
-    public readonly List<TransitionMarker> Transitions = new(32);
 
     // Internal caches so steady frames allocate nothing.
     internal IntPtr LastAreaNameBuf;
     internal uint LastAreaNameLen;
     internal float LastPlayerX, LastPlayerY;
     internal double LastSampleSec;
-    internal double LastTransitionScanSec;
     internal readonly Dictionary<uint, (IntPtr Buf, uint Len, string Name)> PartyNameCache = new(16);
-    internal readonly Dictionary<uint, string> TransitionNameCache = new(32);
     internal readonly Dictionary<uint, (IntPtr Buf, uint Len, string Display, string Title)> PinTextCache = new(64);
-    internal int LastExploredForTransitions = -1;
 
     public bool IsInterior => (AreaFlags & 1u) != 0;
     public float AreaWidthM => TileW * 10f;
@@ -106,9 +93,7 @@ internal sealed class MapSnapshot
         ExploredCount = 0;
         Pins.Clear();
         Party.Clear();
-        Transitions.Clear();
         PartyNameCache.Clear();
-        TransitionNameCache.Clear();
         PinTextCache.Clear();
     }
 
@@ -130,12 +115,7 @@ internal static unsafe class MapNative
     internal const int GuiEventMapPinClick = 7;
     internal const int GuiEventMapOpen = 8;
     internal const int GuiEventMapClose = 9;
-    internal const int GuiEventDisabledPanelAttemptOpen = 14;
-    internal const int GuiPanelMinimap = 2;
 
-    // Engine object type bytes (CNWCObject.Type).
-    private const byte ObjTypeTrigger = 7;
-    private const byte ObjTypeDoor = 10;
 
     internal static bool Attach(ExtenderLog log, HookService hooks)
     {
@@ -143,7 +123,6 @@ internal static unsafe class MapNative
         {
             OnToggle = (nuint)(delegate* unmanaged<void>)&OnToggleCb,
             OnPopup = (nuint)(delegate* unmanaged<void>)&OnPopupCb,
-            OnPanelDisabled = (nuint)(delegate* unmanaged<nint, uint, byte, void>)&OnPanelDisabledCb,
             OnCloseModals = (nuint)(delegate* unmanaged<void>)&OnCloseModalsCb,
             OnAreaTransition = (nuint)(delegate* unmanaged<void>)&OnAreaTransitionCb,
         };
@@ -164,13 +143,6 @@ internal static unsafe class MapNative
     {
         try { MapService.OnEnginePopupMap(); }
         catch (Exception ex) { MapService.LogCallbackError("OnPopup", ex); }
-    }
-
-    [UnmanagedCallersOnly]
-    private static void OnPanelDisabledCb(nint gui, uint target, byte disabled)
-    {
-        try { MapService.OnEnginePanelDisabled(gui, target, disabled != 0); }
-        catch (Exception ex) { MapService.LogCallbackError("OnPanelDisabled", ex); }
     }
 
     [UnmanagedCallersOnly]
@@ -200,9 +172,6 @@ internal static unsafe class MapNative
 
     internal static void NotifyPinClick(IntPtr gui, uint pinId)
         => RustHost.MapNotifyGuiEvent(gui, GuiEventMapPinClick, 0, pinId);
-
-    internal static void NotifyDisabledOpenAttempt(IntPtr gui)
-        => RustHost.MapNotifyGuiEvent(gui, GuiEventDisabledPanelAttemptOpen, GuiPanelMinimap, MapSnapshot.ObjectInvalid);
 
     /// <summary>Send <c>0x20/0x02</c> (add player pin). Does not fabricate a local pin; server echo adds it if persisted.</summary>
     internal static bool SendPinAdd(float wx, float wy, float wz, string displayText)
@@ -234,7 +203,7 @@ internal static unsafe class MapNative
         => RustHost.MapWalkToPoint(wx, wy, wz);
 
     /// <summary>Populate <paramref name="snap"/> from live engine memory. Zero allocations on steady frames.</summary>
-    internal static bool FillSnapshot(MapSnapshot snap, double nowSec, bool scanTransitions)
+    internal static bool FillSnapshot(MapSnapshot snap, double nowSec)
     {
         CClientExoApp app = LiveApp();
         if (app.IsNull) { snap.Clear(); return false; }
@@ -276,11 +245,8 @@ internal static unsafe class MapNative
             snap.IconLookup.Clear();
             snap.PinTextCache.Clear();
             snap.PartyNameCache.Clear();
-            snap.TransitionNameCache.Clear();
-            snap.Transitions.Clear();
             snap.LastAreaNameBuf = IntPtr.Zero;
             snap.LastAreaNameLen = 0;
-            snap.LastExploredForTransitions = -1;
             Array.Fill(snap.TileIds, -1);
             Array.Fill(snap.TileIconIdx, (short)-1);
         }
@@ -355,22 +321,19 @@ internal static unsafe class MapNative
         // Party members & own associates in this area.
         ReadParty(gui, areaId, pcId, snap);
 
-        // Explored area transitions (throttled ~4 Hz or on exploration change).
-        if (scanTransitions && (areaChanged
-            || snap.ExploredCount != snap.LastExploredForTransitions
-            || nowSec - snap.LastTransitionScanSec >= 0.25))
-        {
-            snap.LastTransitionScanSec = nowSec;
-            snap.LastExploredForTransitions = snap.ExploredCount;
-            ReadExploredTransitions(app, area, snap);
-        }
-        else if (!scanTransitions)
-        {
-            snap.Transitions.Clear();
-        }
-
         snap.Valid = true;
         return true;
+    }
+
+    /// <summary>The id of the area the player is in, read now rather than from the last snapshot; 0 outside one.</summary>
+    internal static uint LiveAreaId()
+    {
+        CClientExoApp app = LiveApp();
+        if (app.IsNull) return 0;
+        CNWCModule mod = app.GetModule();
+        if (mod.IsNull) return 0;
+        CNWCArea area = mod.CurrentArea;
+        return area.IsNull ? 0 : area.Id;
     }
 
     private static CClientExoApp LiveApp()
@@ -577,76 +540,6 @@ internal static unsafe class MapNative
                 MaxHp = m.MaxHp,
                 Name = name,
             });
-        }
-    }
-
-    private static void ReadExploredTransitions(CClientExoApp app, CNWCArea area, MapSnapshot snap)
-    {
-        snap.Transitions.Clear();
-        int count = area.ObjectCount;
-        IntPtr listPtr = area.ObjectIds;
-        if (listPtr == IntPtr.Zero || count <= 0) return;
-        if (count > 4096) count = 4096;
-
-        uint* ids = (uint*)listPtr;
-        for (int i = 0; i < count; i++)
-        {
-            uint oid = ids[i];
-            if (oid == 0 || oid == MapSnapshot.ObjectInvalid) continue;
-            CGameObject go = app.GetGameObject(oid);
-            if (go.IsNull) continue;
-            var obj = new CNWCObject(go.Ptr);
-            byte kind = obj.Type;
-            if (kind != ObjTypeDoor && kind != ObjTypeTrigger) continue;
-
-            float wx, wy;
-            bool isDoor = kind == ObjTypeDoor;
-            if (isDoor)
-            {
-                var door = new CNWCDoor(go.Ptr);
-                if (door.AreaTransition == 0) continue;
-                Vector3 pos = obj.Position;
-                wx = pos.X; wy = pos.Y;
-            }
-            else
-            {
-                var trig = new CNWCTrigger(go.Ptr);
-                if (trig.AreaTransition == 0) continue;
-                int vc = trig.VertexCount;
-                IntPtr vp = trig.Vertices;
-                if (vc > 0 && vc <= 64 && vp != IntPtr.Zero)
-                {
-                    Vector3* verts = (Vector3*)vp;
-                    float sx = 0f, sy = 0f;
-                    for (int k = 0; k < vc; k++) { sx += verts[k].X; sy += verts[k].Y; }
-                    wx = sx / vc; wy = sy / vc;
-                }
-                else
-                {
-                    Vector3 pos = obj.Position;
-                    wx = pos.X; wy = pos.Y;
-                }
-            }
-
-            // Never leak unexplored transitions through fog of war!
-            if (!snap.IsTileExplored(wx, wy)) continue;
-
-            if (!snap.TransitionNameCache.TryGetValue(oid, out string? name))
-            {
-                name = Native.EngineText(Native.ObjectName(oid));
-                if (string.IsNullOrWhiteSpace(name)) name = isDoor ? "Area Transition" : "Transition";
-                snap.TransitionNameCache[oid] = name;
-            }
-
-            snap.Transitions.Add(new TransitionMarker
-            {
-                ObjectId = oid,
-                IsDoor = isDoor,
-                Wx = wx,
-                Wy = wy,
-                Name = name,
-            });
-            if (snap.Transitions.Count >= 64) break;
         }
     }
 

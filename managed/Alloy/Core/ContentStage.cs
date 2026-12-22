@@ -76,7 +76,7 @@ internal static partial class ContentStage
                                     : ", edits on the lit colour (forward only)")
                                  + (ReadsLights ? ", lights itself (forward only)" : "")
                                  + (WritesDepth ? ", writes its own depth (forward only)" : "");
-        /// <summary>Does the fragment half name <see cref="ContentStage.SelfIllumName"/>? Only then does its program zero and add it,
+        /// <summary>Does the fragment half name <see cref="ContentStage.SelfIllumName"/>, or add light after its own lighting call? Only then does its program zero and add it,
         /// so an environment override that predates the term still compiles every stage that never sets it.</summary>
         public bool SelfIllum;
         /// <summary>Does the fragment half switch keyholing off (<c>#define KEYHOLING 0</c>)? Its parts never dissolve.</summary>
@@ -139,11 +139,11 @@ internal static partial class ContentStage
     /// region keeps its stub, and the client runs on.</summary>
     internal static Result Translate(string resref, bool fragment, Func<string, string?> chain, string env, string vanillaDefs,
                                      string ahead, int buildVersion, int buildRevision, Result? vertex = null, string partner = "",
-                                     bool sky = false)
+                                     bool sky = false, bool modelView = false)
     {
         try
         {
-            return TranslateText(resref, fragment, chain, env, vanillaDefs, ahead, buildVersion, buildRevision, vertex, partner, sky);
+            return TranslateText(resref, fragment, chain, env, vanillaDefs, ahead, buildVersion, buildRevision, vertex, partner, sky, modelView);
         }
         catch (Exception e)
         {
@@ -152,7 +152,7 @@ internal static partial class ContentStage
     }
 
     private static Result TranslateText(string resref, bool fragment, Func<string, string?> chain, string env, string vanillaDefs,
-                                        string ahead, int buildVersion, int buildRevision, Result? vertex, string partner, bool sky)
+                                        string ahead, int buildVersion, int buildRevision, Result? vertex, string partner, bool sky, bool modelView)
     {
         var r = new Result();
         string? stage = chain(resref);
@@ -270,6 +270,12 @@ internal static partial class ContentStage
         {
             if (sky) SkyWrapper(sb, hasParams);
             else FragmentWrapper(sb, r, hasParams);
+        }
+        else if (modelView)
+        {
+            sb.Append("void CxModelVertex() {\n");
+            if (hasParams) sb.Append("    CxConInitParams();\n");
+            sb.Append("    ").Append(VertexFn).Append("();\n}\n");
         }
         else VertexWrapper(sb, sky, hasParams);
         foreach (string n in own) sb.Append("#undef ").Append(n).Append('\n');
@@ -457,14 +463,22 @@ internal static partial class ContentStage
         return r.Host;
     }
 
+    /// <summary>Translate the material vertex stage for a skinned model preview.</summary>
+    internal static Result ModelVertex(string vs, string fs, Func<string, string?> chain, string ahead, CX.Framework.ExtenderLog log)
+    {
+        (int v, int rev) = Build();
+        string env = ShaderTexts.Lib(ShaderSource.Get("cx_modelenv.glsl"), log, "model vertex");
+        return Translate(vs, false, chain, env, "", ahead, v, rev, partner: fs, modelView: true);
+    }
+
     /// <summary>Fragment half <paramref name="fs"/> translated for a GUI part, in the world's environment and ahead of
     /// that program's <paramref name="ahead"/>. It reads the rows the world's lanes laid out, so a name in
     /// <paramref name="lanes"/> keeps its lane, and any other reads past a row's end, which is its own default.</summary>
     internal static Result GuiHalf(string vs, string fs, ContentStage.Param[] lanes, Func<string, string?> chain,
-                                   string ahead, CX.Framework.ExtenderLog? log)
+                                   string ahead, CX.Framework.ExtenderLog? log, Result? modelVertex = null)
     {
         (int v, int rev) = Build();
-        return Translate(fs, true, chain, Env(true, log), AlloyRenderer.VanillaEnvDefs, ahead, v, rev, new Result { Params = lanes }, vs);
+        return Translate(fs, true, chain, Env(true, log), AlloyRenderer.VanillaEnvDefs, ahead, v, rev, modelVertex ?? new Result { Params = lanes }, vs);
     }
 
     /// <summary>What a function the stage defines is renamed to when the program already defines one by its name ahead

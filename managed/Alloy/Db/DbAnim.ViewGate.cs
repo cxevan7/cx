@@ -1,5 +1,6 @@
 using System.Numerics;
 using CX.Alloy.Mdl;
+using CX.Framework;
 
 namespace CX.Alloy.Db;
 
@@ -93,7 +94,7 @@ public static unsafe partial class DbAnim
         if (!SceneDb.Scenes.Valid(scene) || !SceneDb.SceneIsWorld[scene.Index]) return false;
         ModelDef? m = SceneDb.ObjModel[i];
         if (m == null || (m.Classification & HitTest.ClassEffect) != 0) return false;
-        if (g.HasLight[i] && LightMoves(i)) return false;
+        if (g.HasLight[i] && (LightMoves(i) || (LightmapBake.SettlingClose && !SettledIndex(i)))) return false;
         DbId root = SceneDb.ObjRunRoot[i];
         Vector4 s = SceneDb.ObjSphere[SceneDb.Objects.Valid(root) ? root.Index : i];
         if (!(s.W > 0f)) return false;
@@ -115,7 +116,7 @@ public static unsafe partial class DbAnim
     private static bool ReachesView(Vector3 c, float r)
     {
         ViewGateState g = _view;
-        float run = MathF.Min(g.LongestShadow, (2f * r + ShadowDrop) / MathF.Max(-g.Sun.Z, 1e-3f));
+        float run = RustHost.P18DbAnimViewGateSunRun(g.LongestShadow, r, g.Sun.Z);
         if (ShadowMath.ShadowReaches(g.Planes, c, r, c + g.Sun * run, r)) return true;
         for (int k = 0; k < g.LampCount; k++)
         {

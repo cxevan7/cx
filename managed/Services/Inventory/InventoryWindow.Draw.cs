@@ -185,7 +185,7 @@ internal sealed partial class InventoryWindow
                 if (skin != null) FitDraw(skin, KSil + i, bx0, by0, bx1, by1);
                 else UiText.Draw(under, small, b.Label, bx0 + 3f * s, by0 + 2f * s + small.Ascent, Tx3, bx1 - 2f * s);
             }
-            if (held.Oid != InventoryModel.Invalid && !(_drag && held.Oid == _dragOid) && n < icons.Length)
+            if (held.Oid != InventoryModel.Invalid && !(Dragging && held.Oid == _dragOid) && n < icons.Length)
             {
                 if (ItemTint(held) is uint tint and not 0) Fill(under, bx0 + 1f, by0 + 1f, bx1 - 1f, by1 - 1f, tint, 0.32f);
                 float iw = Math.Max(1, held.W) * Cell * s, ih = Math.Max(1, held.H) * Cell * s;
@@ -229,7 +229,7 @@ internal sealed partial class InventoryWindow
             for (int i = 0; i < Model.Count && n < icons.Length; i++)
             {
                 ref InvItem it = ref Model.Items[i];
-                if (_drag && it.Oid == _dragOid) continue;
+                if (Dragging && it.Oid == _dragOid) continue;
                 if (!CellRect(it.X, it.Y, out float ix, out float iy, it.H)) continue;
                 float iw = Math.Max(1, it.W) * c, ih = Math.Max(1, it.H) * c;
                 if (ItemTint(it) is uint tint and not 0) Fill(gridUnder, ix + 1f, iy + 1f, ix + iw, iy + ih, tint, 0.32f);
@@ -246,8 +246,7 @@ internal sealed partial class InventoryWindow
         {
             InvItem held = Model.Equipped[i];
             if (!_slots[i].On || !held.Stackable || held.Stack < 2) continue;
-            string t = CountText(held.Stack);
-            UiText.Draw(over, small, t, Sx(_slots[i].X1) - UiText.Measure(small, t) - 3f * s, Sy(_slots[i].Y1) - 3f * s - slh + small.Ascent, Hi, float.MaxValue);
+            StackCount(over, small, held, Sx(_slots[i].X1), Sy(_slots[i].Y1), s);
         }
 
         if (_tabs.On)
@@ -333,15 +332,22 @@ internal sealed partial class InventoryWindow
     }
 
     /// <summary>A stack's count in the bottom-right corner of its icon, whose bottom-right is (<paramref name="x1"/>,
-    /// <paramref name="y1"/>): light on a one-pixel black shadow, so it reads over any icon art.</summary>
+    /// <paramref name="y1"/>): light digits with a full dark halo outline (<see cref="VertexBatch.Outline"/> via
+    /// <see cref="TextStyle.HaloOf"/>) so counts remain legible over any bright item artwork even when the window's
+    /// general text outline is off.</summary>
     private void StackCount(VertexBatch b, GlyphAtlas small, in InvItem it, float x1, float y1, float s)
     {
         if (!it.Stackable || it.Stack < 2) return;
         string t = CountText(it.Stack);
-        float a = ItemAlpha(it), sh = Math.Max(1f, MathF.Round(s));
-        float x = x1 - UiText.Measure(small, t) - 2f * s - sh, y = y1 - 2f * s - sh - small.LineHeight + small.Ascent;
-        UiText.Draw(b, small, t, x + sh, y + sh, 0x000000, float.MaxValue, a);   // not-an-offset: a colour
+        float a = ItemAlpha(it);
+        float prev = b.Outline;
+        float halo = MathF.Max(prev, TextStyle.HaloOf(2, small.LineHeight));
+        float pad = 2f * s + MathF.Ceiling(halo);
+        float x = x1 - UiText.Measure(small, t) - pad;
+        float y = y1 - pad - small.LineHeight + small.Ascent;
+        b.Outline = halo;
         UiText.Draw(b, small, t, x, y, Hi, float.MaxValue, a);
+        b.Outline = prev;
     }
 
     /// <summary>The skin tint of a cell on a page the server has not sent yet.</summary>
@@ -397,7 +403,7 @@ internal sealed partial class InventoryWindow
     private void EmitOver(VertexBatch over, VertexBatch gridOver, VertexBatch lootOver, GlyphAtlas small)
     {
         float s = S;
-        if (_drag)
+        if (Dragging)
         {
             InvItem it = Info(_dragOid);
             for (int i = 0; i < _slots.Length; i++)
@@ -409,8 +415,14 @@ internal sealed partial class InventoryWindow
             {
                 InvAction? a = Drop(h, true, describe: false);
                 Footprint(h, InventoryModel.Cols, InventoryModel.Rows, out int x, out int y);
-                if (a is { Kind: InvActKind.Merge }) { int u = Model.ItemAt(h.X, h.Y); x = Model.Items[u].X; y = Model.Items[u].Y; }
-                FootprintFill(gridOver, x, y, _dragW, _dragH, a is { Kind: InvActKind.Refused } ? Warn : Ok);
+                int w = _dragW, ht = _dragH;
+                if (a is { Kind: InvActKind.Merge }
+                    || a is { Kind: InvActKind.Put or InvActKind.Unequip, X: AutoCell, Other: not 0 })
+                {
+                    int u = Model.ItemAt(h.X, h.Y);
+                    if (u >= 0) { x = Model.Items[u].X; y = Model.Items[u].Y; w = Math.Max(1, Model.Items[u].W); ht = Math.Max(1, Model.Items[u].H); }
+                }
+                FootprintFill(gridOver, x, y, w, ht, a is { Kind: InvActKind.Refused } ? Warn : Ok);
             }
             else if (h.Kind == InvHitKind.Slot)
                 Outline(over, Sx(_slots[h.Index].X0), Sy(_slots[h.Index].Y0), Sx(_slots[h.Index].X1), Sy(_slots[h.Index].Y1),
@@ -458,7 +470,7 @@ internal sealed partial class InventoryWindow
     public bool DragIcon(out InvIcon icon)
     {
         icon = default;
-        if (!_drag) return false;
+        if (!Dragging) return false;
         float c = Cell * S;
         icon = new InvIcon(_dragOid, _mx - (_grabCx + 0.5f) * c, _my - (_grabCy + 0.5f) * c, _dragW * c, _dragH * c, 0.85f, _dragW, _dragH, 0);
         return true;

@@ -1,11 +1,23 @@
+#[cfg(not(verus_keep_ghost))]
+pub mod action_queue;
 pub mod area_settings;
+#[cfg(not(verus_keep_ghost))]
+pub mod autobuff;
 pub mod cards;
 pub mod chat;
 pub mod chat_voice;
+#[cfg(not(verus_keep_ghost))]
+pub mod chatlog;
 pub mod combat_text;
 pub mod day_night;
 pub mod dialog;
+#[cfg(not(verus_keep_ghost))]
+pub mod effects;
+pub mod hotkey_consent;
 pub mod hotkey_store;
+#[cfg(not(verus_keep_ghost))]
+pub mod hud_demo;
+pub mod hud_panel;
 pub mod interact;
 pub mod inventory;
 pub mod light_trace;
@@ -19,8 +31,15 @@ pub mod panels;
 pub mod quickbar;
 pub mod radial;
 pub mod sound;
+#[cfg(not(verus_keep_ghost))]
+pub mod sound_mix;
+#[cfg(not(verus_keep_ghost))]
+pub mod sound_presets;
+#[cfg(not(verus_keep_ghost))]
+pub mod sound_reverb;
 pub mod spellbook;
 pub mod sshsig;
+pub mod store;
 pub mod update_notice;
 #[cfg(not(verus_keep_ghost))]
 pub mod workshop;

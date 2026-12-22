@@ -9,15 +9,17 @@ internal static class SpellbookKnobs
 {
     internal static readonly KnobGroup G;
     internal static readonly Knob<bool> Enabled, AboveNui, Placed, Sounds, Anim;
-    internal static readonly Knob<bool> QuickcastEnabled, QuickcastReadyOnly, QuickcastCompact, QuickcastGrowBottom, QuickcastClickThrough, QuickcastLocked, QcPlaced, QcOpen;
+    internal static readonly Knob<bool> QuickcastEnabled, QuickcastReadyOnly, QuickcastCompact, QuickcastGrowBottom, QuickcastClickThrough, QuickcastLocked, QuickcastRightSelf, QcPlaced, QcOpen;
     internal static readonly Knob<bool> RadialEnabled;
-    internal static readonly Knob<string> QuickcastKey, QuickcastContext, RadialKey, RadialContext;
+    internal static readonly Knob<string> QuickcastKey, QuickcastContext, QuickcastAnchor, RadialKey, RadialContext, BuffKey;
     internal static readonly Knob<float> Size, Opacity, X, Y, QcX, QcY, QcW, QcH, QuickcastOpacity, RadialRadius;
     internal static readonly TextStyle Text;
     internal static readonly WindowPlacement BookPlacement, QuickcastPlacement;
 
-    /// <summary>Per-(server, character) persisted bags in <c>cx.cfg</c>.</summary>
-    internal static readonly KnobBag MemLoadouts, RadialProfiles, RadialPages, Exclusions;
+    /// <summary>Per-character persisted bags in <c>cx.cfg</c>, keyed by <see cref="SpellbookStore.IdentityKey"/>.</summary>
+    internal static readonly KnobBag MemLoadouts, RadialProfiles, RadialPages, Exclusions, BuffSeqs, BuffActive, BuffKeys;
+    /// <summary>Which keys have had older builds' per-port entries copied to them (<see cref="SpellbookStore.IdentityKey"/>).</summary>
+    internal static readonly KnobBag Migrated;
 
     internal const string ContextOff = "off", ContextDim = "dim", ContextHide = "hide", ContextHighlight = "highlight";
 
@@ -62,10 +64,14 @@ internal static class SpellbookKnobs
             changed: SpellbookService.Relayout).AllowServer();
         QuickcastClickThrough = G.Toggle("qcclickthrough", "Click-through non-spells", false,
             help: "Passes clicks, hover, and scroll through empty Quickcast space and headers so only spells (and active controls) capture the pointer.").AllowServer();
+        QuickcastRightSelf = G.Toggle("qcrightself", "Right-click casts on self", false,
+            help: "Right-clicking a Quickcast spell casts it on yourself at once. Hold Shift while right-clicking to open the spell's menu instead.").AllowServer();
         QuickcastLocked = G.Toggle("qclock", "Lock Quickcast position", false,
             help: "Prevents accidentally moving or closing the Quickcast widget.").AllowServer();
         QuickcastOpacity = G.Slider("qcopacity", "Background opacity", 0f, 1f, 0.05f, 0.90f, "",
             help: "Transparency of the Quickcast background (0 is fully transparent, 1 is solid).").AllowServer();
+        QuickcastAnchor = G.Dropdown("qcanchor", "Anchor point", UiAnchor.ModeKeys, UiAnchor.ModeAuto, UiAnchor.ModeLabels,
+            tier: Tier.Advanced, help: UiAnchor.AnchorHelp, changed: SpellbookService.ReanchorQuickcast).AllowServer();
 
         G.Section("Spell radial");
         RadialEnabled = G.Toggle("radial", "Enable Spell Radial", true,
@@ -82,12 +88,17 @@ internal static class SpellbookKnobs
             help: "Outer size of the Spell Radial wheel, in pixels.",
             changed: SpellbookService.Relayout).AllowServer();
 
+        G.Section("Auto-buff");
+        BuffKey = G.KeyBind("buffkey", "Run buff sequence key",
+            help: "Key or modifier+mouse chord that runs the buff sequence selected on the spellbook's Buffs tab, or stops it while it runs.",
+            changed: SpellbookService.Relayout, chords: true).AllowServer();
+
         G.Section("Text");
         Text = new TextStyle(G, "the spellbook", sized: false, changed: SpellbookService.Relayout, tier: Tier.ChatOnly);
 
         BookPlacement = new WindowPlacement(G);
         X = BookPlacement.X; Y = BookPlacement.Y; Placed = BookPlacement.Placed;
-        QuickcastPlacement = new WindowPlacement(G, prefix: "qc", sized: true, defaultW: 260f, defaultH: 400f, minW: 50f, minH: 50f);
+        QuickcastPlacement = new WindowPlacement(G, prefix: "qc", sized: true, defaultW: 260f, defaultH: 400f, minW: 50f, minH: 50f, anchor: QuickcastAnchor);
         QcX = QuickcastPlacement.X; QcY = QuickcastPlacement.Y; QcW = QuickcastPlacement.W!; QcH = QuickcastPlacement.H!; QcPlaced = QuickcastPlacement.Placed;
         QcOpen = G.Toggle("qcopen", "qcopen", false, Tier.Hidden);
 
@@ -95,5 +106,9 @@ internal static class SpellbookKnobs
         RadialProfiles = G.Bag("rp");
         RadialPages = G.Bag("rn");
         Exclusions = G.Bag("ex");
+        BuffSeqs = G.Bag("bs");
+        BuffActive = G.Bag("ba");
+        BuffKeys = G.Bag("bk");
+        Migrated = G.Bag("mg");
     }
 }

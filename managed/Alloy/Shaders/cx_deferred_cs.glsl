@@ -64,10 +64,23 @@ layout(binding = 8) uniform sampler2D uShVis;
 layout(binding = 9) uniform usampler2D uShKey;
 layout(rgba16f, binding = 0) uniform image2D uHdr;
 #ifndef CX_FILM_PASS
-layout(rgba32ui, binding = 1) uniform writeonly uimage2D uLightRec;   // cx_gbuf's light record, every pixel
+layout(rgba32ui, binding = 1) uniform writeonly uimage2D uLightRec;   // cx_gbuf's light record, full size only for a reader
 layout(binding = 6) uniform sampler2D uMoverOcc;
 /// Non-zero when cx_moverdebt wrote half-res mover occlusion this frame: folded into walk epilogue.
 uniform int uMoverOccOn;
+/// The baked ambient-class lights (cx_lightvol_c): LINEAR colour x attenuation on a world-space grid. Their records sit
+/// past uLightCount, so neither list source names one while the volume is bound.
+layout(binding = 28) uniform sampler3D uLightVol;
+uniform vec4 uLightVolMap;   // xyz: world corner of texel (0, 0, 0); w: 1 / cell, 0 = no volume this frame
+
+/// The baked ambient-class light at <paramref name="p"/>, daylight dim applied; zero outside the grid.
+vec3 CxLightVolume(vec3 p)
+{
+    if (uLightVolMap.w <= 0.0) return vec3(0.0);
+    vec3 at = (p - uLightVolMap.xyz) * uLightVolMap.w / vec3(textureSize(uLightVol, 0));
+    if (any(lessThan(at, vec3(0.0))) || any(greaterThan(at, vec3(1.0)))) return vec3(0.0);
+    return textureLod(uLightVol, at, 0.0).rgb * uDayDim;
+}
 
 /// Depth difference, as a share of the pixel's view depth, past which a half-resolution texel has no say.
 const float CX_DEBT_DEPTH = 0.02;
@@ -311,6 +324,17 @@ void CxShGather(ivec2 p, float viewDepth, vec3 N)
         CxShTap(q + ivec2(0, s.y), 0.1875, viewDepth, N, s2, v2, w.z);
         CxShTap(q + s,             0.0625, viewDepth, N, s3, v3, w.w);
     }
+    cxShHave = any(greaterThan(w, vec4(0.0)));
+#ifndef CX_SH_INLOOP
+    // Fast path: when every neighbor visibility sample is fully lit (1.0) and at least one neighbor matched,
+    // every light resolves to 1.0 without slot merging or bilateral folding.
+    if (cxShHave && all(greaterThanEqual(min(min(v0, v1), min(v2, v3)), vec4(1.0))))
+    {
+        cxShSlot = ivec4(-1);
+        cxShVis = vec4(1.0);
+        return;
+    }
+#endif
     ivec4 want = s0;
     if (w.x <= 0.0) want = w.y >= w.z && w.y >= w.w ? s1 : w.z >= w.w ? s2 : s3;
     if (uShRes > 1)
@@ -332,7 +356,6 @@ void CxShGather(ivec2 p, float viewDepth, vec3 N)
     if (den.y <= 0.0) cxShSlot.y = -1;
     if (den.z <= 0.0) cxShSlot.z = -1;
     if (den.w <= 0.0) cxShSlot.w = -1;
-    cxShHave = any(greaterThan(w, vec4(0.0)));
     bool n0 = s0.x >= 0, n1 = s1.x >= 0, n2 = s2.x >= 0;
     cxShNear = n0 ? s0 : n1 ? s1 : n2 ? s2 : s3;
     cxShNearVis = n0 ? v0 : n1 ? v1 : n2 ? v2 : v3;
@@ -466,9 +489,7 @@ void CxTileMark(int i, vec3 lo, vec3 hi, vec3 fcw, float fr, bool hotOn, uint zM
 }
 
 /// L2: the froxels this tile's pixels read -- every column its rect crosses, every slice between its nearest and
-/// farthest deferred pixel -- each walked to its kept prefix, every entry tested against the tile's own box. A light
-/// the box test drops is outside its own window at every pixel of the tile, and one the pixel's froxel culled while
-/// another kept it has no share there, so the walk over the union adds what the walk over the froxel did.
+/// farthest deferred pixel -- each walked to its kept prefix, every entry tested against the tile's own box.
 void CxTileGather(uint lane, vec3 lo, vec3 hi, vec3 fcw, float fr, bool hotOn, uint zMask, bool needCold)
 {
     vec2 a = vec2(gl_WorkGroupID.xy * gl_WorkGroupSize.xy + uvec2(uRect.xy)) + 0.5;
@@ -487,7 +508,7 @@ void CxTileGather(uint lane, vec3 lo, vec3 hi, vec3 fcw, float fr, bool hotOn, u
                 for (uint k = lane; k < n; k += gl_WorkGroupSize.x * gl_WorkGroupSize.y)
                 {
                     uint li = uClIdx[cl * CX_CLUSTER_CAP + k];
-                    if (li >= CX_TILE_LIGHTS) continue;
+                    if (li >= min(uint(uLightCount), CX_TILE_LIGHTS)) continue;
                     uint wIdx = li >> 5u, wBit = 1u << (li & 31u);
                     if (((sLiveBits[wIdx] | sColdBits[wIdx]) & wBit) != 0u) continue;
                     CxTileMark(int(li), lo, hi, fcw, fr, hotOn, zMask, needCold);
@@ -756,19 +777,26 @@ vec3 CxClusteredLightLmCached(vec3 worldPos, vec3 N, vec3 V, float viewDepth, fl
         float ndl = min(smoothstep(0.0, 2.0, tWrap * (1.0 / (1.0 + CX_SOFTEN)) + CX_SOFTEN / (1.0 + CX_SOFTEN)) * 2.0, 1.0) * CxSurfFade(L);
         if (!(ndl > 0.0)) continue;
         vec3 dif = c * (att * ndl);
-        float spread = CxSrcSpread(dd * invD) * cxLod;
-        vec3 H = normalize(V + L);
-        float NoH = clamp(dot(N, H), 0.0, 1.0);
-        float VoH = clamp(dot(H, V), 0.0, 1.0);
-        float fv = CxFresnel(VoH);
-        float NoL = clamp(ndlRaw, 0.0, 1.0);
-        float lobe = CxSpecLobeH(NoH, NoL, fv, rough, specularity, spread);
-        vec3 spc = dif * CX_LOOP_SPEC_H(lobe, NoH, NoL, NoV, VoH, fv, spread);
-        if (mirror) spc *= glossW;
-        if (glossy && slot >= 0 && !farSh)
+        vec3 spc = vec3(0.0);
+        // Under light.fullmodel > 0, back-facing wrapped lights (ndlRaw <= 0) and dim tail lights on non-glossy
+        // surfaces (cxLod <= 0) skip specular evaluation; glossy surfaces keep full highlights and mirror taps.
+        if (uFullModel <= 0.0 || (ndlRaw > 0.0 && (cxLod > 0.0 || glossy)))
         {
-            float l = dot(dif, vec3(0.2126, 0.7152, 0.0722)) * lobe;
-            if (l > mLum) { mLum = l; mSlot = slot; mNdl = ndlRaw; mSpc = spc; }
+            float spread = CxSrcSpread(dd * invD) * cxLod;
+            vec3 H = normalize(V + L);
+            float NoH = clamp(dot(N, H), 0.0, 1.0);
+            float VoH = clamp(dot(H, V), 0.0, 1.0);
+            float fv = CxFresnel(VoH);
+            float NoL = clamp(ndlRaw, 0.0, 1.0);
+            float lobe = CxSpecLobeH(NoH, NoL, fv, rough, specularity, spread);
+            spc = dif * CX_LOOP_SPEC_H(lobe, NoH, NoL, NoV, VoH, fv, spread);
+            if (!glossy && uFullModel > 0.0) spc *= cxLod;
+            if (mirror) spc *= glossW;
+            if (glossy && slot >= 0 && !farSh)
+            {
+                float l = dot(dif, vec3(0.2126, 0.7152, 0.0722)) * lobe;
+                if (l > mLum) { mLum = l; mSlot = slot; mNdl = ndlRaw; mSpc = spc; }
+            }
         }
         if (mirror) { spec += spc; continue; }
         vec3 unsh = CxPointDiffuse(c, att, ndlRaw, ndl);
@@ -850,7 +878,8 @@ void main()
     }
 #ifndef CX_FILM_PASS
     // a zero where no walk will run: last frame's record must never read as this one's
-    if (inRect && !mine) imageStore(uLightRec, p, uvec4(0u));
+    bool writeRecord = all(equal(imageSize(uLightRec), uRect.zw));
+    if (writeRecord && inRect && !mine) imageStore(uLightRec, p, uvec4(0u));
 #endif
     // Bits 0..23 hold slice occupancy, bit 24 any deferred surface, bit 25 any pixel needing cold statics,
     // bit 26 any baked matte pixel, and bit 27 any cube-shadow receiver within range.
@@ -959,13 +988,13 @@ void main()
         int w = int(cs.w);
         bool isStatic = CxLightIsStatic(w);
         int slot = CxLightSlot(w);
-        if (slot >= 0 && farW > 0.0) atomicOr(sTileHasCube, 1u);
         float imp = dot(abs(cs.rgb), vec3(0.299, 0.587, 0.114)) * farW;
         pMeta = uint(clamp(slot + 16, 0, 0x7fff)) | (isStatic ? 0x8000u : 0u)
               | (packHalf2x16(vec2(min(imp, 65504.0), 0.0)) << 16u);
         vec3 dv = e - clamp(e, lo, hi);
         float fMin2 = dot(dv, dv) * invRR;
         pKeep = farW > 0.0 && rw > 0.0 && fMin2 < 1.002 && (rw >= 65000.0 || fMin2 <= rw * 1.002);
+        if (pKeep && slot >= 0) atomicOr(sTileHasCube, 1u);
         if (pKeep && sN > 1u && (uRelevance.x > 0.0 || uFullModel > 0.0))
         {
             pInRel = true;
@@ -985,7 +1014,8 @@ void main()
             else atomicMax(sColdFloorBits, f0Bits);
         }
     }
-    if (anySurface && anySurfCube) CxShLoad(lane);
+    // Issue half-res shadow record fetches BEFORE barrier() so uShKey/uShVis latency hides behind preload SSBO loads.
+    if (anySurface && anySurfCube && (uTiles == 0 || sN != 0u)) CxShLoad(lane);
     barrier();
     uint pBkt = 4u;
     if (pValid && pKeep)
@@ -1085,16 +1115,22 @@ void main()
         {
             walking = true;
             float debt = uMoverOccOn != 0 && baked > 0.5 ? CxDeferredMoverOwe(p - uRect.xy, viewDepth) : 0.0;
-            if (debt > 0.0)
+            vec3 vol = CxLightVolume(h.xyz / h.w);
+            if (debt > 0.0 || vol != vec3(0.0))
             {
-                CxGbufWeights(texelFetch(uGb1, p + ivec2(int(sMaxZ >> 31u), 0), 0), g);
-                imageStore(uLightRec, p, CxLightRecPack(vec3(0.0), vec3(0.0), viewDepth, true, debt));
+                vec3 add = vol != vec3(0.0) ? CxGbufAmbT(texelFetch(uGb2, p, 0).g) * vol : vec3(0.0);
+                if (debt > 0.0)
+                {
+                    CxGbufWeights(texelFetch(uGb1, p + ivec2(int(sMaxZ >> 31u), 0), 0), g);
+                    add -= g.lmShare * debt;
+                }
+                if (writeRecord) imageStore(uLightRec, p, CxLightRecPack(vol, vec3(0.0), viewDepth, baked > 0.5, debt));
                 vec4 hdr = imageLoad(uHdr, p);
-                imageStore(uHdr, p, vec4(CxLitFloor(hdr.rgb - g.lmShare * debt), hdr.a));
+                imageStore(uHdr, p, vec4(CxLitFloor(hdr.rgb + add), hdr.a));
             }
             else
             {
-                imageStore(uLightRec, p, CxLightRecPack(vec3(0.0), vec3(0.0), viewDepth, baked > 0.5, 0.0));
+                if (writeRecord) imageStore(uLightRec, p, CxLightRecPack(vec3(0.0), vec3(0.0), viewDepth, baked > 0.5, 0.0));
             }
         }
         else
@@ -1162,10 +1198,12 @@ void main()
                                      g.lmTexel, g.lmMover, g.lmPick, spec, lmSub);
             walking = true;
             walked = cxWalkN;
+            vec3 vol = CxLightVolume(worldPos);
+            acc += vol; cxAmbWalk += vol;
             float debt = uMoverOccOn != 0 && baked > 0.5 ? CxDeferredMoverOwe(p - uRect.xy, viewDepth) : 0.0;
             if (acc == vec3(0.0) && spec == vec3(0.0) && lmSub == vec3(0.0) && debt <= 0.0)
             {
-                imageStore(uLightRec, p, CxLightRecPack(vec3(0.0), vec3(0.0), viewDepth, baked > 0.5, 0.0));
+                if (writeRecord) imageStore(uLightRec, p, CxLightRecPack(vec3(0.0), vec3(0.0), viewDepth, baked > 0.5, 0.0));
             }
             else
             {
@@ -1182,7 +1220,7 @@ void main()
                 vec3 add = g.diffT * (acc - cxAmbWalk) + g.specT * spec - g.lmShare * owe + ambAdd;
                 // stored the moment it exists: carried to the end of main, its four words sat live across the whole walk
                 // and the mirror tap's rung went from 0.0 to 2.2 ms (82b7b4e)
-                imageStore(uLightRec, p, CxLightRecPack(acc, spec, viewDepth, baked > 0.5, owe));
+                if (writeRecord) imageStore(uLightRec, p, CxLightRecPack(acc, spec, viewDepth, baked > 0.5, owe));
                 vec4 hdr = imageLoad(uHdr, p);
                 // alpha is the probe capture's 1 / distance, which this pass never runs for: hand it back untouched
                 // a negative light's `add` is below zero: the pixel takes it and stops at black, as the framebuffer does

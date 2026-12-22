@@ -24,7 +24,7 @@ public sealed unsafe partial class ChatService
     {
         // Tabs are pure receive-filters; the send channel is the dropdown (window-level).
         // Default is a single All tab; the player adds per-channel tabs via the settings window.
-        _layout = new ChatLayout(new ChatWindow(60, 40, 520, 300,
+        _layout = new ChatLayout(new ChatWindow(ChatWindow.DefaultX, ChatWindow.DefaultY, ChatWindow.DefaultW, ChatWindow.DefaultH,
         [
             new Tab("All",  0xffffffff),
         ])) { Persists = true };
@@ -67,7 +67,7 @@ public sealed unsafe partial class ChatService
         OnMouseWheel = OnMouseWheel,
         OnKey = (key, mods) => OnChatKey(above, key, mods),
         OnText = InsertUtf8,
-        OnFocusLost = above ? null : CancelActiveInputOnFocusLost,
+        OnFocusLost = above ? null : OnChatFocusLost,
         HitTestOverride = (px, py) => MouseOverUi((int)px, (int)py, above),
         PopupOpen = () => PopupOpen(above),
         EscArea = () => _settings.Open && SettingsAbove() == above ? (_settings.X, _settings.Y, _settings.W, _settings.H) : null,
@@ -126,25 +126,17 @@ public sealed unsafe partial class ChatService
         public void FireMouse(int button, int sdlMods) { }
     }
 
-    /// <summary>Pull every chat window back inside the live viewport. Rects are restored from <c>cx.cfg</c> in
-    /// absolute pixels, so a client that comes up smaller than the one that wrote them (windowed after
-    /// fullscreen, another monitor, a Proton prefix) lands the box past the edge, undraggable. Viewport is
-    /// whatever the last draw measured, so this is a no-op on the very first frame.</summary>
-    private static void KeepOnScreen()
+    /// <summary>Project every chat window onto the live viewport using its anchor point and canonical size,
+    /// clamping transiently without overwriting the saved anchor or size so restoring the window size snaps it back.
+    /// Legacy configs without an anchor lazily capture one in memory on the first valid viewport frame.</summary>
+    private static void SyncViewportAnchors()
     {
         float vpW = TextRig.ViewportW, vpH = TextRig.ViewportH;
         if (_layout == null || vpW <= 0f || vpH <= 0f) return;
         ChatWindow[] wins = _layout.Windows;
         for (int i = 0; i < wins.Length; i++)
-        {
-            ChatWindow w = wins[i];
-            float nw = System.Math.Min(w.W, vpW), nh = System.Math.Min(w.H, vpH);
-            float x = Window.ClampAxis(w.X, nw, vpW), y = Window.ClampAxis(w.Y, nh, vpH);
-            if (nw == w.W && nh == w.H && x == w.X && y == w.Y) continue;
-            _log?.Info($"[chat] window {i} was off-screen at ({w.X},{w.Y} {w.W}x{w.H}) in {vpW}x{vpH} -- pulled to ({x},{y} {nw}x{nh})");
-            w.W = nw; w.H = nh; w.X = x; w.Y = y;
-            DirtyAll();
-        }
+            if (wins[i].ApplyViewport(vpW, vpH))
+                _ingest.Pending = true;
     }
 
     /// <summary>The chat window's per-frame content draw (UiHostService, via <see cref="UiHost.DrawFrame"/>). Lays
@@ -167,6 +159,13 @@ public sealed unsafe partial class ChatService
         bool inModule = GameGate.InModule;
         if (_wasInModule && !inModule) ResetSession();
         _wasInModule = inModule;
+        // First frame in a module: a server other than the last one takes the old server's Tell tabs with it.
+        if (inModule && _layout is { WorldPending: true } entered && entered.EnterWorld(PlayerIdentity.ServerAddress()))
+        {
+            _log?.Info("[chat] another server: the last one's tell tabs are closed");
+            DirtyAll();
+            Rebuild();
+        }
 
         if (Owns(IsTyping, _settings) && _layout != null && UnusableTypingReason(_layout.Focused) is string closeWhy)
         {
@@ -215,7 +214,7 @@ public sealed unsafe partial class ChatService
                 Rebuild();
             }
             PollGameClock();
-            KeepOnScreen();
+            SyncViewportAnchors();
             if (_ingest.Pending) Rebuild();
             ChatRenderer.Draw(false);
             if (!SettingsAbove()) DrawSettings();
@@ -470,19 +469,22 @@ public sealed unsafe partial class ChatService
         TypingSignal.Reset();               // session edge: drop the latch, never send (the connection is gone)
         KeyboardMode(false);                // drop any keyboard capture left from the old session
         _settings.Reset();                  // close + drop any half-owned press so no stray up gets eaten next session
+        _editPress = _editDrag = false;     // likewise an edit-text press
         if (_layout != null) ResetLayoutForSession(_layout);
     }
 
     /// <summary>Reset per-session tab and window state across <paramref name="layout"/> at a module boundary:
     /// clears stale session <see cref="Tab.PlayerId"/>s (while preserving <see cref="Tab.PinnedName"/>), unread
-    /// flags, scrollback, and channel memory so a recycled ID in the next session cannot leak into a pinned tab.
-    /// Idempotent and zero-alloc.</summary>
+    /// flags, scrollback, and channel memory so a recycled ID in the next session cannot leak into a pinned tab, and
+    /// drops any press left held. Idempotent and zero-alloc.</summary>
     internal static void ResetLayoutForSession(ChatLayout layout)
     {
+        layout.WorldPending = true;
         ChatWindow[] wins = layout.Windows;
         for (int wi = 0; wi < wins.Length; wi++)
         {
             ChatWindow w = wins[wi];
+            w.CancelGrab();   // a press the old session never released is not this one's
             var wt = w.Tabs;
             for (int ti = 0; ti < wt.Count; ti++)
             {

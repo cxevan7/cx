@@ -89,11 +89,9 @@ internal static unsafe partial class Weather
     /// <paramref name="pad"/>: prints and furrows both land here, so neither is culled by the other's box.</summary>
     private static void GrowTrackBounds(Vector2 a, Vector2 b, float pad, float now)
     {
-        _side.MinX = MathF.Min(_side.MinX, MathF.Min(a.X, b.X) - pad);
-        _side.MinY = MathF.Min(_side.MinY, MathF.Min(a.Y, b.Y) - pad);
-        _side.MaxX = MathF.Max(_side.MaxX, MathF.Max(a.X, b.X) + pad);
-        _side.MaxY = MathF.Max(_side.MaxY, MathF.Max(a.Y, b.Y) + pad);
-        _side.LastPrint = now;
+        // the stamp joins the time-bucketed bounds ring the stock prints use, so it fades out of the box as they do
+        _side.RecordBound(MathF.Min(a.X, b.X) - pad, MathF.Min(a.Y, b.Y) - pad, MathF.Max(a.X, b.X) + pad, MathF.Max(a.Y, b.Y) + pad,
+                          now, MathF.Max(TrackFill.V, 1e-3f));
     }
 
     /// <summary>One texel of a stamp: it takes depth <paramref name="d"/> where that is at least as deep as what it still

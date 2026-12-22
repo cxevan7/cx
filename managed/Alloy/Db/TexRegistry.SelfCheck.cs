@@ -371,8 +371,10 @@ internal static unsafe partial class TexRegistry
 
         Release(a);
         Expect(StateOf(a) == TexState.Resident, "the first release of two dropped the slot out of Resident");
+        int invIdle0 = InvalidateSerial;
         Release(a);
         Expect(StateOf(a) == TexState.Idle, "the last release did not leave the slot Idle (ADR 0023)");
+        Expect(InvalidateSerial == invIdle0, "a refcount-0 idle transition moved InvalidateSerial -- unrelated static batch caches would bust");
         TexId again = Insert("cx_selfcheck_a", TexKind.Plain);
         Expect(again.Index == a.Index && StateOf(again) == TexState.Resident,
             "an idle slot was not handed back warm -- ADR 0023's second sight costs nothing");
@@ -471,6 +473,20 @@ internal static unsafe partial class TexRegistry
         Retire(t1.Index);
         Expect(TableSerial != serial0, "a retire did not move TableSerial");
         Expect(InvalidateSerial != inv0, "a retire did not move InvalidateSerial");
+        // A `.txi` word the table cannot see moves the serial through the table, so the table's own next transition
+        // shows a serial nobody has seen yet. A bump kept only in the C# copy was repeated by the next one, and a
+        // reader that stamped the bumped value read "unchanged" across a real change.
+        TexId t2 = Insert("cx_selfcheck_txi_serial", TexKind.Plain);
+        int stampTxi = TableSerial;
+        TxiForCheck(t2, "blending punchthrough\r\n");
+        int afterTxi = TableSerial;
+        Expect(afterTxi != stampTxi, "a .txi blend change did not move TableSerial");
+        Expect(afterTxi == cxrs_tex_table_serial(_tbl),
+            $"TableSerial reads {afterTxi} after a .txi change but the table holds {cxrs_tex_table_serial(_tbl)}");
+        Land(t2, 4243u, 16, cov: TexCoverage.Opaque);
+        Expect(TableSerial != stampTxi && TableSerial != afterTxi,
+            $"an arrival after a .txi change showed serial {TableSerial} again (shown since stamp {stampTxi}: {afterTxi})");
+        Retire(t2.Index);
 
         // Streaming shadow mask watches: an opaque arrival causes zero shadow invalidation, while cutout and
         // anyArrival (blended/faded/coverage/content) arrivals report ONLY the changed TexId without tripping
@@ -544,6 +560,38 @@ internal static unsafe partial class TexRegistry
         Decode(dj, one);
         Expect(dj.Compressed && dj.Levels == 1, $"a one-level DDS was given {dj.Levels} level(s) -- the padding is sampled");
         DdsReader.FreePrepared(dj.Data);
+        // 4b: static mipped >=64px TGA transcodes to BC1 (opaque) / BC3 (alpha) on worker while keeping coverage exact.
+        bool bcnBoot = Renderer.Bcn.Boot;
+        try
+        {
+            Renderer.Bcn.Boot = true;
+            var opaquePx = new Rgba8[64 * 64];
+            Array.Fill(opaquePx, new Rgba8(100, 140, 180, 255));
+            byte[] tgaOpaque = Tga(opaquePx, 64, 64);
+            var jOpaque = new Job { Kind = TexKind.Plain, Resref = "cx_test_wall", Mip = true, Loc = new TexLoadRead.TexLocation(TexLoadRead.KindLoose, 0, "", 0, -1, tgaOpaque.Length, false, TgaResType) };
+            Decode(jOpaque, tgaOpaque);
+            Expect(jOpaque.Why == null && jOpaque.Compressed && jOpaque.NativeCompressed && jOpaque.GlFmt == DdsReader.GlFormat(DdsReader.Fmt.Bc1)
+                   && jOpaque.Channels == 3 && jOpaque.Cov == TexCoverage.Opaque && jOpaque.Levels == 7,
+                $"opaque 64x64 mipped TGA did not transcode to BC1 (fmt=0x{jOpaque.GlFmt:x}, comp={jOpaque.Compressed}, cov={jOpaque.Cov})");
+            if (jOpaque.Data != null) NativeMemory.Free(jOpaque.Data);
+
+            opaquePx[0] = new Rgba8(100, 140, 180, 0);
+            byte[] tgaCut = Tga(opaquePx, 64, 64);
+            var jCut = new Job { Kind = TexKind.Plain, Resref = "cx_test_leaf", Mip = true, Cuts = true, Loc = new TexLoadRead.TexLocation(TexLoadRead.KindLoose, 0, "", 0, -1, tgaCut.Length, false, TgaResType) };
+            Decode(jCut, tgaCut);
+            Expect(jCut.Why == null && jCut.Compressed && jCut.NativeCompressed && jCut.GlFmt == DdsReader.GlFormat(DdsReader.Fmt.Bc3)
+                   && jCut.Channels == 4 && jCut.Cov == TexCoverage.Cutout && jCut.Levels == 7,
+                $"cutout 64x64 mipped TGA did not transcode to BC3 with Cutout coverage (fmt=0x{jCut.GlFmt:x}, comp={jCut.Compressed}, cov={jCut.Cov})");
+            if (jCut.Data != null) NativeMemory.Free(jCut.Data);
+        }
+        finally { Renderer.Bcn.Boot = bcnBoot; }
+
+        // 4c: >1024px PBR companion DDS slices to <=1024px while diffuse stays full-res.
+        Expect(SliceLevel(2048, 2048, 4, CompanionMaxSide, out int capLvl, out int capW, out int capH, out long capSkip)
+               && capLvl == 1 && capW == 1024 && capH == 1024 && capSkip == DdsReader.LevelSize(2048, 2048, 4),
+            $"2048x2048 companion slice math gave lvl={capLvl} {capW}x{capH} skip={capSkip}");
+        Expect(!SliceLevel(1024, 1024, 4, CompanionMaxSide, out _, out _, out _, out _),
+            "1024x1024 companion map should not be sliced");
 
         ok &= RuntimeOverrideCheck(log);
         ok &= SamplerOverrideCheck(log);
@@ -551,6 +599,7 @@ internal static unsafe partial class TexRegistry
         ok &= BusyRetryAndWorkerTxiCheck(log);
         ok &= SyncAndUrgentCheck(log);
         ok &= IdleAnimationCheck(log);
+        ok &= RecycleDropsManagedBuffersCheck(log);
 
         // a handle to an evicted slot resolves to nothing: the whole reason no holder needs a death notice
         Retire(a.Index);
@@ -983,7 +1032,12 @@ internal static unsafe partial class TexRegistry
             // 5. Missing Vulkan device (headless / pre-device) leaves the slot Loading rather than Failed.
             _urg.SyncUploadStandIn = null;
             noDevSlot = Insert("cx_sync_nodev", TexKind.Plain);
-            bool ok5 = EnsureResidentSync(noDevSlot);
+            // no log is no device to the mirror: on a box with a card, an earlier golden may have left the real one up
+            ExtenderLog? logWas = _log;
+            _log = null;
+            bool ok5;
+            try { ok5 = EnsureResidentSync(noDevSlot); }
+            finally { _log = logWas; }
             check.Expect(!ok5 && StateOf(noDevSlot) == TexState.Loading,
                          "EnsureResidentSync failed a slot instead of leaving it Loading when no Vulkan device exists");
 
@@ -1174,5 +1228,100 @@ internal static unsafe partial class TexRegistry
         }
         log.Info(check.Ok ? "TexRegistry.IdleAnimation.SelfCheck: passed" : "TexRegistry.IdleAnimation.SelfCheck: FAILED");
         return check.Ok;
+    }
+
+    /// <summary>Recycled jobs release their managed <c>Pixels</c>/<c>Ripple</c> references immediately without
+    /// waiting for the next rent, while a live animation that took ownership of the buffer keeps it alive.</summary>
+    private static bool RecycleDropsManagedBuffersCheck(ExtenderLog log)
+    {
+        var check = new Checker(log, "TexRegistry.Recycle.SelfCheck");
+        (WeakReference pixRef, WeakReference ripRef, WeakReference livePixRef, Cycle keepLive) = RecycleJobsForCheck();
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        check.Expect(!pixRef.IsAlive, "a recycled job's unowned Pixels array must be collectable without another rent");
+        check.Expect(!ripRef.IsAlive, "a recycled job's unowned Ripple state must be collectable without another rent");
+        check.Expect(livePixRef.IsAlive && keepLive.Pixels.Length == 4096,
+            "a live Cycle that took ownership of a job's Pixels array must stay alive after Recycle");
+        GC.KeepAlive(keepLive);
+        Job rented = Rent();
+        try
+        {
+            check.Expect(rented.Pixels == null && rented.Ripple == null,
+                "a pooled job must hold null Pixels and Ripple references");
+        }
+        finally { Recycle(rented); }
+
+        // #359: CutGrid keeps the full native sheet in j.Data and copies it into j.Pixels while shrinking j.Bytes
+        // to one cell; queue backpressure must charge both retained buffers rather than one cell.
+        byte[] tga = new byte[18 + 16 * 16 * 4];
+        tga[2] = 2;
+        BinaryPrimitives.WriteUInt16LittleEndian(tga.AsSpan(12), 16);
+        BinaryPrimitives.WriteUInt16LittleEndian(tga.AsSpan(14), 16);
+        tga[16] = 32;
+        Job grid = Rent();
+        try
+        {
+            ResetJob(grid, 0, 1, 1, "cx_grid_charge", TexKind.Plain, cuts: false, fast: true, urgent: false);
+            grid.Loc = new TexLoadRead.TexLocation(0, 0, "cx_grid_charge", 0, tga.Length, tga.Length, false, TgaResType);
+            grid.GridX = 4;
+            grid.GridY = 4;
+            Decode(grid, tga);
+            check.Expect(grid.Why == null && grid.Bytes == 4 * 4 * 4,
+                $"a 4x4 grid of a 16x16 RGBA TGA uploads one 64 B cell (why={grid.Why}, bytes={grid.Bytes})");
+            check.Expect(QueueCharge(grid) == 2L * 16 * 16 * 4,
+                $"a 4x4 grid charges both native and managed full-sheet buffers (2048 B, got {QueueCharge(grid)})");
+        }
+        finally { Recycle(grid); }
+
+        Job plain = Rent();
+        try
+        {
+            ResetJob(plain, 0, 1, 1, "cx_plain_charge", TexKind.Plain, cuts: false, fast: true, urgent: false);
+            plain.Loc = new TexLoadRead.TexLocation(0, 0, "cx_plain_charge", 0, tga.Length, tga.Length, false, TgaResType);
+            plain.Mip = false;
+            Decode(plain, tga);
+            check.Expect(plain.Why == null && plain.Bytes == 16 * 16 * 4 && QueueCharge(plain) == 16 * 16 * 4,
+                $"a 1x1 16x16 RGBA TGA charges its 1024 B native buffer (why={plain.Why}, bytes={plain.Bytes}, charge={QueueCharge(plain)})");
+        }
+        finally { Recycle(plain); }
+
+        Job empty = Rent();
+        try
+        {
+            ResetJob(empty, 0, 1, 1, "cx_empty_charge", TexKind.Plain, cuts: false, fast: true, urgent: false);
+            check.Expect(QueueCharge(empty) == 0, $"an empty/failed job charges 0 B (got {QueueCharge(empty)})");
+        }
+        finally { Recycle(empty); }
+
+        log.Info(check.Ok ? "TexRegistry.Recycle.SelfCheck: passed" : "TexRegistry.Recycle.SelfCheck: FAILED");
+        return check.Ok;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static (WeakReference Pix, WeakReference Rip, WeakReference LivePix, Cycle KeepLive) RecycleJobsForCheck()
+    {
+        Job unowned = Rent();
+        var unownedPixels = new byte[4096];
+        var unownedRipple = new Arturo
+        {
+            W = 4, H = 4, Aw = 2, Ah = 2, Px = 4, Speed = 1f,
+            Cur = new float[4], Prev = new float[4], Next = new float[4],
+            Src = new byte[64], Out = new byte[64],
+        };
+        unowned.Pixels = unownedPixels;
+        unowned.Ripple = unownedRipple;
+        var pixRef = new WeakReference(unownedPixels);
+        var ripRef = new WeakReference(unownedRipple);
+        Recycle(unowned);
+
+        Job owned = Rent();
+        var livePixels = new byte[4096];
+        owned.Pixels = livePixels;
+        var keepLive = new Cycle { Pixels = livePixels };
+        var livePixRef = new WeakReference(livePixels);
+        Recycle(owned);
+
+        return (pixRef, ripRef, livePixRef, keepLive);
     }
 }

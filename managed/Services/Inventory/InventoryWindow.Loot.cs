@@ -58,6 +58,9 @@ internal sealed partial class InventoryWindow
     private float Lx(float d) => LootX + d * S;
     private float Ly(float d) => Y + d * S;
 
+    /// <summary>Screen bounds of the attached container/chest loot pane.</summary>
+    public (float X, float Y, float W, float H) LootRect() => (LootX, Y, LootW, LootH);
+
     private bool InLootPane(float px, float py) => LootShown && px >= LootX && px < LootX + LootW && py >= Y && py < Y + LootH;
 
     private InvHit LootHit(float px, float py)
@@ -107,7 +110,7 @@ internal sealed partial class InventoryWindow
     private void LootTick(float dt)
     {
         if (!LootShown) return;
-        if (DragScroll && _drag && _mx >= Lx(Pad) && _mx < Lx(Pad + LootGridW))
+        if (DragScroll && Dragging && _mx >= Lx(Pad) && _mx < Lx(Pad + LootGridW))
         {
             float edge = Cell * S / 2f, gy0 = Ly(LootGridY), gy1 = Ly(LootGridY + LootViewRows * Cell);
             int run = _my >= gy0 && _my < gy0 + edge ? -1 : _my > gy1 - edge && _my < gy1 ? 1 : 0;
@@ -236,6 +239,33 @@ internal sealed partial class InventoryWindow
         return true;
     }
 
+    /// <summary>Check whether splitting <paramref name="oid"/> into a temporary stack for a partial bulk-sell has room
+    /// in its repository (preventing <c>CNWSCreature::SplitItem</c> from dropping the split item on the ground), and
+    /// report the expected backpack landing page (<c>0..5</c>) or <c>-1</c> when unknown.</summary>
+    internal bool CheckSplitSpace(uint oid, out int hintPage)
+    {
+        hintPage = -1;
+        if (!Open) return true;
+        int li = LootShown ? Loot.Find(oid) : -1;
+        if (li >= 0)
+        {
+            ref InvItem it = ref Loot.Items[li];
+            return !LootFull(it.W, it.H);
+        }
+        int bi = Model.Find(oid);
+        if (bi >= 0)
+        {
+            ref InvItem it = ref Model.Items[bi];
+            if (Model.FirstFree(it.W, it.H, 0, PageLimit, out _, out int freeY))
+            {
+                hintPage = freeY / InventoryModel.Rows;
+                return true;
+            }
+            return !BackpackFull(it.W, it.H);
+        }
+        return true;
+    }
+
     /// <summary>Take all stops short, and says how far it got.</summary>
     private void TakeAllStopped()
     {
@@ -309,7 +339,7 @@ internal sealed partial class InventoryWindow
         for (int i = 0; i < Loot.Count && n < icons.Length; i++)
         {
             ref InvItem it = ref Loot.Items[i];
-            if (_drag && it.Oid == _dragOid) continue;
+            if (Dragging && it.Oid == _dragOid) continue;
             if (!LootCellRect(it.X, it.Y, out float ix, out float iy, it.H)) continue;
             float iw = Math.Max(1, it.W) * c, ih = Math.Max(1, it.H) * c;
             if (ItemTint(it) is uint tint and not 0) Fill(lu, ix + 1f, iy + 1f, ix + iw, iy + ih, tint, 0.32f);
@@ -329,7 +359,7 @@ internal sealed partial class InventoryWindow
     private void LootOver(VertexBatch lo, InvHit h)
     {
         float s = S;
-        if (_drag)
+        if (Dragging)
         {
             InvAction? a = LootDrop(h, describe: false);
             Footprint(h, LootModel.Cols, LootModel.Rows, out int x, out int y);

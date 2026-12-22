@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using CX.Alloy.Physics;
+using CX.Framework;
 
 namespace CX.Alloy.Db;
 
@@ -48,24 +49,12 @@ public static unsafe partial class DbAnim
 
     /// <summary>The cell a rig of <paramref name="bones"/> bones takes: the smallest power of two of at least
     /// two that holds it, or 0 for a rig past a whole palette -- refused, never clipped.</summary>
-    private static int DanglyCellFor(int bones)
-    {
-        if (bones <= 0 || bones > BoneCount) return 0;
-        int cell = 2;
-        while (cell < bones) cell <<= 1;
-        return cell;
-    }
+    private static int DanglyCellFor(int bones) => RustHost.P18DbAnimDanglyCellFor(bones);
 
     /// <summary>The rig's largest excursion in node units: the cage times <c>dangly.cage</c> for a rig whose
     /// bones translate, the chord its longest arm sweeps through the cone for one whose segments turn.</summary>
     private static float DanglyReach(DanglyRig rig)
-    {
-        if (!rig.Shear) return 2f * rig.Arm * MathF.Sin(0.5f * rig.Cone);
-        float r = 0f;
-        float[] cap = rig.JointCap;
-        for (int j = 0; j < cap.Length; j++) if (cap[j] > r) r = cap[j];
-        return r * Dangly.Cage.V;
-    }
+        => RustHost.P18DbAnimDanglyReach(rig.Shear, rig.Arm, rig.Cone, rig.JointCap, Dangly.Cage.V);
 
     /// <summary>The absolute bone index of <paramref name="part"/>'s cell, or -1 when the rig is bigger than a
     /// palette or the renderer's bone stage will not grow. Idempotent: a part already holding a cell of the
@@ -168,12 +157,15 @@ public static unsafe partial class DbAnim
     }
 
     /// <summary>...and one part's stock state: its dynamic vertex buffer, its private arena range and the
-    /// private recipe that draws it.</summary>
+    /// private recipe that draws it. The part lives on (it went past the far band, came to rest, or took the
+    /// rigged path), so the record feed is told its recipe moved: the fold interns the shared recipe again and
+    /// re-seats the slot on it. Untold, the slot kept the retired index, and a static's bush drew the mesh the
+    /// table gave that index next -- a tile proxy or a placeable's base sheet, hung where the bush stands.</summary>
     private static void DanglyDropStock(int part)
     {
         if (_dangly.Fade[part] is { } f) f.Left = 0f;
         if (_dyn[part].Length == 0 && _dangly.Stock[part] == null) return;
-        DynDrop(part);
+        if (DynDrop(part)) SceneDb.TouchPart(part, Dirty.Material);
         _dangly.Stock[part] = null;
     }
 

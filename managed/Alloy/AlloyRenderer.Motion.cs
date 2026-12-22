@@ -1,11 +1,11 @@
 using System;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using CX.Alloy.Db;
 using CX.Framework;
 using CX.Graphics;
 using CX.Rhi;
-using Vortice.Vulkan;
 
 namespace CX.Alloy;
 
@@ -48,12 +48,12 @@ public sealed unsafe partial class AlloyRenderer
         int i = _armed ? SlotOfPart(part) : -1;
         if (i < 0) return;
         if (_dpSeq != _frameSeq) { _dpSeq = _frameSeq; _dpUsed = 0; }
-        int need = _dpUsed + outgoing.Length * 3;
-        if (need > _dpStage.Length
-            && !_dpStage.Grow(Math.Max(_dpStage.Length * 2, Math.Max(need, 1 << 16)))) return;
-        MemoryMarshal.Cast<Vector3, float>(outgoing).CopyTo(_dpStage.Span.Slice(_dpUsed, outgoing.Length * 3));
+        int cap = RustHost.P19SceneNextDanglyPrevCap(_dpUsed, outgoing.Length, _dpStage.Length);
+        if (cap < 0 || (cap > _dpStage.Length && !_dpStage.Grow(cap))) return;
+        int floats = outgoing.Length * 3;
+        MemoryMarshal.Cast<Vector3, float>(outgoing).CopyTo(_dpStage.Span.Slice(_dpUsed, floats));
         _oDpAt[i] = _frameSeq; _oDpBase[i] = _dpUsed; _oDpN[i] = outgoing.Length;
-        _dpUsed = need;
+        _dpUsed += floats;
     }
 
     /// <summary>Was slot <paramref name="i"/>'s dangly solve snapshotted this frame?</summary>
@@ -71,25 +71,31 @@ public sealed unsafe partial class AlloyRenderer
     private static bool PaletteMoved(in BonePalette now, in BonePalette prev)
     {
         ReadOnlySpan<Matrix4x4> a = now, b = prev;
-        return !MemoryMarshal.AsBytes(a).SequenceEqual(MemoryMarshal.AsBytes(b));
+        return RustHost.P19ScenePaletteMoved(a, b);
     }
 
     /// <summary>The two motion levels of one model change: the shadow re-bake's coarse step and the velocity
     /// sweep's fine one.</summary>
     private static (bool Caster, bool Mover) MoveLevels(in Matrix4x4 was, in Matrix4x4 now)
-        => (Moved(in was, in now, CasterStep), Moved(in was, in now, MoveStep));
+    {
+        RustSceneMoveLevelsOut lv = RustHost.P19SceneMoveLevels(in was, in now);
+        return (lv.CasterMoved != 0, lv.MoverMoved != 0);
+    }
 
     /// <summary>Is slot <paramref name="i"/> a mover this frame: its model moved at the sweep's step, a posed skin's
     /// palette changed, or a dangly part was solved.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool SlotMoverNow(int i, bool posed, bool dangly)
     {
         bool mv = _mvMovedAt[i] == _frameSeq;
-        return posed ? mv || PoseMovedNow(_oBone[i]) : dangly || mv && _oMx[i];
+        return posed ? mv || PoseMovedNow(_oBone[i]) : dangly || (mv && _oMx[i]);
     }
 
     /// <summary>Did the palette at bone base <paramref name="bone"/> change between the two staged frames?</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool PoseMovedNow(int bone)
     {
+        if (bone < 0) return false;
         int s = bone / BoneCount;
         return s < _boneSlots && PaletteMoved(in _boneStage.Span[s], in _bonePrevStage.Span[s]);
     }
@@ -97,13 +103,15 @@ public sealed unsafe partial class AlloyRenderer
     /// <summary>Does a moved draw join the sweep: it writes depth -- a blended one as a content pair's plain blend
     /// (<paramref name="hosted"/>) or through <see cref="VkBlendDepth"/> (<paramref name="blendDepth"/>) -- and no
     /// content vertex half of its own (<paramref name="ownVertex"/>) places it where stock skinning would not.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool MoverJoins(int cls, bool ownDepth, bool ownVertex, bool hosted = false, bool blendDepth = false)
         => (cls == (int)AlloyClass.Opaque || cls == (int)AlloyClass.Cutout
-            || cls == (int)AlloyClass.Blended && (hosted || blendDepth && !ownDepth))
+            || (cls == (int)AlloyClass.Blended && (hosted || (blendDepth && !ownDepth))))
            && !(ownDepth && ownVertex);
 
     /// <summary>The sweep's depth test for a mover of class <paramref name="cls"/> whose content pair may cut its own
     /// coverage (<paramref name="ownCoverage"/>): EQUAL for anything with holes, so they keep the camera field.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static CompareOp MoverDepthOf(int cls, bool ownCoverage)
         => cls != (int)AlloyClass.Opaque || ownCoverage ? CompareOp.Equal : WorldDepth.NearerOrEqual;
 
@@ -129,6 +137,28 @@ public sealed unsafe partial class AlloyRenderer
         Matrix4x4 turned = Matrix4x4.CreateRotationZ(0.003f) * at;
         var (c3, m3) = MoveLevels(in at, in turned);
         check.Expect(!c3 && m3, "a 0,17 degree turn moves the velocity but does not re-bake the shadow");
+
+        {
+            // A mill wheel turning 0,003 rad a frame: every frame is under the caster step, the fourth is 0,012 past the bake.
+            int i = MaxOwned - 1, keepAt = _recMovedAt[i];
+            Matrix4x4 keepModel = _recCastModel[i];
+            _recMovedAt[i] = _frameSeq - 9;
+            check.Expect(StampCasterMove(i, in at, casterMoved: false, moverMoved: false, enrolled: true) && _recMovedAt[i] == _frameSeq,
+                         "a new tenant is stamped a caster move");
+            _recMovedAt[i] = _frameSeq - 9;
+            int stampedOn = 0;
+            for (int n = 1; n <= 4 && stampedOn == 0; n++)
+            {
+                Matrix4x4 now = Matrix4x4.CreateRotationZ(0.003f * n) * at;
+                if (StampCasterMove(i, in now, casterMoved: false, moverMoved: true, enrolled: false)) stampedOn = n;
+            }
+            check.Expect(stampedOn == 4 && _recMovedAt[i] == _frameSeq, "a slow turn re-bakes its shadow once it adds up to the caster step");
+            _recMovedAt[i] = _frameSeq - 9;
+            Matrix4x4 back = Matrix4x4.CreateRotationZ(0.015f) * at;
+            check.Expect(!StampCasterMove(i, in back, casterMoved: false, moverMoved: true, enrolled: false) && _recMovedAt[i] == _frameSeq - 9,
+                         "a sway that stays within the step of the baked pose does not re-bake");
+            _recMovedAt[i] = keepAt; _recCastModel[i] = keepModel;
+        }
 
         check.Expect(EnsureBoneSlots(1) && _boneStage.Length > 0 && _bonePrevStage.Length > 0, "the bone stage holds one slot");
         if (_boneStage.Length > 0 && _bonePrevStage.Length > 0)
@@ -163,8 +193,8 @@ public sealed unsafe partial class AlloyRenderer
                      "an opaque mover whose content pair cuts its own coverage tests EQUAL, so the gaps between strands keep the camera field");
         check.Expect(MoverDepthOf((int)AlloyClass.Opaque, ownCoverage: false) == CompareOp.GreaterEqual, "an opaque mover keeps the nearer-or-equal test");
 
-        check.Expect(sizeof(VkDrawIndexedIndirectCommand) == CullPass.CmdUints * sizeof(uint),
-                     "VkDrawIndexedIndirectCommand matches the five-word indirect command stride");
+        check.Expect(sizeof(MoverDrawCommand) == CullPass.CmdUints * sizeof(uint),
+                     "MoverDrawCommand matches the five-word indirect command stride");
         check.Expect(MoverBucketCount == MeshArena.Formats * MoverDepthKinds,
                      "mover MDI bucket count covers every arena format and depth test");
         bool bucketBijection = true;
@@ -179,9 +209,9 @@ public sealed unsafe partial class AlloyRenderer
             }
         check.Expect(bucketBijection, "every (arenaFormat, depthCompare) pair maps to a unique mover MDI bucket");
 
-        VkDrawIndexedIndirectCommand sampleCmd = MoverIndirectCommand(360, 1200, 4096);
-        check.Expect(sampleCmd.indexCount == 360u && sampleCmd.instanceCount == 1u && sampleCmd.firstIndex == 1200u
-                     && sampleCmd.vertexOffset == 4096 && sampleCmd.firstInstance == 0u,
+        MoverDrawCommand sampleCmd = MoverIndirectCommand(360, 1200, 4096);
+        check.Expect(sampleCmd.IndexCount == 360u && sampleCmd.InstanceCount == 1u && sampleCmd.FirstIndex == 1200u
+                     && sampleCmd.VertexOffset == 4096 && sampleCmd.FirstInstance == 0u,
                      "MoverIndirectCommand populates all five indirect draw fields");
 
         // Interleaved movers across formats and depth ops scatter stably into contiguous bucket runs with aligned slot/cmd pairs.
@@ -191,7 +221,7 @@ public sealed unsafe partial class AlloyRenderer
         int bUvEq = MoverBucket((int)MeshArena.Fmt.SkinnedUv, CompareOp.Equal);
         ReadOnlySpan<int> srcSlots = [101, 202, 303, 404, 505, 606];
         ReadOnlySpan<byte> srcBuckets = [(byte)bSkinNear, (byte)bStatNear, (byte)bUvEq, (byte)bSkinNear, (byte)bStatEq, (byte)bStatNear];
-        ReadOnlySpan<VkDrawIndexedIndirectCommand> srcCmds =
+        ReadOnlySpan<MoverDrawCommand> srcCmds =
         [
             MoverIndirectCommand(10, 1, 100), MoverIndirectCommand(20, 2, 200), MoverIndirectCommand(30, 3, 300),
             MoverIndirectCommand(40, 4, 400), MoverIndirectCommand(50, 5, 500), MoverIndirectCommand(60, 6, 600),
@@ -200,7 +230,7 @@ public sealed unsafe partial class AlloyRenderer
         for (int m = 0; m < srcBuckets.Length; m++) bucketCount[srcBuckets[m]]++;
         Span<int> bucketStart = stackalloc int[MoverBucketCount];
         Span<int> dstSlots = stackalloc int[srcSlots.Length];
-        Span<VkDrawIndexedIndirectCommand> dstCmds = stackalloc VkDrawIndexedIndirectCommand[srcSlots.Length];
+        Span<MoverDrawCommand> dstCmds = stackalloc MoverDrawCommand[srcSlots.Length];
         int scattered = ScatterMoverBuckets(srcSlots.Length, srcSlots, srcBuckets, srcCmds, bucketCount, bucketStart, dstSlots, dstCmds);
         check.Expect(scattered == 6
                      && bucketStart[bStatNear] == 0 && bucketCount[bStatNear] == 2
@@ -208,18 +238,19 @@ public sealed unsafe partial class AlloyRenderer
                      && bucketStart[bSkinNear] == 3 && bucketCount[bSkinNear] == 2
                      && bucketStart[bUvEq] == 5 && bucketCount[bUvEq] == 1,
                      "ScatterMoverBuckets computes exact contiguous bucket starts and counts");
-        check.Expect(dstSlots[0] == 202 && dstCmds[0].indexCount == 20u && dstCmds[0].vertexOffset == 200
-                     && dstSlots[1] == 606 && dstCmds[1].indexCount == 60u && dstCmds[1].vertexOffset == 600
-                     && dstSlots[2] == 505 && dstCmds[2].indexCount == 50u && dstCmds[2].vertexOffset == 500
-                     && dstSlots[3] == 101 && dstCmds[3].indexCount == 10u && dstCmds[3].vertexOffset == 100
-                     && dstSlots[4] == 404 && dstCmds[4].indexCount == 40u && dstCmds[4].vertexOffset == 400
-                     && dstSlots[5] == 303 && dstCmds[5].indexCount == 30u && dstCmds[5].vertexOffset == 300,
+        check.Expect(dstSlots[0] == 202 && dstCmds[0].IndexCount == 20u && dstCmds[0].VertexOffset == 200
+                     && dstSlots[1] == 606 && dstCmds[1].IndexCount == 60u && dstCmds[1].VertexOffset == 600
+                     && dstSlots[2] == 505 && dstCmds[2].IndexCount == 50u && dstCmds[2].VertexOffset == 500
+                     && dstSlots[3] == 101 && dstCmds[3].IndexCount == 10u && dstCmds[3].VertexOffset == 100
+                     && dstSlots[4] == 404 && dstCmds[4].IndexCount == 40u && dstCmds[4].VertexOffset == 400
+                     && dstSlots[5] == 303 && dstCmds[5].IndexCount == 30u && dstCmds[5].VertexOffset == 300,
                      "ScatterMoverBuckets preserves stable per-bucket order and 1:1 slot-to-command pairing");
         return check.Ok;
     }
 
     private static void NoteMoverDraw(int n, bool skinned, bool dangly, CompareOp test)
     {
+        if ((uint)_mvN >= (uint)_mvDraw.Length) return;
         _mvDraw[_mvN++] = new MoverDraw { Draw = n, Test = test };
         _mvSkinned |= skinned;
         _mvDangly |= dangly;

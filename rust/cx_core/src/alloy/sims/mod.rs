@@ -15,7 +15,9 @@
 #![allow(clippy::manual_range_contains, clippy::too_many_arguments)]
 
 pub mod emitter_pool;
+pub mod fluid_hull;
 pub mod fluid_water;
+pub mod waterfall;
 
 pub mod air;
 pub mod anim_behavior;

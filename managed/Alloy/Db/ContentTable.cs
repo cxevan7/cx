@@ -188,8 +188,7 @@ internal static unsafe class ContentTable
         {
             TableState s = _st;
             int lim = s.CapOverride ?? SoftRowLimit;
-            return lim - s.Used < Math.Max(1, lim / share)
-                || MaxPool - s.PoolTop < Math.Max(1, MaxPool / share);
+            return RustHost.P18DbSceneContentShortPressure(s.Used, lim, s.PoolTop, MaxPool, share);
         }
     }
 
@@ -517,7 +516,7 @@ internal static unsafe class ContentTable
             lock (_lock) UploadLocked();
             return;
         }
-        int texSerial = Volatile.Read(ref TexRegistry.TableSerial);
+        int texSerial = TexRegistry.TableSerial;
         int settled = ContentPrograms.SettledSerial;
         long contentHash = ContentEpochsHash(ContentPrograms.Count);
         ulong nullH = AlloyRenderer.HandleFor(OwnedTextures.NullTid());
@@ -538,7 +537,7 @@ internal static unsafe class ContentTable
         s.UploadWalks++;
         if (s.Used > 0)
         {
-            int texSerial = Volatile.Read(ref TexRegistry.TableSerial);
+            int texSerial = TexRegistry.TableSerial;
             int settled = ContentPrograms.SettledSerial;
             long contentHash = ContentEpochsHash(ContentPrograms.Count);
             // a null handle is a GPU fault on AMD's driver, so every empty slot takes a stand-in's instead
@@ -661,9 +660,12 @@ internal static unsafe class ContentTable
     /// <summary>Row <paramref name="row"/>'s lane <paramref name="lane"/> and whether its material states it.</summary>
     internal static (bool On, Vector4 Value) LaneAt(int row, int lane)
     {
-        if ((uint)row >= (uint)_st.Rows.Length || (uint)lane >= _st.Rows[row].CpN) return (false, default);
-        bool on = (MaskWord(_st.Pool.AsSpan((int)_st.Rows[row].CpAt), lane) & MaskBit(lane)) != 0;
-        return (on, MemoryMarshal.Cast<PoolEntry, Vector4>(_st.Pool.AsSpan())[(int)_st.Rows[row].CpLanes + lane]);
+        if ((uint)row >= (uint)_st.Rows.Length) return (false, default);
+        Row r = _st.Rows[row];
+        RustContentLaneAddr a = RustHost.P18DbSceneContentLaneAddr(lane, r.CpN, r.CpAt, r.CpLanes, _st.Pool.Length);
+        if (a.Valid == 0) return (false, default);
+        bool on = (_st.Pool[(int)a.MaskEntry][(int)a.MaskWord] & a.MaskBit) != 0;
+        return (on, MemoryMarshal.Cast<PoolEntry, Vector4>(_st.Pool.AsSpan())[(int)a.LaneEntry]);
     }
 
     internal static string Note()
@@ -852,7 +854,6 @@ internal static unsafe class ContentTable
         lock (_lock)
         {
             TableState live = _st;
-            int texSerial0 = Volatile.Read(ref TexRegistry.TableSerial);
             _st = new TableState();
             try
             {
@@ -882,7 +883,7 @@ internal static unsafe class ContentTable
                 Upload();
                 check.Expect(s.UploadWalks == 4, $"clean Upload after ContextLost did not short-circuit ({s.UploadWalks})");
 
-                Interlocked.Increment(ref TexRegistry.TableSerial);
+                TexRegistry.BumpTableSerialForCheck();
                 Upload();
                 check.Expect(s.UploadWalks == 5, $"TexRegistry.TableSerial bump did not invalidate Upload gate ({s.UploadWalks})");
                 Upload();
@@ -896,7 +897,6 @@ internal static unsafe class ContentTable
             }
             finally
             {
-                Volatile.Write(ref TexRegistry.TableSerial, texSerial0);
                 _st.Dispose();
                 _st = live;
             }

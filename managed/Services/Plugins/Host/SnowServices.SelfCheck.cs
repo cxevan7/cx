@@ -1,3 +1,4 @@
+using CX.Rhi;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -5,7 +6,6 @@ using CX.Alloy;
 using CX.Framework;
 using CX.Graphics;
 using CX.Graphics.Rhi;
-using Vortice.ShaderCompiler;
 
 namespace CX.Services.Plugins.Host;
 
@@ -166,7 +166,7 @@ internal static unsafe class SnowServicesSelfCheck
         bool staged = true;
         foreach (string leaf in VulkanToolchain.Libraries) staged &= VulkanToolchain.Load(leaf);
         if (!staged) { check.Skip("the staged shaderc did not load"); return; }
-        VkGlsl.Compiles(check, "a plugin pass program", t, new Dictionary<ShaderKind, byte[]>());
+        VkGlsl.Compiles(check, "a plugin pass program", t, new Dictionary<ShaderStage, byte[]>());
         SceneProgram(check, log);
     }
 
@@ -181,6 +181,6 @@ internal static unsafe class SnowServicesSelfCheck
         check.Expect(t.Error == null && t.Opaques.Exists(o => o.Name == "uFbColor" && o.Binding == FrameSnapshot.ColorUnit)
                      && t.Opaques.Exists(o => o.Name == "uFbDepth" && o.Binding == FrameSnapshot.DepthUnit),
                      $"a translucent pass reads the scene copy on units {FrameSnapshot.ColorUnit} and {FrameSnapshot.DepthUnit} ({t.Error})");
-        VkGlsl.Compiles(check, "a translucent plugin pass program", t, new Dictionary<ShaderKind, byte[]>());
+        VkGlsl.Compiles(check, "a translucent plugin pass program", t, new Dictionary<ShaderStage, byte[]>());
     }
 }

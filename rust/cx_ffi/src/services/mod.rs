@@ -1,4 +1,7 @@
+pub mod action_queue;
 pub mod chat;
+pub mod chatlog;
+pub mod effects;
 pub mod inventory;
 pub mod map;
 pub mod overlays;
@@ -6,4 +9,5 @@ pub mod radial_quickbar;
 pub mod service_tails;
 pub mod sound;
 pub mod spellbook;
+pub mod store;
 pub mod workshop;

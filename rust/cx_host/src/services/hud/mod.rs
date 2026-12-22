@@ -1,10 +1,16 @@
+pub mod action_queue;
 pub mod chat;
+pub mod chat_filter;
+pub mod chatlog;
 pub mod combat_text;
 pub mod dialog;
+pub mod effects;
+pub mod hud_panel;
 pub mod inventory;
 pub mod nameplate;
 pub mod prompt_command;
 pub mod quickbar;
 pub mod radial;
 pub mod spellbook_hooks;
+pub mod store;
 pub mod voice_menu;

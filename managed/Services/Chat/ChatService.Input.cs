@@ -27,27 +27,13 @@ public sealed unsafe partial class ChatService
     /// <summary>A second press within this long, and this near, is a double click (SDL's own default window).</summary>
     private const int DoubleClickMs = 500, ClickSlopPx = 4;
 
-    /// <summary>Collects the screen rects of the other live extender windows for window-to-window snapping.
-    /// Called once at drag-start on the input thread; only one window drags at a time (one mouse), so a single
-    /// snapshot is sufficient. <paramref name="excludeChat"/> drops the dragged chat window by identity; the dragged
-    /// dialog or quickbar passes false for its own flag.</summary>
-    public static (float X, float Y, float W, float H)[] GatherSnapRects(
-        ChatWindow? excludeChat, bool includeDialog, bool includeQuickbar = true,
-        bool includeMinimap = true, bool includeFullMap = true,
-        bool includeSpellbook = true, bool includeQuickcast = true)
+    /// <summary>Every chat window's rect but the one the gather leaves out (the <see cref="WindowSnap.Order.Chat"/>
+    /// source <see cref="Initialize"/> registers).</summary>
+    private static void WriteChatSnapRects(ref SnapRectSink sink)
     {
-        var list = new System.Collections.Generic.List<(float, float, float, float)>(10);
         ChatWindow[] wins = _layout?.Windows ?? System.Array.Empty<ChatWindow>();
         foreach (ChatWindow w in wins)
-            if (!ReferenceEquals(w, excludeChat)) list.Add((w.X, w.Y, w.W, w.H));
-        if (includeQuickbar && Quickbar.QuickbarService.SnapRectOut(out var q)) list.Add(q);
-        if (Inventory.InventoryService.SnapRectOut(out var inv)) list.Add(inv);
-        if (includeDialog && Dialog.DialogService.SnapRectOut(out var d)) list.Add(d);
-        if (includeMinimap && Map.MapService.MinimapSnapRectOut(out var mm)) list.Add(mm);
-        if (includeFullMap && Map.MapService.FullSnapRectOut(out var fm)) list.Add(fm);
-        if (includeSpellbook && Spellbook.SpellbookService.BookSnapRectOut(out var sb)) list.Add(sb);
-        if (includeQuickcast && Spellbook.SpellbookService.QuickcastSnapRectOut(out var qc)) list.Add(qc);
-        return list.ToArray();
+            if (!ReferenceEquals(w, sink.Exclude)) sink.Add(w.X, w.Y, w.W, w.H);
     }
 
     /// <summary>The framework Window mouse-button delegate: pointer press/release, true when it lands on any chat
@@ -110,6 +96,12 @@ public sealed unsafe partial class ChatService
                 }
                 // The shared knob and a window font pick apply here, on the input thread (the face bakes cold).
                 if (_settings.TellOpenPicked >= 0) { ChatKnobs.TellOpen.Set(_settings.TellOpenPicked); _settings.TellOpenPicked = -1; }
+                if (_settings.AnchorChanged)
+                {
+                    _settings.AnchorChanged = false;
+                    fwin.CaptureAnchor(TextRig.ViewportW, TextRig.ViewportH);
+                    SaveConfig();
+                }
                 if (_settings.FontChanged) { _settings.FontChanged = false; EnsureFace(fwin); }
                 // TellsHere exclusivity — clear all other windows when one turns it on.
                 if (_settings.TellsHereChanged)
@@ -164,10 +156,57 @@ public sealed unsafe partial class ChatService
         }
         for (int i = 0; i < _layout.Count; i++)
         {
-            bool cu = _layout.Windows[i].MouseUp(x, y);
-            if (cu) { SaveConfig(); Rebuild(); return true; }
+            ChatWindow w = _layout.Windows[i];
+            bool wasPlacing = w.Placing;
+            bool cu = w.MouseUp(x, y);
+            if (cu)
+            {
+                if (wasPlacing) w.CaptureAnchor(TextRig.ViewportW, TextRig.ViewportH);
+                SaveConfig(); Rebuild(); return true;
+            }
         }
         return false;
+    }
+
+    /// <summary>The chatbox's focus-lost (the game window lost focus, minimised or hid): an edit-text press and every chat
+    /// window's move, resize, tab or scrollbar drag end where they are, with no release -- the pointer grab is gone, so
+    /// the window would otherwise follow the pointer back in -- and a move, resize or tab move is saved, as its release
+    /// would have saved it; the chat settings window's slider drag or move stops the same way and is saved; then the
+    /// typing line and a settings field edit close as before.</summary>
+    private static void OnChatFocusLost()
+    {
+        bool held = _editPress || _anyTabDrag;
+        _editPress = _editDrag = false;
+        _anyTabDrag = false;
+        bool settingsHeld = _settings.Panel.SliderDragging || _settings.Panel.Moving;
+        _settings.Panel.CancelDrags();
+        if (settingsHeld) { SaveConfig(); held = true; }
+        if (_layout != null)
+        {
+            float vpW = TextRig.ViewportW, vpH = TextRig.ViewportH;
+            ChatWindow[] wins = _layout.Windows;
+            for (int i = 0; i < wins.Length; i++)
+                if (wins[i].Placing) wins[i].CaptureAnchor(vpW, vpH);
+            if (CancelPointer(_layout, out bool grabbed)) SaveConfig();
+            held |= grabbed;
+        }
+        if (held) Rebuild();
+        CancelActiveInputOnFocusLost();
+    }
+
+    /// <summary>Drops every window's press in progress (<see cref="ChatWindow.CancelGrab"/>); true when one was moved,
+    /// resized or had its tabs reordered. <paramref name="any"/>: some window held a grab.</summary>
+    internal static bool CancelPointer(ChatLayout layout, out bool any)
+    {
+        bool placed = false;
+        any = false;
+        ChatWindow[] wins = layout.Windows;
+        for (int i = 0; i < wins.Length; i++)
+        {
+            any |= wins[i].Dragging;
+            placed |= wins[i].CancelGrab();
+        }
+        return placed;
     }
 
     /// <summary>A press over a window other than the focused one focuses it; its index, or -1 when the press is over
@@ -246,8 +285,8 @@ public sealed unsafe partial class ChatService
         return cd;
     }
 
-    /// <summary>Portrait click → tell flow: the line's speaker (<see cref="TellTarget.OfLine"/>) gets the Tell
-    /// entry path, a pinned tab or the <c>/t "Name" </c> prefill.
+    /// <summary>Portrait click → tell flow: the line's sender (<see cref="TellTarget.OfLine"/>) gets the Tell
+    /// entry path, a pinned tab or the <c>/tp "Player" </c> prefill vanilla's own portrait click writes.
     /// Returns true if the click landed on a portrait and was consumed.</summary>
     private static bool TryPortraitClick(ChatWindow win, int winIndex, int x, int y)
     {
@@ -255,13 +294,16 @@ public sealed unsafe partial class ChatService
         for (int i = 0; i < ph.Length; i++)
         {
             var h = ph[i];
+            if (h.TipOnly) continue;
             if (x >= h.X && x < h.X + h.W && y >= h.Y && y < h.Y + h.H)
             {
                 (string? name, uint? pid) = TellTarget.OfLine(h.Speaker, h.PlayerId, _playerResolver);
                 if (name != null)
                 {
                     _layout!.FocusedIndex = winIndex;
-                    StartTellTo(name, pid);
+                    if (pid is uint live && _playerResolver?.CreatureOf(live) is uint creature)
+                        NotifyGuiEvent(GuiEventChatLogPortrait, 0, creature);
+                    StartTellTo(name, pid, nameIsPlayer: true);
                 }
                 else _log?.Info($"[chat] portrait click: pid=0x{h.PlayerId:x} names no player (roster {_playerResolver?.OnlineNames().Count ?? -1})");
                 return true;
@@ -286,6 +328,8 @@ public sealed unsafe partial class ChatService
             return;
         }
         _layout.FocusedIndex = _layout.Count - 1;
+        if (TextRig.ViewportW > 0 && TextRig.ViewportH > 0)
+            win.CaptureAnchor(TextRig.ViewportW, TextRig.ViewportH);
         SaveConfig();
         _log?.Info($"[chat] window {_layout.Count - 1} created");
         Rebuild();

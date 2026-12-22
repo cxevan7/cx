@@ -61,7 +61,6 @@
 5 managed/Alloy/Pass/GrassField.SelfCheck.cs
 4 managed/Alloy/Pass/GrassField.Vk.cs
 3 managed/Alloy/Pass/LightmapBake.cs
-1 managed/Alloy/Pass/NuiWindows.cs
 7 managed/Alloy/Pass/Particles.cs
 2 managed/Alloy/Pass/Particles.Vk.cs
 2 managed/Alloy/Pass/Weather.Tracks.cs
@@ -80,7 +79,6 @@
 1 managed/Alloy/Scene/AlloyWind.cs
 6 managed/Alloy/Seam/TexSeam.cs
 6 managed/Graphics/NullGl.Snapshot.cs
-10 managed/Graphics/Vulkan/VkBackend.Copy.cs
 7 managed/Services/Anim/KeyCurves.cs
 1 managed/Services/Camera/AimAssist.cs
 5 managed/Services/Nui/NuiItemIcons.cs

@@ -34,6 +34,7 @@ public sealed partial class ChatWindow
         small.MouseDown(MinW - 2, MinH - 2);
         small.MouseMove(-500, -500);
         check.Expect(small.W == MinW && small.H == MinH, "resize clamped to minimum");
+        small.MouseUp(0, 0);
 
         // tab switch: click the second tab region -> switches, drag only after threshold
         check.Expect(win.MouseDown(win.X + win.TabW + 5, win.Y + 5), "down on tab 1");
@@ -300,8 +301,8 @@ public sealed partial class ChatWindow
         lw.ContentH = 0f; lw.ViewH = 0f;
 
         // Grid snap: move snaps X/Y, resize snaps the edge, MinW beats snap, off = free.
-        float spOld = SnapPx; float cxOld = SnapCX, cyOld = SnapCY;
-        SnapPx = 50; SnapCX = 0; SnapCY = 0;
+        float spOld = WindowSnap.GridPx; float cxOld = WindowSnap.CentreX, cyOld = WindowSnap.CentreY;
+        WindowSnap.GridPx = 50; WindowSnap.CentreX = 0; WindowSnap.CentreY = 0;
         var gs = new ChatWindow(0, 0, 400, 300, tabs);
         gs.MouseDown(250, 5);                    // move handle (past 2 tabs at 120px each)
         gs.MouseMove(297, 28);                   // raw X=47 → snap 50; raw Y=23 → snap 0
@@ -317,18 +318,18 @@ public sealed partial class ChatWindow
         gsm.MouseMove(-500, -500);
         check.Expect(gsm.W == MinW && gsm.H == MinH, "grid snap: MinW/MinH wins over snap");
         gsm.MouseUp(0, 0);
-        SnapPx = 0;
+        WindowSnap.GridPx = 0;
         var gf = new ChatWindow(0, 0, 400, 300, tabs);
         gf.MouseDown(250, 5);
         gf.MouseMove(297, 28);
         check.Expect(gf.X == 47 && gf.Y == 23, "grid off: free drag");
         gf.MouseUp(0, 0);
-        SnapPx = spOld; SnapCX = cxOld; SnapCY = cyOld;
+        WindowSnap.GridPx = spOld; WindowSnap.CentreX = cxOld; WindowSnap.CentreY = cyOld;
 
         // Edge snap: move near edge snaps to edge, resize right/bottom snaps to viewport.
-        float etOld = EdgeThresh, evwOld = EdgeVpW, evhOld = EdgeVpH;
-        EdgeThresh = EdgeMagnet; EdgeVpW = 1920; EdgeVpH = 1080;
-        SnapPx = 0;
+        float etOld = WindowSnap.EdgeThresh, evwOld = WindowSnap.VpW, evhOld = WindowSnap.VpH;
+        WindowSnap.EdgeThresh = WindowSnap.EdgeMagnet; WindowSnap.VpW = 1920; WindowSnap.VpH = 1080;
+        WindowSnap.GridPx = 0;
         var em = new ChatWindow(0, 0, 400, 300, tabs);
         em.MouseDown(250, 5);
         em.MouseMove(255, 13);   // raw X=5, Y=8 → both < 12, snap to 0,0
@@ -346,22 +347,76 @@ public sealed partial class ChatWindow
         check.Expect(er.W == 1920 - 100, "edge snap: resize right edge snaps to vpW");
         check.Expect(er.H == 1080 - 100, "edge snap: resize bottom edge snaps to vpH");
         er.MouseUp(0, 0);
-        EdgeThresh = 0;
+        WindowSnap.EdgeThresh = 0;
         var ef = new ChatWindow(0, 0, 400, 300, tabs);
         ef.MouseDown(250, 5);
         ef.MouseMove(255, 13);
         check.Expect(ef.X == 5 && ef.Y == 8, "edge off: free drag");
         ef.MouseUp(0, 0);
-        EdgeThresh = etOld; EdgeVpW = evwOld; EdgeVpH = evhOld;
+        WindowSnap.EdgeThresh = etOld; WindowSnap.VpW = evwOld; WindowSnap.VpH = evhOld;
 
         // Window-to-window snap: flush against a neighbour within the magnet; a distant/non-overlapping one = no pull.
-        var obst = new (float, float, float, float)[] { (500f, 100f, 200f, 150f) };
+        var obst = new NuiSnapRect[] { new() { X = 500f, Y = 100f, W = 200f, H = 150f } };
         float wx = 500f - 400f + 3f, wy = 120f;   // our right edge 3px shy of their left; Y ranges overlap
-        SnapToRects(ref wx, ref wy, 400f, 300f, obst);
+        WindowSnap.SnapToRects(ref wx, ref wy, 400f, 300f, obst);
         check.Expect(System.Math.Abs(wx - 100f) < 0.01f && System.Math.Abs(wy - 120f) < 0.01f, "winsnap: right edge snaps flush");
         float fx = 50f, fy = 600f;                 // far off + no overlap: untouched
-        SnapToRects(ref fx, ref fy, 400f, 300f, obst);
+        WindowSnap.SnapToRects(ref fx, ref fy, 400f, 300f, obst);
         check.Expect(fx == 50f && fy == 600f, "winsnap: distant window does not pull");
+
+        // Window-to-window resize snap: stacked chat window aligns right+bottom to lower window; horizontal resize snaps to quickbar.
+        RustUiSnapSettings savedResizeSnap = WindowSnap.Settings;
+        try
+        {
+            WindowSnap.Settings = new RustUiSnapSettings
+            {
+                GridPx = 0f, CentreX = 960f, CentreY = 540f,
+                EdgeThresh = WindowSnap.EdgeMagnet, VpW = 1920f, VpH = 1080f,
+            };
+            WindowSnap.Inject(new[]
+            {
+                new NuiSnapRect { X = 0f, Y = 780f, W = 520f, H = 300f },
+                new NuiSnapRect { X = 600f, Y = 400f, W = 800f, H = 40f },
+            }, (1920f, 1080f));
+
+            var upper = new ChatWindow(0f, 400f, 400f, 300f, tabs);
+            upper.MouseDown(upper.X + upper.W - 2f, upper.Y + upper.H - 2f);
+            upper.MouseMove(upper.X + upper.W - 2f + 114f, upper.Y + upper.H - 2f + 75f);
+            upper.MouseUp(0f, 0f);
+            check.Expect(upper.W == 520f && upper.H == 380f,
+                $"resize winsnap: stacked chat aligns right and bottom flush to lower window ({upper.W},{upper.H})");
+
+            var aside = new ChatWindow(100f, 300f, 400f, 300f, tabs);
+            aside.MouseDown(aside.X + aside.W - 2f, aside.Y + aside.H - 2f);
+            aside.MouseMove(aside.X + aside.W - 2f + 94f, aside.Y + aside.H - 2f);
+            aside.MouseUp(0f, 0f);
+            check.Expect(aside.W == 500f && aside.H == 300f,
+                $"resize winsnap: right edge snaps flush to neighbour ({aside.W},{aside.H})");
+
+            // MinW/MinH beats a neighbour behind the floor.
+            WindowSnap.Inject(new[] { new NuiSnapRect { X = 190f, Y = 0f, W = 10f, H = 200f } }, (1920f, 1080f));
+            var minWin = new ChatWindow(0f, 0f, MinW, MinH, tabs);
+            minWin.MouseDown(minWin.X + minWin.W - 2f, minWin.Y + minWin.H - 2f);
+            minWin.MouseMove(minWin.X + minWin.W - 2f - 40f, minWin.Y + minWin.H - 2f - 40f);
+            minWin.MouseUp(0f, 0f);
+            check.Expect(minWin.W == MinW && minWin.H == MinH,
+                $"resize winsnap: MinW/MinH wins over closer neighbour ({minWin.W},{minWin.H})");
+
+            // EdgeThresh == 0 disables neighbour resize snap.
+            WindowSnap.EdgeThresh = 0f;
+            WindowSnap.Inject(new[] { new NuiSnapRect { X = 0f, Y = 780f, W = 520f, H = 300f } }, (1920f, 1080f));
+            var freeWin = new ChatWindow(0f, 400f, 400f, 300f, tabs);
+            freeWin.MouseDown(freeWin.X + freeWin.W - 2f, freeWin.Y + freeWin.H - 2f);
+            freeWin.MouseMove(freeWin.X + freeWin.W - 2f + 114f, freeWin.Y + freeWin.H - 2f + 75f);
+            freeWin.MouseUp(0f, 0f);
+            check.Expect(freeWin.W == 514f && freeWin.H == 375f,
+                $"resize winsnap off: free resize ({freeWin.W},{freeWin.H})");
+        }
+        finally
+        {
+            WindowSnap.EndInject();
+            WindowSnap.Settings = savedResizeSnap;
+        }
 
         // Ephemeral: Tell-only and player-pinned tabs are always ephemeral and cannot be made permanent.
         var ew = new ChatWindow(0, 0, 400, 300, new[] { new Tab("All", 0xffffffff), new Tab("Tell:X", 0x002) });
@@ -509,6 +564,54 @@ public sealed partial class ChatWindow
         check.Expect(!partyOnly.CycleChannel() && partyOnly.SendChannel == Channel.Party, "single-channel Party tab does not change on cycle");
         check.Expect(!pinTell.CycleChannel() && pinTell.SendChannel == Channel.Tell, "pinned Tell tab does not change on cycle");
         check.Expect(!ro.CycleChannel(), "receive-only tab returns false on cycle");
+
+        // Anchor points: two stacked bottom-left windows (Main + click-through Window 2) stay flush across resizes.
+        {
+            var main = new ChatWindow(0f, 780f, 520f, 300f, new[] { new Tab("All", 0xffffffff) })
+            {
+                AnchorMode = UiAnchorMode.BottomLeft,
+            };
+            var combat = new ChatWindow(0f, 540f, 520f, 240f, new[] { new Tab("Combat", 0x080) })
+            {
+                ClickThrough = true,
+                AnchorMode = UiAnchorMode.BottomLeft,
+            };
+            main.CaptureAnchor(1920f, 1080f);
+            combat.CaptureAnchor(1920f, 1080f);
+            main.ApplyViewport(2560f, 1440f);
+            combat.ApplyViewport(2560f, 1440f);
+            check.Expect(main.X == 0f && main.Y == 1140f && combat.X == 0f && combat.Y == 900f,
+                $"stacked bottom-left chat windows grow flush to 2560x1440 (main={main.X},{main.Y} combat={combat.X},{combat.Y})");
+            main.ApplyViewport(1280f, 720f);
+            combat.ApplyViewport(1280f, 720f);
+            check.Expect(main.X == 0f && main.Y == 420f && combat.X == 0f && combat.Y == 180f,
+                $"stacked bottom-left chat windows shrink flush to 1280x720 (main={main.X},{main.Y} combat={combat.X},{combat.Y})");
+            // Temporary extreme shrink clamps size & position without losing canonical SavedW/SavedH or offsets.
+            main.ApplyViewport(400f, 300f);
+            combat.ApplyViewport(400f, 300f);
+            check.Expect(main.W == 400f && main.H == 300f && combat.W == 400f && combat.H == 240f,
+                $"temporary shrink clamps chat windows (main={main.W}x{main.H} combat={combat.W}x{combat.H})");
+            main.ApplyViewport(1920f, 1080f);
+            combat.ApplyViewport(1920f, 1080f);
+            check.Expect(main.X == 0f && main.Y == 780f && main.W == 520f && main.H == 300f
+                         && combat.X == 0f && combat.Y == 540f && combat.W == 520f && combat.H == 240f,
+                "restoring 1920x1080 restores exact position and size of both stacked windows");
+
+            // Legacy unanchored bottom-left window auto-detects BottomLeft on first valid viewport.
+            var leg = new ChatWindow(10f, 760f, 500f, 300f, new[] { new Tab("All", 0xffffffff) });
+            leg.ApplyViewport(1920f, 1080f);
+            check.Expect(leg.ResolvedAnchor == RustHost.UiAnchorBottomLeft,
+                $"legacy bottom-left chat window auto-detects BottomLeft ({leg.ResolvedAnchor})");
+            leg.ApplyViewport(2560f, 1440f);
+            check.Expect(leg.X == 10f && leg.Y == 1120f,
+                $"legacy bottom-left chat window stays pinned after resize ({leg.X},{leg.Y})");
+
+            // Changing AnchorMode via CaptureAnchor keeps exact coordinates while re-referencing.
+            leg.AnchorMode = UiAnchorMode.TopRight;
+            leg.CaptureAnchor(2560f, 1440f);
+            check.Expect(leg.ResolvedAnchor == RustHost.UiAnchorTopRight && leg.AnchorOffX == -2050f && leg.AnchorOffY == 1120f,
+                $"CaptureAnchor re-references to TopRight without moving ({leg.ResolvedAnchor},{leg.AnchorOffX},{leg.AnchorOffY})");
+        }
 
         log.Info(check.Ok ? "ChatWindow.SelfCheck: passed" : "ChatWindow.SelfCheck: FAILED");
     }

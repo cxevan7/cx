@@ -80,6 +80,15 @@ public sealed partial class KnobPanel
         public string[] Help = Array.Empty<string>();
         /// <summary>A consumer row's help before wrapping; "" = none.</summary>
         public string HelpText = "";
+        /// <summary>A consumer text row whose box may be committed empty (<see cref="CommitLabel"/> then gets ""); without
+        /// it an empty commit keeps the old value.</summary>
+        public bool AllowEmpty;
+        /// <summary>A consumer toggle row's side button: its caption, drawn left of the toggle ("" = none). A press on
+        /// it goes to <see cref="SidePressed"/> and leaves the toggle alone. <see cref="SideOn"/> draws it accented;
+        /// <see cref="SideW"/> is its width, set at layout.</summary>
+        public string Side = "";
+        public bool SideOn;
+        public float SideW;
         // A consumer row's identity + extras: the panel never interprets them beyond Min/Max/Choices.
         public SetAct Act;
         public string Key = "";
@@ -185,6 +194,16 @@ public sealed partial class KnobPanel
     // ---- state ----
     public bool Open { get; private set; }
     public float X, Y, W, H;
+    /// <summary>Where a fresh open puts the panel: the saved drag place, clamped to the viewport. Null (self-check
+    /// panels, consumers) opens centred.</summary>
+    internal WindowPlacement? Placement;
+    /// <summary>True while the host's hold-to-peek key is down: the panel draws nothing and takes no pointer or key,
+    /// and comes back as it was (category, scroll, focus, place) when it ends.</summary>
+    public bool Peeking { get; private set; }
+    /// <summary>The footer's hold-to-peek note, "" for none. The host rebuilds it when the key setting changes.</summary>
+    public string PeekHint = "";
+    /// <summary>While a slider or channel is dragged, fade everything but the title bar and the dragged row.</summary>
+    public bool SeeThroughDrag = true;
     /// <summary>The viewport the panel was laid out for.</summary>
     public float VpW, VpH;
     /// <summary>The body face height in px -- design <see cref="FacePx"/> times the game's GUI scale, never
@@ -287,6 +306,8 @@ public sealed partial class KnobPanel
     /// button's box, or a dropdown after its pick with <see cref="Row.Selected"/> set): the consumer mutates
     /// its model.</summary>
     public Action<Row>? RowPressed;
+    /// <summary>A press on a consumer toggle row's side button (<see cref="Row.Side"/>); the consumer relays out after.</summary>
+    public Action<Row>? SidePressed;
     /// <summary>Write a raw value for a consumer slider / channel row (in the row's Min..Max units) onto the
     /// consumer's model, and mirror it back onto the row's <see cref="Row.Norm"/>.</summary>
     public Action<Row, float>? ApplyValue;
@@ -301,7 +322,9 @@ public sealed partial class KnobPanel
         Drop.Animate = true;
     }
 
-    private bool _moving; private float _mgx, _mgy;
+    /// <summary>The framework mover that drags the panel by its header: set by <see cref="KnobPanelService.NewWindow"/>
+    /// (null for a panel with no window, which does not move). Its window carries the panel's rect, written at each press.</summary>
+    internal WindowFrame? Mover;
     private Row? _grab;
     private Row? _editRow; private string _editText = "";
     private int _editCaret, _editAnchor, _editScroll;
@@ -359,7 +382,7 @@ public sealed partial class KnobPanel
     /// baked at <paramref name="em"/>. Keeps the last category / submenu selection.</summary>
     public void OpenAt(float vpW, float vpH, float em, GlyphAtlas? body, GlyphAtlas? small)
     {
-        Open = true; _pressed = Modal; _grab = null; _moving = false; ClearEdit(); Collapsed = false; ResetKeyCapture();
+        Open = true; _pressed = Modal; _grab = null; Mover?.Cancel(); ClearEdit(); Collapsed = false; ResetKeyCapture(); Peeking = false; _seeT = 0f;
         _confirm = null; _copied = null; _openAccordions.Clear(); DisarmReset();
         ResetSearchState();
         _hoverAlloy = false; _hoverReset = false; _hoverSearchClear = false;
@@ -368,7 +391,13 @@ public sealed partial class KnobPanel
         _pressClose = false; _pressCollapse = false; _pressHeaderBtn = false; _pressReset = false; _pressResetWasArmed = false;
         Drop.Close(); Tip.Cut();
         Measure(vpW, vpH, em, body, small);
-        X = MathF.Round((vpW - W) / 2f); Y = MathF.Round((vpH - H) / 2f);
+        float cx = MathF.Round((vpW - W) / 2f), cy = MathF.Round((vpH - H) / 2f);
+        if (Placement != null)
+        {
+            Placement.EnsureAnchored((int)vpW, (int)vpH, W, H);
+            Placement.ResolvePosition((int)vpW, (int)vpH, W, H, cx, cy, out X, out Y);
+        }
+        else { X = cx; Y = cy; }
         Place();
         Relayout();
         ResetAnim();
@@ -379,7 +408,14 @@ public sealed partial class KnobPanel
     public void Rebase(float vpW, float vpH, float em, GlyphAtlas? body, GlyphAtlas? small)
     {
         Measure(vpW, vpH, em, body, small);
-        X = Window.ClampAxis(X, W, vpW); Y = Window.ClampAxis(Y, H, vpH);
+        // A placed panel keeps its distance to its anchor point across a resize (Auto takes the nearest of the nine);
+        // one never moved, or one mid-drag, only stays on the screen.
+        if (Placement is { IsPlaced: true } p && Mover is not { Active: true })
+        {
+            p.EnsureAnchored((int)vpW, (int)vpH, W, H);
+            p.ResolvePosition((int)vpW, (int)vpH, W, H, X, Y, out X, out Y);
+        }
+        else { X = Window.ClampAxis(X, W, vpW); Y = Window.ClampAxis(Y, H, vpH); }
         Place();
         Relayout();
     }
@@ -395,10 +431,31 @@ public sealed partial class KnobPanel
         RustHost.KpWindowMeasure(vpW, vpH, em, WFrac, HFrac, CatFrac, SubFrac, out W, out H);
     }
 
+    /// <summary>Centre the open panel in the viewport it was laid out for (the reset-position button).</summary>
+    internal void Recentre()
+    {
+        X = MathF.Round((VpW - W) / 2f); Y = MathF.Round((VpH - H) / 2f);
+        Place();
+    }
+
+    /// <summary>Start a hold-to-peek: every drag and press ends where it stands (no release fires a button or saves), the
+    /// tooltip goes, and the panel stops drawing and taking input until <see cref="EndPeek"/>.</summary>
+    public void BeginPeek()
+    {
+        CancelDrags();
+        _pressed = false;
+        Tip.Cut();
+        _seeT = 0f;
+        Peeking = true;
+    }
+
+    /// <summary>End a hold-to-peek: the panel draws again exactly as it was.</summary>
+    public void EndPeek() => Peeking = false;
+
     public void Close()
     {
         bool wasOpen = Open;
-        Open = false; _pressed = false; _grab = null; _moving = false; ClearEdit(); ResetKeyCapture();
+        Open = false; _pressed = false; _grab = null; Peeking = false; _seeT = 0f; Mover?.Cancel(); ClearEdit(); ResetKeyCapture();
         _confirm = null; _copied = null; _hoverRow = null; _hoverDot = null; _hoverDotTip = "";
         _pressBtn = null; _pressBtnWasArmed = null;
         _pressClose = false; _pressCollapse = false; _pressHeaderBtn = false; _pressReset = false; _pressResetWasArmed = false;
@@ -616,6 +673,10 @@ public sealed partial class KnobPanel
                 if (off == null && hidden != null && !hidden.V) off = hidden;
                 foreach (Knob<bool> sg in anc) { stripGates.Add(sg); stripOff.Add(!sg.V); }
                 if (hidden != null) { stripGates.Add(hidden); stripOff.Add(!hidden.V); }
+                // A slice placed in another submenu has no master row beside it: its group's off master is named like an ancestor.
+                Knob<bool>? away = hidden == null && !sl.OwnsChrome ? g.Master : null;
+                if (off == null && away != null && !away.V) off = away;
+                if (away != null) { stripGates.Add(away); stripOff.Add(!away.V); }
 
                 if (showSliceHeading) AddHeading(rows, ref y, sl.Title);
                 if (off != null)
@@ -688,6 +749,10 @@ public sealed partial class KnobPanel
             if (off == null && hidden != null && !hidden.V) off = hidden;
             foreach (Knob<bool> sg in anc) { stripGates.Add(sg); stripOff.Add(!sg.V); }
             if (hidden != null) { stripGates.Add(hidden); stripOff.Add(!hidden.V); }
+            // A slice placed in another submenu has no master row beside it: its group's off master is named like an ancestor.
+            Knob<bool>? away = hidden == null && !sl.OwnsChrome ? g.Master : null;
+            if (off == null && away != null && !away.V) off = away;
+            if (away != null) { stripGates.Add(away); stripOff.Add(!away.V); }
             if (off != null)
             {
                 Head(ref y);
@@ -813,6 +878,7 @@ public sealed partial class KnobPanel
             else
             {
                 r.Kind = RowKind.Knob;
+                r.SideW = r.Side.Length > 0 && Small != null ? UiText.Measure(Small, r.Side) + 1.1f * Em : 0f;
                 r.CtlW = ControlW(r);
                 float labelW = LabelW(r);
                 if (r.Ctl != KnobKind.Button) r.Label = Wrap(Body, r.Text, labelW);
@@ -946,7 +1012,7 @@ public sealed partial class KnobPanel
         Knob? k = r.K;
         switch (r.Ctl)
         {
-            case KnobKind.Toggle: return ToggleW;
+            case KnobKind.Toggle: return r.SideW > 0f ? ToggleW + Gap + r.SideW : ToggleW;
             case KnobKind.Slider:
             case KnobKind.Dropdown:
             case KnobKind.Text:
@@ -1146,6 +1212,14 @@ public sealed partial class KnobPanel
         y0 = cy - CtlH * 0.5f; y1 = cy + CtlH * 0.5f;
     }
 
+    /// <summary>A toggle row's side button (<see cref="Row.Side"/>), left of the toggle.</summary>
+    internal void SideRect(Row r, float top, out float x0, out float x1, out float y0, out float y1)
+    {
+        ControlAnchor(r, top, out float right, out float cy);
+        x1 = right - ToggleW - Gap; x0 = x1 - r.SideW;
+        y0 = cy - CtlH * 0.5f; y1 = cy + CtlH * 0.5f;
+    }
+
     /// <summary>The colour box left of a swatch's hex field: its press expands the channels.</summary>
     private void SwatchRect(Row r, float top, out float x0, out float x1, out float y0, out float y1)
     {
@@ -1235,7 +1309,7 @@ public sealed partial class KnobPanel
             Close(); _pressed = true;
             return true;
         }
-        _pressed = true; _grab = null; _moving = false;
+        _pressed = true; _grab = null; Mover?.Cancel();
         _pressBtn = null; _pressBtnWasArmed = null;
         _pressClose = false; _pressCollapse = false; _pressHeaderBtn = false; _pressReset = false; _pressResetWasArmed = false;
         Row? armed = _confirm; _confirm = null;
@@ -1249,7 +1323,7 @@ public sealed partial class KnobPanel
         if (OverHeaderButton(mx, my)) { _pressHeaderBtn = true; return true; }
         if (OverHeaderChoice(mx, my)) { OpenHeaderChoice(); return true; }
         if (ClickSearch(mx, my)) return true;
-        if (my < Y + HeaderH) { _moving = true; _mgx = mx - X; _mgy = my - Y; return true; }
+        if (my < Y + HeaderH) { BeginMove(mx, my); return true; }
         if (ClickAlloyDock(mx, my)) { UiSound.PlayCheck(); return true; }
         if (HasFooter && mx >= List.X && my >= Y + H - FooterH)
         {
@@ -1407,6 +1481,11 @@ public sealed partial class KnobPanel
     /// button fires only from its box, anything else (toggle, swatch) anywhere -- then the consumer relays out.</summary>
     private void ConsumerPress(Row r, float top, float mx, float my)
     {
+        if (r.SideW > 0f)
+        {
+            SideRect(r, top, out float sx0, out float sx1, out float sy0, out float sy1);
+            if (In(mx, my, sx0, sx1, sy0, sy1)) { UiSound.PlayButton(); SidePressed?.Invoke(r); Relayout(); return; }
+        }
         if (r.Ctl == KnobKind.Text || r.Ctl == KnobKind.Button)
         {
             BoxRect(r, top, out float bx0, out float bx1, out float by0, out float by1);
@@ -1456,9 +1535,10 @@ public sealed partial class KnobPanel
     {
         _lastMx = mx; _lastMy = my;
         if (!Open) return false;
-        if (_moving)
+        if (Mover is { Active: true } mover)
         {
-            X = Window.ClampAxis(mx - _mgx, W, VpW); Y = Window.ClampAxis(my - _mgy, ShownH, VpH);
+            mover.Motion(mx, my);
+            X = mover.Window.X; Y = mover.Window.Y;
             Place();
             return true;
         }
@@ -1534,7 +1614,7 @@ public sealed partial class KnobPanel
         bool c = _pressed;
         bool pClose = _pressClose, pCol = _pressCollapse, pHdr = _pressHeaderBtn, pReset = _pressReset, pResetArmed = _pressResetWasArmed;
         Row? pBtn = _pressBtn, pBtnArmed = _pressBtnWasArmed;
-        _pressed = false; _grab = null; _moving = false;
+        _pressed = false; _grab = null; Mover?.Release();
         _pressClose = false; _pressCollapse = false; _pressHeaderBtn = false; _pressReset = false; _pressResetWasArmed = false;
         _pressBtn = null; _pressBtnWasArmed = null;
         _search.MouseUp();
@@ -1573,7 +1653,29 @@ public sealed partial class KnobPanel
         return c;
     }
 
-    public bool Moving => _moving;
+    public bool Moving => Mover is { Placing: true };
+
+    /// <summary>A header press: the mover grabs the panel at the pointer. The frame clamps and snaps with its window's
+    /// own rect, so that is made the panel's first.</summary>
+    private void BeginMove(float mx, float my)
+    {
+        if (Mover is not { } mover) return;
+        Window w = mover.Window;
+        w.X = X; w.Y = Y; w.W = W; w.H = ShownH;
+        mover.Press(mx, my);
+    }
+
+    /// <summary>The window lost focus (an Alt-Tab with a button held): every drag ends where it stands, with no release to
+    /// fire a button or save anything. The press stays ours, so the late release is still swallowed.</summary>
+    public void CancelDrags()
+    {
+        Mover?.Cancel(); _grab = null;
+        _pressClose = false; _pressCollapse = false; _pressHeaderBtn = false; _pressReset = false; _pressResetWasArmed = false;
+        _pressBtn = null; _pressBtnWasArmed = null;
+        _search.MouseUp();
+        Cats.MouseUp(); SubCol.MouseUp(); List.MouseUp(); Drop.MouseUp();
+    }
+
     /// <summary>True while a slider is being dragged: a consumer's model changes per motion.</summary>
     public bool SliderDragging => _grab != null;
 
@@ -1687,7 +1789,9 @@ public sealed partial class KnobPanel
         GlyphAtlas body = Body!, small = Small!;
         float x = X, y = Y, w = W, h = ShownH, em = Em;
         StepAnim();
+        StepSeeThrough();
         SyncColumnLook();
+        SeeMark(b, skin, rowArt);
 
         float bgA = Math.Clamp(BgAlpha, 0.25f, 1f);
         if (!Collapsed) DropShadow(b, x, y, x + w, y + h, bgA);
@@ -1700,6 +1804,7 @@ public sealed partial class KnobPanel
             }
             Outline(b, x, y, x + w, y + h, Border);
         }
+        SeeFade(b, skin, rowArt);
         // header: title, search box (registry mode), header controls, collapse, close ×
         if (!Art(skin, NativeChrome.Header, x + 1f, y + 1f, x + w - 1f, y + HeaderH, bgA))
         {
@@ -1721,6 +1826,7 @@ public sealed partial class KnobPanel
         if (Collapsed) UiText.Draw(b, body, Title, x + Pad, hbase, Tx, titleClip1);
         else UiText.DrawShadowed(b, body, Title, x + Pad, hbase, Tx, titleClip1);
         if (Collapsed) return;
+        SeeMark(b, skin, rowArt);
 
         // categories (+ ALLOY ONLY divider & always-visible Alloy dock)
         ColumnBg(b, skin, Cats, CatBg, insetLeft: true, bgAlpha: bgA);
@@ -1779,11 +1885,20 @@ public sealed partial class KnobPanel
         float ca = _contentAlpha, slideY = _contentSlideY;
         b.ClipY(clip0, clip1);
         var rows = _rows;
+        bool seeAfter = false;
         for (int i = 0; i < rows.Count; i++)
         {
             Row r = rows[i];
+            if (seeAfter) { SeeMark(b, skin, rowArt); seeAfter = false; }
             float top = RowTop(r) + slideY;
             if (top + r.H <= clip0 || top >= clip1) continue;
+            if (_seeT > 0f && ReferenceEquals(r, _grab))
+            {
+                // The dragged row stays whole on its own backdrop; what came before it fades.
+                SeeFade(b, skin, rowArt);
+                SeeBackdrop(b, skin, r, top, bgA);
+                seeAfter = true;
+            }
             if (r.InAccordion)
                 Fill(b, kx + Pad + 0.15f * em, top, kx + Pad + 0.15f * em + 2f, top + r.H, ColBorder, ca);
             switch (r.Kind)
@@ -1938,6 +2053,13 @@ public sealed partial class KnobPanel
                     float offX = tx0 + 0.17f * em, onX = right - 0.17f * em - kd;
                     float kx0 = offX + tt * (onX - offX);
                     FillLerp(b, kx0, cy - kd * 0.5f, kx0 + kd, cy + kd * 0.5f, Grip, Hi, tt, alpha);
+                    if (r.SideW > 0f)
+                    {
+                        SideRect(r, top, out float sx0, out float sx1, out float sy0, out float sy1);
+                        Fill(b, sx0, sy0, sx1, sy1, MasterBg, alpha);
+                        Outline(b, sx0, sy0, sx1, sy1, r.SideOn ? Accent2 : Frame2, alpha);
+                        UiText.Draw(b, small, r.Side, sx0 + 0.55f * em, cy - small.LineHeight * 0.5f + small.Ascent, r.SideOn ? Hi : Tx2, sx1, alpha);
+                    }
                     break;
                 }
                 case KnobKind.Slider:
@@ -2016,9 +2138,11 @@ public sealed partial class KnobPanel
                 }
             }
         }
+        if (seeAfter) SeeMark(b, skin, rowArt);
         b.ClearClip();
         List.Draw(b, C(Accent), skin);
         DrawFooter(b, skin, small);
+        SeeFade(b, skin, rowArt);
     }
 
 }

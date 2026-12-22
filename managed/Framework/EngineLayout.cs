@@ -10,7 +10,7 @@ namespace CX.Framework;
 /// Every engine-memory constant the extender reads -- struct field offsets and vtable slots -- in one table,
 /// keyed by (os, build); <see cref="SymbolMap"/> answers where a FUNCTION is. Code declares, data measures: a
 /// row names a class, a field and a probe, and the running build's file gives its value per OS
-/// (<see cref="ClientBuilds"/>, <c>Framework/Builds/*.tsv</c>); provenance is <c>docs/engine-layout.md</c>.
+/// (<see cref="ClientBuilds"/>, <c>Framework/Builds/*.tsv</c>); see <c>docs/update-day.md</c> for update procedures.
 /// </summary>
 public static unsafe partial class EngineLayout
 {
@@ -487,6 +487,11 @@ public static unsafe partial class EngineLayout
     /// <c>CExoMoviePlayer::GetTexture</c> is this load behind one indirection on both builds.</summary>
     public static readonly int MovieTexture = Field<uint>("CExoMoviePlayerInternal", "texture");
 
+    /// <summary>CAppManager -&gt; <c>m_bMultiplayerEnabled</c> (int 0/1): 0 in single-player, 1 in multiplayer
+    /// (including hosted LAN). Verified identical at +0x28 on Linux (<c>CClientExoApp::GetIsMultiPlayer</c> @0x736200)
+    /// and Windows (<c>CServerExoApp::GetIsMultiPlayer</c> rva 0x55b630).</summary>
+    public static readonly int AppManagerMultiplayerEnabled = Field<int>("CAppManager", "multiplayerEnabled", Expect.Byte01);
+
     /// <summary>CClientExoApp -&gt; CClientExoAppInternal*. <c>CClientExoApp::GetInGameGui</c> (Linux
     /// @0x737c70, Windows rva 0x6abbc0) is the same one line on both builds.</summary>
     public static readonly int ExoAppInternal = Field<CX.Engine.CClientExoAppInternal>("CClientExoApp", "internal");
@@ -516,6 +521,13 @@ public static unsafe partial class EngineLayout
     public static readonly int PlayerCreatureName = Field<IntPtr>("CNWCPlayer", "creatureName");
     /// <summary>CNWCPlayer -&gt; character name length (the CExoString's second word). See <see cref="PlayerCreatureName"/>.</summary>
     public static readonly int PlayerCreatureNameLen = Field<uint>("CNWCPlayer", "creatureNameLen");
+    /// <summary>CNWCPlayer -&gt; player (account) name CExoString, the name <c>/tp</c> takes.
+    /// <c>CClientExoAppInternal::GetPlayerByPlayerName</c> (Linux @0x63f1f0, Windows rva 0x6d8a20) strcmp()s
+    /// <c>*(player+0x10)</c> after comparing the length at +0x18, and <c>CGuiInGame::PrepChatPromptForTellToPlayer</c>
+    /// (Linux @0x66f980, Windows rva 0x6f9ec0) formats it into <c>/tp "%s" </c>, on both builds.</summary>
+    public static readonly int PlayerAccountName = Field<IntPtr>("CNWCPlayer", "playerName");
+    /// <summary>CNWCPlayer -&gt; player name length (the CExoString's second word). See <see cref="PlayerAccountName"/>.</summary>
+    public static readonly int PlayerAccountNameLen = Field<uint>("CNWCPlayer", "playerNameLen");
     /// <summary>CNWCPlayer -&gt; the connection-scoped player id (what AppendToMsgBuffer passes and the id-based
     /// tell send takes). <c>CClientExoAppInternal::GetPlayerByPlayerID</c> (Linux nm 0x63f1b0, Windows rva
     /// 0x6d89f0) is a list walk comparing <c>*(player+0x8)</c> on both builds.</summary>
@@ -523,6 +535,10 @@ public static unsafe partial class EngineLayout
     /// <summary>CNWCPlayer -&gt; that player's creature object id. <c>CClientExoAppInternal::GetPlayerByGameObjectID</c>
     /// (Linux nm 0x63f280, Windows rva 0x6d89c0) compares <c>*(player+0x34)</c> on both builds.</summary>
     public static readonly int PlayerCreatureId = Field<uint>("CNWCPlayer", "creatureId");
+    /// <summary>CNWCPlayer -&gt; the object id a party invitation names. <c>CGuiInGameChatPrompt::ParseChatString</c>
+    /// (Linux nm 0x6780b0, Windows rva 0x87b590) passes <c>*(player+0x38)</c> to
+    /// <c>SendPlayerToServerParty_Action</c> for <c>/invite</c> on both builds.</summary>
+    public static readonly int PlayerPartyObjectId = Field<uint>("CNWCPlayer", "partyObjectId");
     /// <summary>CClientExoAppInternal -&gt; CNWCPlayer** roster base; count at <see cref="InternalPlayerCount"/>. Every
     /// GetPlayerBy* walker above reads <c>*(internal+0x38)</c> .. <c>+ *(int*)(internal+0x40)</c> on both builds.</summary>
     public static readonly int InternalPlayers = Field<IntPtr>("CClientExoAppInternal", "players");
@@ -655,6 +671,32 @@ public static unsafe partial class EngineLayout
     public static readonly int GuiManCapture = Field<IntPtr>("CGuiMan", "mouseCapture");
     /// <summary>CGuiMan's currently highlighted GUI object under the pointer (null when none; +0x60 on both builds).</summary>
     public static readonly int GuiManHiliteObject = Field<IntPtr>("CGuiMan", "hiliteObject");
+    /// <summary>CGuiMan's active panel list (<c>CExoLinkedList&lt;CGuiPanel*&gt;*</c>), scene view array, overlay views, and mouse model.
+    /// <c>m_pLastClickedObject</c> (+0x80 on both builds) is deliberately NOT exposed: <c>CGuiMan::CleanupDanglingPointers</c>
+    /// never nulls it on destruction, so dereferencing it after a targeting cursor or self-closing widget causes a UAF; use <see cref="GuiManHitObject"/> (+0x78) instead.</summary>
+    public static readonly int GuiManActivePanels = Field<IntPtr>("CGuiMan", "activePanels");
+    public static readonly int GuiManSceneViews = Field<IntPtr>("CGuiMan", "sceneViews");
+    public static readonly int GuiManSceneViewCount = Field<int>("CGuiMan", "sceneViewCount");
+    public static readonly int GuiManOverlaySceneView = Field<IntPtr>("CGuiMan", "overlaySceneView");
+    public static readonly int GuiManMouseOverlaySceneView = Field<IntPtr>("CGuiMan", "mouseOverlaySceneView");
+    public static readonly int GuiManMouseModel = Field<IntPtr>("CGuiMan", "mouseModel");
+    /// <summary>CGuiObject parent pointer and virtual slots for panel identification and passive-frame check.</summary>
+    public static readonly int GuiObjectParent = Field<IntPtr>("CGuiObject", "parent");
+    public static readonly int GuiObjectAsGuiPanelSlot = Field("CGuiObject", "vtbl.AsGuiPanel", Expect.VtblSlot, sig: "IntPtr()");
+    public static readonly int GuiObjectHandleLMouseDownSlot = Field("CGuiObject", "vtbl.HandleLMouseDown", Expect.VtblSlot);
+    /// <summary>CGuiPanel's scene view (<c>CSceneView*</c>) and panel-event subscriber list (<c>CExoArrayList&lt;CGuiObject*&gt;</c>).</summary>
+    public static readonly int GuiPanelPanelEventObjects = Field<IntPtr>("CGuiPanel", "panelEventObjects");
+    public static readonly int GuiPanelPanelEventCount = Field<int>("CGuiPanel", "panelEventCount");
+    public static readonly int GuiPanelSceneView = Field<IntPtr>("CGuiPanel", "sceneView");
+    /// <summary>CGuiDragBar's drag offset (scene XY) and dragged model pointer (<c>CAurObject*</c>).</summary>
+    public static readonly int GuiDragBarOffsetX = Field<float>("CGuiDragBar", "dragOffsetX");
+    public static readonly int GuiDragBarOffsetY = Field<float>("CGuiDragBar", "dragOffsetY");
+    public static readonly int GuiDragBarDraggedModel = Field<IntPtr>("CGuiDragBar", "draggedModel");
+    /// <summary>CSceneView fields: scene (<c>CAurScene*</c>), camera (<c>CAurCamera*</c>), active flag, and inline name buffer.</summary>
+    public static readonly int SceneViewScene = Field<IntPtr>("CSceneView", "scene");
+    public static readonly int SceneViewCamera = Field<IntPtr>("CSceneView", "camera");
+    public static readonly int SceneViewActive = Field<byte>("CSceneView", "active");
+    public static readonly int SceneViewName = Field<byte>("CSceneView", "name", count: 0x47);
     /// <summary>CGuiDragSource: the <c>HandleMouseMoveCaptured</c> slot, its drag flag past the slop, and the dragged <c>CGuiIcon*</c>.</summary>
     public static readonly int DragMoveSlot = Field("CGuiDragSource", "vtbl.HandleMouseMoveCaptured", Expect.VtblSlot);
     public static readonly int DragSourceLive = Field<int>("CGuiDragSource", "dragging");
@@ -1605,11 +1647,21 @@ public static unsafe partial class EngineLayout
     public static readonly int ModuleCameraMaxDist = Field<float>("CNWCModule", "cameraMaxDist");
     /// <summary>CNWCCreature -&gt; combat state int, server-fed: <c>SetCombatState(int)</c> (Linux @0x722160, Windows
     /// rva 0x80a230, the callee right after the AI-flags cluster in the creature update handler) stores it
-    /// first thing. The free camera stands down on it.</summary>
+    /// first thing. Photo mode stands down on it.</summary>
     public static readonly int CreatureCombatState = Field<int>("CNWCCreature", "combatState");
     /// <summary>CGuiInGame -&gt; "toggled off" int: <c>ToggleOff</c> returns early when set, <c>UnToggleOff</c> when
     /// clear, and <c>SetCutsceneMode</c> reads it to know whether the exit should un-toggle. Linux +0x3d4, Windows +0x374.</summary>
     public static readonly int GuiInGameToggledOff = Field<int>("CGuiInGame", "toggledOff", Expect.Byte01);
+    /// <summary>CGuiInGame -&gt; the first of its 23 sets of disabled targets, one <c>std::set&lt;unsigned int&gt;</c> per
+    /// <c>GUI_PANEL_*</c> constant, embedded back to back (0x30 bytes each on Linux, 0x10 on Windows). The row is the
+    /// address of panel 0's set, never a value to read on its own: <c>cx_core::ui::gui_panels</c> walks the set for a
+    /// panel. <c>DisableGuiPanel</c> (Linux nm 0x6709f0, Windows rva 0x6f7160) inserts into <c>this + off + panel *
+    /// stride</c>, and <c>GetGuiPanelIsDisabled</c> (Linux nm 0x66fcc0, Windows rva 0x6f7870) searches it, on both.</summary>
+    public static readonly int GuiInGameDisabledPanels = Field<IntPtr>("CGuiInGame", "disabledPanels");
+    /// <summary>CGuiInGame -&gt; int set for the length of a <c>PopUpGuiPanel</c> call (Linux nm 0x6723b0, Windows rva
+    /// 0x6f9c40), the server opening a panel itself. While it is set <c>GetGuiPanelIsDisabled</c> answers no, so the
+    /// server may open a panel it has disabled. The constructor clears it on both builds.</summary>
+    public static readonly int GuiInGameServerPopup = Field<int>("CGuiInGame", "serverPopup", Expect.Byte01);
 
     // ---- head tracking: the LookAtAnimation the engine already owns ----
     // One function pair carries every row: LookAtAnimation::Control (Linux @0x4973c0, Windows rva 0x50650, the
@@ -1851,7 +1903,7 @@ public static unsafe partial class EngineLayout
         if (missing > 0)
         {
             log.Always($"{feature}: standing down as a unit -- {missing} engine offset(s) have no value for " +
-                       $"this OS in build {ClientBuilds.Current?.Name} (docs/engine-layout.md)");
+                       $"this OS in build {ClientBuilds.Current?.Name} (docs/update-day.md)");
             return false;
         }
         return true;
@@ -1896,7 +1948,7 @@ public static unsafe partial class EngineLayout
             if (r.Class != cls || r.Expect == Expect.None) continue;
             if (Holds(r, obj)) continue;
             log?.Always($"layout: probe FAILED -- {r.Class}.{r.Field} at +0x{r.Value:x} " +
-                        $"(build {BuildKey}); re-measure, docs/engine-layout.md");
+                        $"(build {BuildKey}); re-measure, docs/update-day.md");
             ok = false;
         }
         return ok;

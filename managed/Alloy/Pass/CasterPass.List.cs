@@ -267,8 +267,28 @@ public sealed unsafe partial class CasterPass
     private sealed class StreamMaskState
     {
         public readonly System.Collections.Generic.HashSet<uint> Pending = new();
+        public int SplitCount;
+        public readonly SunMotion[] Sun = new SunMotion[MaxCascades];
+        public readonly bool[] DynamicGhost = new bool[MaxGhosts];
+        public long DynamicOnly, SunHits, SunReuse, CubeReuse;
     }
     private static readonly StreamMaskState _streamMask = new();
+
+    /// <summary>Partition fresh dynamic-only arrivals out of the split static event prefix while keeping
+    /// all earlier events and all combined/dynamic consumers intact (Verus-verified in Rust).</summary>
+    private static int StaticEventPrefix(int[] events, int count, int firstFresh, bool[] dynamicSet)
+        => RustHost.P18PassLightCasterStaticEventPrefix(events, count, firstFresh, dynamicSet);
+
+    private static bool FinishIncrementalEvents(int firstFresh)
+    {
+        bool restage = ApplyStreamMaskChanges(checkRestage: true);
+        _streamMask.SplitCount = StaticEventPrefix(_sMoverIdx, _sMoverCount, firstFresh, _liveDyn);
+        _streamMask.DynamicOnly += _sMoverCount - _streamMask.SplitCount;
+        return restage;
+    }
+
+    // A full collection, including recovery after a failed incremental update, stays conservative.
+    private static int SplitEventCount => _gStaged ? _streamMask.SplitCount : _sMoverCount;
 
     /// <summary>Queue streaming texture arrivals whose shadow mask routing changed for localized caster refresh
     /// without triggering a blanket <see cref="ShadowInvalidate"/> across unrelated views.</summary>
@@ -409,6 +429,7 @@ public sealed unsafe partial class CasterPass
         _listVer++;
         VanishSweep();
         ApplyStreamMaskChanges(checkRestage: false);
+        _streamMask.SplitCount = _sMoverCount;
         _noRecordSum += AlloyRenderer.CasterNoRecord;
         AlloyRenderer.CasterNoRecord = 0;
         RecordProbe();
@@ -458,7 +479,7 @@ public sealed unsafe partial class CasterPass
                 || !AlloyRenderer.TryCasterGeom(slot, out var f)
                 || !CasterRange(in f, out int idxCount, out uint first, out uint baseVert))
             {
-                if (!_liveOff[i]) { _liveOff[i] = true; Ghost(_liveCx[i], _liveCy[i], _liveCz[i], _liveR[i]); }
+                if (!_liveOff[i]) { _liveOff[i] = true; GhostStanding(i); }
                 continue;
             }
             bool back = _liveOff[i];
@@ -494,6 +515,7 @@ public sealed unsafe partial class CasterPass
             Admit(i, slot, _liveSkinned[i], appeared: back, f.RecMoved, f.Dangly, _liveCreature[i]);
         }
 
+        int firstFresh = _sMoverCount;
         int live = oldLive;
         for (int q = 0; q < rawAdmit; q++)
         {
@@ -513,7 +535,7 @@ public sealed unsafe partial class CasterPass
         _prevCount = live;
         _visitSum += live - oldLive;
         _admit.N = 0; _admit.Overflow = false;
-        if (ApplyStreamMaskChanges(checkRestage: true)) restage = true;
+        if (FinishIncrementalEvents(firstFresh)) restage = true;
         if (restage) { _listVer++; _admit.StagedLiveCount = -1; }
         else if (_admit.StagedLiveCount < 0) _admit.StagedLiveCount = oldLive;
         _noRecordSum += AlloyRenderer.CasterNoRecord;
@@ -541,13 +563,24 @@ public sealed unsafe partial class CasterPass
         }
     }
 
+    // Only the standing-list path has both last frame's set flag and its live index.
+    // The full sweep and stale or missing records remain conservative.
+    private static void GhostStanding(int i)
+    {
+        int d = _gAt[i];
+        bool dynamicOnly = _liveDyn[i] && (uint)d < (uint)_gN && _gLive[d] == i
+                           && _gSrc[d].SetFlag != 0 && _gSrc[d].IndexCount != 0;
+        Ghost(_liveCx[i], _liveCy[i], _liveCz[i], _liveR[i], dynamicOnly);
+    }
+
     /// <summary>A mover at a last-known sphere: invalidates the views it stood in. Past the cap, or with a
     /// degenerate sphere, the blanket takes over for the frame.</summary>
-    private static void Ghost(float gx, float gy, float gz, float gr)
+    private static void Ghost(float gx, float gy, float gz, float gr, bool wasDynamic = false)
     {
         if (_ghostCount >= MaxGhosts || !(gr > 0f)) { _invalidate = true; return; }
         _ghostCx[_ghostCount] = gx; _ghostCy[_ghostCount] = gy; _ghostCz[_ghostCount] = gz;
         _ghostR[_ghostCount] = gr;
+        _streamMask.DynamicGhost[_ghostCount] = wasDynamic;
         _ghostCount++;
     }
 
@@ -558,39 +591,27 @@ public sealed unsafe partial class CasterPass
     private static void Admit(int live, int slot, bool skinned, bool appeared, bool recMoved, bool dangly,
                               bool creature)
     {
-        // A rig-POSED dangly is not a creature's skin: its own measured verdict (dangly) decides. Here, so
-        // both Collect and Refresh agree.
-        if (AlloyRenderer.SlotIsDangly(slot)) skinned = false;
-        bool mover = true;
-        if (skinned) _mvBone++;
-        else if (appeared) { _mvAppear++; FrameZones.Count(FrameZones.Ev.Appeared); }
-        else if (recMoved) { _mvMatrix++; _mvMatrixR += _liveR[live]; if (_liveR[live] > _mvMatrixRMax) { _mvMatrixRMax = _liveR[live]; _mvMatrixRMaxSlot = slot; } }
-        else if (dangly) _mvDangly++;
-        else mover = false;
-        if (mover) { _moverIdx[_moverCount++] = live; MoverFrames++; }
-        // #336: _dynStamp is the frame the caster last MOVED; it stays dynamic for _dynHold frames after.
-        // MoveHits distinguishes continuously animated props (which saturate at 2) from newly-loaded static
-        // casters so off-cadence frames under DbAnim.Rate or flat keyframes keep a 180-frame hold without
-        // blocking HeldStill for LightmapBake.
-        bool moving = skinned || dangly || recMoved;
-        int last = _dynStamp[slot];
-        int prevHold = _dynHold > 0 && _held.MoveHits[slot] >= 2 ? Math.Max(_dynHold, 180) : _dynHold;
-        // the same rule as dyn below, or a creature part with a stale stamp reads as a set flip EVERY frame:
-        // run 19 re-baked 4.8 static cube slots a frame off those events (shadows GPU 7.9 ms, 47 fps)
-        bool wasDyn = !appeared && (creature || _frameSeq - 1 - last <= prevHold);
-        if (appeared || !wasDyn) _held.MoveHits[slot] = 0;
-        if (moving)
+        RustCasterAdmitOut res = RustHost.P18PassLightCasterAdmitClassify(
+            AlloyRenderer.SlotIsDangly(slot), skinned, appeared, recMoved, dangly, creature,
+            _frameSeq, _dynHold, _dynStamp[slot], _held.MoveHits[slot]);
+        switch (res.MoverReason)
         {
-            _dynStamp[slot] = _frameSeq;
-            last = _frameSeq;
-            if (_held.MoveHits[slot] < 2) _held.MoveHits[slot]++;
+            case 1: _mvBone++; break;
+            case 2: _mvAppear++; FrameZones.Count(FrameZones.Ev.Appeared); break;
+            case 3:
+                _mvMatrix++; _mvMatrixR += _liveR[live];
+                if (_liveR[live] > _mvMatrixRMax) { _mvMatrixRMax = _liveR[live]; _mvMatrixRMaxSlot = slot; }
+                break;
+            case 4: _mvDangly++; break;
         }
-        int hold = _dynHold > 0 && _held.MoveHits[slot] >= 2 ? Math.Max(_dynHold, 180) : _dynHold;
-        bool dyn = creature || _frameSeq - last <= hold;
+        if (res.Mover != 0) { _moverIdx[_moverCount++] = live; MoverFrames++; }
+        _dynStamp[slot] = res.NewDynStamp;
+        _held.MoveHits[slot] = res.NewMoveHits;
+        bool dyn = res.DynNow != 0;
         _liveDyn[live] = dyn;
         if (dyn) _dMoverIdx[_dMoverCount++] = live;
-        if (dyn && !moving && !creature && _held.MoveHits[slot] < 2) _held.N++;
-        if (appeared || dyn != wasDyn) { _sMoverIdx[_sMoverCount++] = live; if (!appeared) FrameZones.Count(FrameZones.Ev.DynFlip); }
+        if (res.HeldStill != 0) _held.N++;
+        if (res.StaticEvent != 0) { _sMoverIdx[_sMoverCount++] = live; if (!appeared) FrameZones.Count(FrameZones.Ev.DynFlip); }
         _liveStamp[slot] = _frameSeq;
     }
 
@@ -651,7 +672,7 @@ public sealed unsafe partial class CasterPass
             NoteStagedWord(i);
             if (!AlloyRenderer.CastOk(slot) || _liveGenOf[i] != AlloyRenderer.SlotEnrollGen(slot))
             {   // turned off since the collect: a ghost at its last sphere, and the entry stays, drawing nothing
-                if (!_liveOff[i]) { _liveOff[i] = true; Ghost(_liveCx[i], _liveCy[i], _liveCz[i], _liveR[i]); }
+                if (!_liveOff[i]) { _liveOff[i] = true; GhostStanding(i); }
                 continue;
             }
             bool back = _liveOff[i];
@@ -662,7 +683,7 @@ public sealed unsafe partial class CasterPass
             Admit(i, slot, _liveSkinned[i], appeared: back, AlloyRenderer.SlotRecMoved(slot),
                   AlloyRenderer.SlotDangly(slot), _liveCreature[i]);
         }
-        if (ApplyStreamMaskChanges(checkRestage: true))
+        if (FinishIncrementalEvents(_sMoverCount))
         {
             _listVer++;
             _admit.StagedLiveCount = -1;
@@ -708,7 +729,7 @@ public sealed unsafe partial class CasterPass
         public readonly MoverSphere[] Dyn = new MoverSphere[MaxCasters];
         public int DynCount;
 
-        /// <summary>Coarse event-mover spheres for <see cref="EventFaceMask"/> and <see cref="EventInFit"/>.</summary>
+        /// <summary>Coarse event-mover spheres for <see cref="EventFaceMask"/> and <see cref="MovingEventInFit"/>.</summary>
         public readonly MoverSphere[] Ev = new MoverSphere[MaxCasters];
         public int EvCount;
 

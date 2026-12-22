@@ -42,13 +42,23 @@ A ground decal is not lit at all. `AlloyRenderer.DbDecal` marks a lit, plainly a
 `OneMinusSrcAlpha`), up-facing sheet on a static object with no self-illumination, env map or content vertex half (an
 alpha-tested cover, even one drawing blended: a cover hides its ground's relief and material as well as its colour,
 and a fold keeps both -- see washes below); the blended run puts those first, and before the opaque pass `DecalLayer` draws them with the lit stage built as
-`CX_DECAL_WRITE`, which stops at the albedo. A fragment lying on the prepassed surface (`CxDecalOn`: at most
-0.1 m above it, plus 0.1% of view depth, measured as height off the surface so a grazing view does not stretch it;
-one-sided, so a surface standing over the decal -- a foot on it -- is never taken for its ground) over-blends `albedo * coverage` into an RGBA16F layer whose alpha is the share
+`CX_DECAL_WRITE`, which stops at the albedo. Ground decals are excluded from `CasterPass` (`DbCastAdmission`), because
+the opaque ground beneath them already casts shadows and sloped tileset sheets whose quad diagonals cross the ground's
+would otherwise shadow the terrain they decorate. A fragment lying on the prepassed surface (`CxDecalOn`: at most
+0.1 m above it for non-tile decals/surfaces, `CX_DECAL_TOL_M`, or 0.5 m for tileset sheets/surfaces, `CX_DECAL_TILE_M`,
+because rural slope roads bridge opposite terrain quad diagonals by up to ~0.46 m; plus 0.005% of view depth, measured
+as height off the surface so a grazing view does not stretch it;
+one-sided, so a surface standing over the decal -- a foot on it -- is never taken for its ground; the writer allows 0.1% of view depth under the surface, because it cannot tell whose surface it is) over-blends `albedo * coverage` into an RGBA16F layer whose alpha is the share
 of the surface left showing, and writes an RG32F pair under `MIN`: the prepass depth it was judged on, and the
 nearest decal's view depth. Every other fragment is discarded there. In the opaque pass, the cutout pass and the
-wash interiors, a fragment the nearest decal lies on (`CxDecalOn` again, this surface against that decal depth)
-folds the layer into its albedo (`albedo * a + rgb`) before anything is lit, so the decal takes the surface's
+wash interiors, a fragment the nearest decal lies on (`CxDecalOn` again, this surface against that decal depth;
+a tileset's own surface, `emi.w = 1`, takes a decal up to 0.1% of view depth under it, `CX_DECAL_DIP`, and up to 0.5 m
+above it, `CX_DECAL_TILE_M`, because tilesets cut road and splotch sheets coarser than their ground and they dip millimetres under it or bridge opposite diagonals on slopes, and any other
+surface keeps 0.005% under and 0.1 m above, so a rug lying on a road never shows the road on top of itself and a floating slope sheet never paints over a creature or placeable beneath it)
+folds the layer into its albedo (`albedo * a + rgb`) before anything is lit (the ground itself stays where the
+sheet was laid on it: a part of a tile whose model carries a ground sheet, `AlloyRenderer.DbDecalGround`, draws its
+authored triangles at every distance and joins no `TileHlod` proxy, because a simplified run lifts the ground
+centimetres over a sheet authored 1 cm above it), so the decal takes the surface's
 normal, material, sun and local shadows, lightmap, SSR, wetness and point lights by being that surface. A cutout
 or wash interior drawn over the prepassed ground (a tileset's grass rim along a road) therefore shows the decal
 rather than covering it. The blended pass draws the decal batches again and drops exactly the fragments the layer
@@ -114,6 +124,43 @@ There is no `light.lite` knob. A `#define` cannot be toggled live, and the unifo
 keep the full walk's registers allocated in the very programs the step exists to free -- the same reason
 `cx_ownlit_synth` does not branch into the walk for its viz modes.
 
+### Deferred OIT foliage lighting (`light.oitfoliage`, CX-786)
+
+Stock-shader soft-alpha foliage (`WashFoliage`) accumulates overlapping leaf cards in the weighted-blended
+OIT pass. Lighting every overlapping card in `LitBlended` repeats sun shadows, point lights, sky view, rain
+wetness, and fog once per layer. With `light.oitfoliage 1` (the default; chat-only A/B toggle), eligible
+batches instead accumulate weighted surface properties and are lit **once per covered pixel** before OIT
+resolve:
+
+- **Classification (`AlloyRenderer.FoliageOitEligible`)**: stock-shader (`!IsContent`), lit, textured,
+  non-PLT, non-env-mapped, non-emissive, bare-matte (`amb == dif`, no specular/roughness/height/illum/env/AO/
+  no-shadow/no-wet maps or authored PBR overrides) `SrcAlpha`/`OneMinusSrcAlpha` soft-alpha bodies whose solid
+  interiors (`>= 0.99`) still split into the deferred G-buffer like `WashBody`. Normal maps (`CX_SLOT_NORMAL`),
+  area-border (`CX_SLOT_BORDER`), and no-snow flags remain eligible.
+- **Accumulation (`VkPrograms.Id.LitOitFoliage`, `CX_OIT_FOLIAGE`)**: when a frame has at least one eligible
+  `WashFoliage` batch (and neither snow nor `/alloy viz` nor `/weather viz` is active), the OIT accum pass
+  attaches two zero-extra-VRAM aliased `Rgba16F` targets alongside `oAccum` (`AliasLanes.Wide`) and `oReveal`
+  (`AliasLanes.Second`): `oFolAlbedo` (`AliasLanes.Record`, weighted linear albedo and sum of weights `wa`) and
+  `oFolNormal` (`AliasLanes.Narrow`, weighted world normal and `vDepth * 0.0625 * wa`). `LitOitFoliage` masks
+  off `oAccum`; non-foliage OIT batches (`LitBlended`, `Fullbright`, custom shaders) mask off `oFolAlbedo` and
+  `oFolNormal`. Both write the shared `oReveal` target and honour `uOitDepth` (`CX_OIT_BURIED`).
+- **Once-per-pixel compute lighting (`cx_oitfol_cs.glsl`, optional `CX_WALK_WAVE 1`)**: runs right after
+  `oit accum` and before `oit resolve`. Tiles with no foliage pixels return immediately after the workgroup
+  reduction. Covered pixels reconstruct `worldPos` from the weighted linear depth (`ndcZ = uProj[3].z / viewDepth
+  - uProj[2].z`), normalize the weighted normal, evaluate rain wetness, sun + 1-tap sun shadow, tile-cached
+  point lights + baked tile-light volume (`uLightVol`) + 1-slot cube shadow, ambient + `CxAmbientShape` +
+  `CxSkyView`, matte env reflection, area border haze, scene + volumetric fog, and optional display-space
+  encoding (`uDisplayBlend`), then add `vec4(lit * wOut, wOut)` into `uAccum` (with `ImageUse.Storage`). Both
+  `VkOitResolveCompute` and graphics `VkOitResolve` then composite foliage and forward blended layers together
+  with exact shared revealage.
+- **Stand-downs**: frames with zero `WashFoliage` batches keep the 2-attachment `VkTargets.Oit` pass unchanged;
+  snow frames (`hasSnow || Weather.Viz.V != 0`), captures, `/alloy viz != 0`, `light.oitfoliage 0`, custom
+  shaders, and overrides of `cx_ownlit_fs` that drop `oFolAlbedo` fall back cleanly to `LitBlended`.
+- **Deviations**: overlapping leaf cards at a pixel share one weighted-average surface normal and linear depth
+  for lighting/shadows/fog rather than lighting each card independently; bare-matte roughness (`0.55`) and
+  specularity (`0.04`) are fixed on eligible batches; rain wetness uses single-tap cover exposure rather than
+  the multi-tap Vogel disk.
+
 ## Frame order
 
 `DepthPrepass -> AmbientOcclusion -> OpaqueOwned -> SkyOwned -> CutoutOwned -> DeferredLights -> CoverageOwned -> GrassOwned -> Reflections -> ...`
@@ -133,7 +180,8 @@ the light walk (`DeferredLights`, `cx_deferred_cs`), each with its own GPU term.
 - A content pair (CX-303) draws through its own deferred twin: the pair's program text under the same two defines.
   Its fragment half's surface body only edits the surface inputs, so it writes the G-buffer like any other; a pair
   that edits the lit colour or lights itself has no twin and draws forward. A post body that only sets its alpha and
-  cuts on it is no such edit: the twin runs it ahead of the lights, the way the depth twin does. A plain-blended
+  cuts on it is no such edit: the twin runs it ahead of the lights, the way the depth twin does. Nor is light a stage
+  adds after its own `ComputeLighting()` call: the twin carries it as self-illumination. A plain-blended
   content part whose pair has a twin splits the way a wash does (`Issue.SplitsSolid`), with no pull toward the eye: its
   fully covered texels draw through the twin and the rest blends.
 - A forward draw in those passes (a content pair with no twin, a viz batch) writes no G-buffer
@@ -196,6 +244,43 @@ film's light loop in the walk's program the pass ran 2.1 ms slower on the test a
 worldPos is reconstructed from the prepass depth with the inverse of the JITTERED view-projection the prepass
 rasterised with; viewDepth is the linear view depth (the forward stage's `vDepth = gl_Position.w`). At the
 cluster-list phase (step 2a) this is bit-for-bit the forward loop's arithmetic on the same inputs.
+
+## The light volume (`light.tilevolume`)
+
+An ambient-class light (a tile light) adds `colour x attenuation` to `acc` and `cxAmbWalk` alike: no N.L, no shadow, no
+view term, and never a share in the lightmap pages (the feed marks no ambient-class light static). The sum of the ones
+that hold still is therefore a function of world position alone, so it is added up once into a 3D texture and each pixel takes one
+sample of it, scaled by `uDayDim`, in place of walking those lights.
+
+- **Which lights**: `LightVolumeSet` (`cx_core::alloy::pass::lighting`) bakes an ambient-class light once its position,
+  range and colour have held still for 30 frames. One that changes or leaves the feed is out the same frame and waits
+  four times as long before its next bake, up to 3600 frames, so a flickering light stays in the walk. A negative light is never baked.
+- **The grid**: 0.4 m cells over the baked lights' reach, coarser (to 1 m) where that passes 8M texels (64 MiB of
+  RGBA16F). An area that needs coarser still, or a device that refuses the image, keeps every light in the walk.
+- **The records**: `AlloyLights.Upload` packs the baked lights at the back of the light table. The walk and the film
+  dispatch take the count in front of them; every other reader (forward surfaces, water, fog) sees the whole table.
+- **Blended surfaces** read the volume too (`light.blendvolume`, on by default). The blended lit stage's walk
+  (`CX_BLENDED_LIT` in `cx_lightfrag`) still reads the froxel table, which names every light, so it steps over each
+  record at or past `uLightVolLive` and adds one sample of `uLightVol` instead, on a frame whose deferred walk did the
+  same. A see-through part's soft edge then takes its tile light the way the solid texels of the same part do, and a
+  fragment no longer adds every baked tile light once per overlapping layer. `cx_lightbuild` is given the first baked
+  index (`uVolLive`) and moves the volume's entries to the end of each of a froxel's two live runs, with their two
+  counts in the low bytes of the second header word, so the walk steps over both runs whole instead of testing each
+  entry: from far out a froxel covers many tiles and its list is mostly baked lights. The measurements are in the
+  2026-12-16 note below.
+- **The fill** is `cx_lightvol_c`, through `CxPointLight` itself, when the set, its grid or a term of the light curve changes.
+- **Deviations from the walk**: the sample is trilinear, so a light's rim is smoothed over a cell; `light.fardist` does
+  not fade a baked light with distance, and `light.relevance` does not drop it beside a brighter one.
+
+On 2026-12-16, in a play session in an outdoor area with 412 lights, 384 of them were in the volume and the deferred
+walk took 28, while the blended stage cost 1 to 4 ms of GPU time a frame at 2290x1240 on an RTX 3070 (10.75 ms in its
+worst period). In the `perf-forestnight` showcase the same day, with 59 lights, the blended stage's light loop was 1.7 ms
+of the 2.4 ms its accumulation pass cost. With every tile of the `perf-forest` scene given its four tile lights (298 in
+the volume, 7 walked), the blended stage's median went from 2.32 ms with `light.blendvolume` off to 1.24 ms with it on,
+its accumulation pass from 2.01 ms to 0.93 ms; in `perf-forestnight`, where 12 of the 59 lights are tile lights, the two
+settings measured the same (2.41 and 2.44 ms). With the camera pulled out over the whole area (484 trees, the same 298
+lights in the volume), the stage measured 5.41 ms with the knob off, 3.11 ms stepping over each baked entry one at a
+time, and 2.60 ms once the froxel build gathered them (below); with no light loop at all it measured 2.21 ms.
 
 ## Where `lmSub` comes from (step 4)
 
@@ -371,17 +456,3 @@ last of them as lights walked per pixel, on average and at most.
 `/alloy bench` prices the passes from the outside: it steps the knobs that turn each one on and off and reads
 every GPU term per step. There is no per-stage ladder — swapping a pass's program was a GL-renderer trick, and
 Vulkan links its own pipelines.
-
-## Streams (branch `cx-188-deferred-lighting`)
-
-| step | owner files |
-|---|---|
-| 0 ADR | `docs/adr/0029-*.md`, `GLOSSARY.md` |
-| 1 G-buffer writer | `cx_ownlit_*.glsl` (CX_DEFERRED blocks), `AlloyRenderer.VkDeferred.cs`, Ssr interplay |
-| 2 deferred compute | `Pass/DeferredLights.cs`, `cx_deferred_cs.glsl`, `cx_lightfrag.glsl` (list-source generalisation), `ShaderStages.All`, bench step, period line |
-| 3 shadows in compute | `Pass/DeferredShadows.cs`, `cx_defshadow_cs.glsl`, `cx_shrec.glsl` (the record's format), `cx_lightfrag.glsl` (the `CX_SHADOW_SOURCE` hook), `cx_localshadow.glsl` (`CxLocalShadowFast`), `cx_deferred_cs.glsl` (the reader) |
-| 4 hot-light debt | `Pass/MoverDebt.cs`, `cx_moverdebt.glsl` + `cx_moverapply.glsl`, `cx_lightfrag.glsl` (`CX_NO_HOT` in the full body), `cx_deferred_cs.glsl` (the define) |
-| 5 forward slim loop | `cx_lightfrag.glsl` (the `CX_LIGHT_LITE` bracket), the nine consumer `*head` stages, `RendererContract.cs` |
-
-`cx_gbuf.glsl` and this page are the seam: a change to either goes through the integration branch, never a
-stream.

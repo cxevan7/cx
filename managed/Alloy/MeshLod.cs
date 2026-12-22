@@ -8,8 +8,14 @@ namespace CX.Alloy;
 internal static class Lod
 {
     internal static readonly KnobGroup G;
-    internal static readonly Knob<float> Px1, Px2, Bias, SmallPx, HlodDist;
-    internal static readonly Knob<bool> Hlod;
+    internal static readonly Knob<float> Px1, Px2, Bias, SmallPx, HlodDist, CharPx1, CharPx2;
+    internal static readonly Knob<bool> Hlod, Leaves, Chars, PlayerFull;
+
+    private static void OnCharLodChanged()
+    {
+        CasterPass.ListChanged();
+        CasterPass.ShadowInvalidate();
+    }
 
     static Lod()
     {
@@ -39,17 +45,35 @@ internal static class Lod
         Hlod = G.Toggle("hlod", "Distant tile chunk merging", true, Tier.Advanced,
                         help: "Merges and simplifies distant 4x4 static tile chunks into coarse proxies to cut draw calls and shading cost on long horizon views.")
                 .AllowServer();
+        Leaves = G.Toggle("leaves", "leaves", true, Tier.ChatOnly).AllowServer();
         HlodDist = G.Slider("hloddist", "Tile chunk merge distance", 40f, 300f, 10f, 90f, "m", Tier.Advanced,
                             help: "Distance from the camera past which static 4x4 tile chunks switch to simplified merged proxies.")
                     .Ladder(Quality.Detail, 60f, 75f, 90f, 130f).AllowServer();
+        G.Section("Characters");
+        Chars = G.Toggle("chars", "Simplify distant characters", true, Tier.Advanced,
+                         help: "Simplifies distant characters and their worn gear using the character thresholds below. "
+                             + "Off draws every character at full geometric detail at every distance.",
+                         changed: OnCharLodChanged).AllowServer();
+        PlayerFull = G.Toggle("playerfull", "Keep player at full detail", true, Tier.Advanced,
+                              help: "Always draws your own character and worn equipment (backpacks, hats, weapons) at full geometric detail regardless of camera distance.",
+                              changed: OnCharLodChanged).AllowServer();
+        CharPx1 = G.Slider("charpx1", "Character full detail above", 5f, 500f, 5f, 30f, "px", Tier.Advanced,
+                           help: "Character parts wider than this on screen stay at full geometric detail. Lower values keep detail further away.")
+                   .Ladder(Quality.Detail, 70f, 45f, 30f, 15f).AllowServer();
+        CharPx2 = G.Slider("charpx2", "Character lowest detail below", 5f, 250f, 5f, 10f, "px", Tier.Advanced,
+                           help: "Character parts smaller than this on screen use the simplest version. Sizes in between use medium detail.")
+                   .Ladder(Quality.Detail, 30f, 20f, 10f, 5f).AllowServer();
+        PlayerFull.ShowIf = static () => Chars.V;
+        CharPx1.ShowIf = static () => Chars.V;
+        CharPx2.ShowIf = static () => Chars.V;
     }
 }
 
 /// <summary>
 /// Automatic mesh LOD: the thresholds and the level picker. NWN models carry no LOD chain, so a mesh draws its
 /// full triangle count at every distance; <c>MeshArena</c> generates two simplified INDEX RUNS per eligible mesh
-/// -- roughly half and a fifth of its triangles -- beside the base run, and <see cref="Level"/> picks one by the
-/// part's projected screen radius. Reindex only: an absent level falls back to the finer run.
+/// -- roughly half and a fifth of its triangles (a leaf-card crown: half and three tenths of its cards) -- beside the base run, and <see cref="Level"/> picks one by the
+/// part's projected screen radius via Rust (<c>cx_core::alloy::async_jobs::jobs_lod</c>).
 /// </summary>
 internal static class MeshLod
 {
@@ -67,6 +91,14 @@ internal static class MeshLod
     /// <summary>Triangles under which a mesh is not worth a level of its own: two extra runs and a batch cut
     /// cost more than the triangles they save.</summary>
     internal const int MinTris = 48;
+    /// <summary>A leaf-card level (<see cref="MeshSimplify.LeafCut"/>) is picked by distance alone, as if the part
+    /// were a sphere of this radius whatever its own bound. What decides whether thinning a crown shows is the size
+    /// of a CARD on screen, and a tile's crown part is bounded by the tile, not by its cards. At the default
+    /// thresholds a metre of card is under 22 px at the near level and under 10 px at the far one: at 1378 px of
+    /// height, from about 75 m and 175 m. Measured on a 16x16 forest of rural-tileset crowns seen whole from above,
+    /// 2026-12-16: the blended stage 14.6 -> 8.6 ms, the crowns a little crisper than with every card drawn.
+    /// cx_cull_c.glsl's CX_LEAF_RADIUS is this number.</summary>
+    internal const float LeafRadius = 12.5f;
     /// <summary>A generated run has to retire this fraction of the triangles to be kept at all; otherwise the
     /// level is left absent and the draw stays on the engine's range.</summary>
     internal const float MinSaving = 0.10f;
@@ -86,16 +118,24 @@ internal static class MeshLod
     }
 
     /// <summary>The detail level a sphere of world radius <paramref name="r"/> at <paramref name="dist"/> from
-    /// the eye earns. <paramref name="scale"/> is the cull pass's pixels-per-unit-radius-at-unit-depth; the
-    /// distance stands in for the clip w the GPU test uses, which is exact on the view axis and conservative
-    /// (one level sooner at most) off it.</summary>
+    /// the eye earns. NaN/Inf-guarded in Rust so non-finite distances stay on the base run (LOD 0).</summary>
     internal static int Level(float r, float dist, float scale)
-    {
-        if (scale <= 0f || dist <= 0f || r <= 0f) return 0;
-        float px = 2f * r * scale / dist * MathF.Max(Lod.Bias.V, 0.01f);
-        if (px >= Lod.Px1.V) return 0;
-        return px >= MathF.Min(Lod.Px2.V, Lod.Px1.V) ? 1 : 2;
-    }
+        => RustHost.P19AsyncLodLevel(r, dist, scale, Lod.Px1.V, Lod.Px2.V, Lod.Bias.V);
+
+    /// <summary>The detail level for a character (or worn/attached gear) part. Honors <c>lod.chars</c> and
+    /// <c>lod.playerfull</c>, falling back to LOD 0 when disabled or non-finite.</summary>
+    internal static int CharacterLevel(float r, float dist, float scale, bool isPlayer)
+        => RustHost.P19AsyncLodCharacterLevel(r, dist, scale, Lod.Chars.V, Lod.PlayerFull.V, isPlayer,
+                                              Lod.CharPx1.V, Lod.CharPx2.V, Lod.Bias.V);
+
+    /// <summary>Effective GPU cull LOD thresholds for world and character draws, divided by <c>lod.bias</c>.</summary>
+    internal static RustMeshLodCullThreshOut CullThresholds()
+        => RustHost.P19AsyncLodCullThresholds(On, Lod.Px1.V, Lod.Px2.V, Lod.Chars.V, Lod.PlayerFull.V,
+                                              Lod.CharPx1.V, Lod.CharPx2.V, Lod.Bias.V);
+
+    /// <summary>Batch LOD selection for arrays of part radii and distances in one Rust call.</summary>
+    internal static int LevelBatch(ReadOnlySpan<float> radii, ReadOnlySpan<float> dists, float scale, Span<byte> outLevels)
+        => RustHost.P19AsyncLodLevelBatch(radii, dists, scale, Lod.Px1.V, Lod.Px2.V, Lod.Bias.V, outLevels);
 
     /// <summary>The two bound thresholds a SHADOW view's detail pick compares a caster against:
     /// <see cref="Level"/>'s curve with <paramref name="texel"/>, the view's world units per shadow texel, in
@@ -103,24 +143,21 @@ internal static class MeshLod
     /// texel size of its own).</summary>
     internal static void ShadowThresholds(float texel, out float r1, out float r2)
     {
-        r1 = 0f; r2 = 0f;
-        // a non-finite texel (a view with no map size yet) must fall to the BASE run, not past both
-        // thresholds into the coarsest one, which is what an infinite texel divides out to
-        if (!On || !(texel > 0f) || !float.IsFinite(texel)) return;
-        // px = bound * k, so the two pixel thresholds divide straight through into bounds
-        float k = 2f * MathF.Max(Lod.Bias.V, 0.01f) / texel;
-        r1 = Lod.Px1.V / k;
-        r2 = MathF.Min(Lod.Px2.V, Lod.Px1.V) / k;
+        RustMeshLodShadowThreshOut t = RustHost.P19AsyncLodShadowThresholds(On, texel, Lod.Px1.V, Lod.Px2.V, Lod.Bias.V);
+        r1 = t.R1;
+        r2 = t.R2;
     }
 
     /// <summary>The level a bound of <paramref name="q"/> earns against them -- a radius for a cascade, a
-    /// radius over the distance from the light for a cube face, whose texels grow with it. The expression
-    /// both gather dispatches spell, so a check can run the ladder the GPU runs.</summary>
-    internal static int ShadowLevel(float q, float r1, float r2) => q >= r1 ? 0 : q >= r2 ? 1 : 2;
+    /// radius over the distance from the light for a cube face, whose texels grow with it. NaN-safe and monotone.</summary>
+    internal static int ShadowLevel(float q, float r1, float r2) => RustHost.P19AsyncLodShadowLevel(q, r1, r2);
 
-    /// <summary>Period-line tally: triangles submitted at each level. Called from the batch walk, which is
-    /// single-threaded by the time it runs.</summary>
-    internal static void Drew(int lod, int indices) => _drawnTris[lod] += indices / 3;
+    /// <summary>Period-line tally: triangles submitted at each level. Bounds- and underflow-guarded.</summary>
+    internal static void Drew(int lod, int indices)
+    {
+        if ((uint)lod < (uint)Levels)
+            _drawnTris[lod] = RustHost.P19AsyncLodDrawnAdd(_drawnTris[lod], indices);
+    }
 
     /// <summary>The world edge: a new area's triangles are its own, so the per-level tally restarts.</summary>
     internal static void Revoke() => Array.Clear(_drawnTris);
@@ -154,6 +191,7 @@ internal static class MeshLod
     internal static bool SelfCheck(ExtenderLog log)
     {
         if (!MeshSimplify.SelfCheck(log)) return false;
+        if (!MeshOpt.SelfCheck(log)) return false;
         var check = new Checker(log);
 
         // CX-50: the colour draw's level substitution, over two REAL arena ranges. The oracle is the fixture:
@@ -161,9 +199,9 @@ internal static class MeshLod
         // range that was given no coarse run must serve its base run at ANY requested level -- never nothing.
         ushort[] full = { 0, 1, 2, 0, 2, 3, 1, 2, 3, 0, 1, 3 }, half = { 0, 1, 2, 1, 2, 3 }, fifth = { 0, 1, 3 };
         var verts = new float[4 * MeshChart.Stride];
-        int three = Db.MeshArena.AcquireRaw(0xC50_0001, Db.MeshArena.Fmt.Static, 4, verts,
+        int three = Db.MeshArena.AcquireRaw(0xC50_0001, Db.MeshArena.Fmt.Static, 4, verts, // not-an-offset: fixture key
                                             full, 12, half, 6, fifth, 3, default, default);
-        int one = Db.MeshArena.AcquireRaw(0xC50_0002, Db.MeshArena.Fmt.Static, 4, verts,
+        int one = Db.MeshArena.AcquireRaw(0xC50_0002, Db.MeshArena.Fmt.Static, 4, verts, // not-an-offset: fixture key
                                           full, 12, null, 0, null, 0, default, default);
         nint ro = 0; int rb = 0, rc = 0, rl = 0;
         check.Expect(AlloyRenderer.ArenaLevelRuns(three, 2, ref ro, ref rb, ref rc, ref rl) && rc == 3 && rl == 2,
@@ -179,11 +217,6 @@ internal static class MeshLod
         rc = 0; rl = 0;
         check.Expect(!AlloyRenderer.ArenaLevelRuns(-1, 2, ref ro, ref rb, ref rc, ref rl) && rc == 0,
           "a slot with no arena range substituted a run anyway");
-        // CX-50: ...and the ORDER the colour draw applies them in. A chart that has not landed must still
-        // fall through to the level run: a bakeable part (most of a scene) whose chart is absent or refused
-        // took the chart branch, missed, and kept full detail. Slot 0 holds no DB part here, so DbBakeable
-        // refuses and the fall-through is the path taken -- the same path a chart MISS takes, by
-        // construction: DbChart returning false is the only other way into it.
         check.Expect(!AlloyRenderer.DbSlot(0), "the order check's stand-in slot holds a DB part");
         ro = 0; rb = 0; rc = 0; rl = 0;
         AlloyRenderer.DbRuns(0, three, 2, chartArmed: true, ref ro, ref rb, ref rc, ref rl);
@@ -195,22 +228,16 @@ internal static class MeshLod
         AlloyRenderer.DbRuns(0, -1, 2, chartArmed: false, ref ro, ref rb, ref rc, ref rl);
         check.Expect(rc == 0, "a slot with no recipe substituted a run");
 
-        // CX-50: ...and the runs a shadow view picks among, in INDICES (the indirect command takes elements,
-        // where the arena stores bytes). The fixture is the oracle twice over: the two counts are its own,
-        // and its runs were appended back to back, so level 2 starts exactly 6 INDICES after level 1 -- 12
-        // if these were still byte offsets.
         check.Expect(AlloyRenderer.ArenaLevels(three, out uint sc1, out uint sf1, out uint sc2, out uint sf2)
                      && sc1 == 6 && sc2 == 3 && sf2 - sf1 == 6,
           "the staged coarse runs are not the fixture's two generated runs in index form");
         check.Expect(AlloyRenderer.ArenaLevels(one, out uint oc1, out _, out uint oc2, out _) && oc1 == 0 && oc2 == 0,
           "a mesh the simplifier declined twice reports a coarse run anyway");
         AlloyRenderer.AuthoredLodSelfCheck(check, three);
+        AlloyRenderer.CharacterLodSelfCheck(check, three);
         Db.MeshArena.Release(three); Db.MeshArena.Release(one);
 
-        // CX-50: the shadow view's level curve. The oracle is arithmetic done by hand: at a 40 u cascade fit
-        // over a 2048 map a texel is 2*40/2048 = 0,0390625 u, so a bound of r spans 2r/0,0390625 px -- 614 px
-        // at 12 u (full detail above 500), 256 px at 5 u, 51 px at 1 u (lowest detail below 150). A cube
-        // face's texel is 2d/size, so the same 256 px falls to a 20 u bound 40 u from a 512 light.
+        // CX-50: the shadow view's level curve + NaN safety.
         float sPx1 = Lod.Px1.V, sPx2 = Lod.Px2.V, sBias = Lod.Bias.V;
         bool sMaster = Lod.G.Master is { V: true };
         if (Lod.G.Master != null) Lod.G.Master.V = true;
@@ -219,6 +246,8 @@ internal static class MeshLod
         check.Expect(ShadowLevel(12f, c1t, c2t) == 0 && ShadowLevel(5f, c1t, c2t) == 1 && ShadowLevel(1f, c1t, c2t) == 2,
           "a cascade's detail levels do not follow its texel size");
         check.Expect(ShadowLevel(1e30f, c1t, c2t) == 0, "a bound exempt from the cull does not bake full detail");
+        check.Expect(ShadowLevel(float.NaN, c1t, c2t) == 0 && Level(float.NaN, 10f, 1000f) == 0,
+          "NaN distance/radius falls back to base detail (LOD 0)");
         ShadowThresholds(2f / 512f, out float f1t, out float f2t);
         check.Expect(ShadowLevel(20f / 10f, f1t, f2t) == 0 && ShadowLevel(20f / 40f, f1t, f2t) == 1
                      && ShadowLevel(2f / 40f, f1t, f2t) == 2,
@@ -240,6 +269,49 @@ internal static class MeshLod
           "lod.smallpx ladder rungs drifted");
         check.Expect(Lod.Hlod.Default && Lod.HlodDist.RungValue(0) == 60f && Lod.HlodDist.RungValue(1) == 75f && Lod.HlodDist.RungValue(2) == 90f && Lod.HlodDist.RungValue(3) == 130f,
           "lod.hlod / lod.hloddist defaults or ladder rungs drifted");
+        check.Expect(Lod.Chars.Default && Lod.PlayerFull.Default
+                     && Lod.CharPx1.RungValue(0) == 70f && Lod.CharPx1.RungValue(1) == 45f
+                     && Lod.CharPx1.RungValue(2) == 30f && Lod.CharPx1.RungValue(3) == 15f
+                     && Lod.CharPx2.RungValue(0) == 30f && Lod.CharPx2.RungValue(1) == 20f
+                     && Lod.CharPx2.RungValue(2) == 10f && Lod.CharPx2.RungValue(3) == 5f,
+          "lod.chars / lod.playerfull / lod.charpx1 / lod.charpx2 defaults or ladder rungs drifted");
+        bool sChars = Lod.Chars.V, sPlayerFull = Lod.PlayerFull.V;
+        float sCharPx1 = Lod.CharPx1.V, sCharPx2 = Lod.CharPx2.V;
+        sPx1 = Lod.Px1.V; sPx2 = Lod.Px2.V; sBias = Lod.Bias.V;
+        sMaster = Lod.G.Master is { V: true };
+        if (Lod.G.Master != null) Lod.G.Master.V = true;
+        Lod.Px1.V = 550f; Lod.Px2.V = 240f; Lod.Bias.V = 1f;
+        Lod.Chars.V = true; Lod.PlayerFull.V = true; Lod.CharPx1.V = 60f; Lod.CharPx2.V = 25f;
+        check.Expect(Lod.PlayerFull.ShowIf != null && Lod.PlayerFull.ShowIf()
+                     && Lod.CharPx1.ShowIf != null && Lod.CharPx1.ShowIf()
+                     && Lod.CharPx2.ShowIf != null && Lod.CharPx2.ShowIf(),
+          "character LOD sub-options show when lod.chars is on");
+        // r=1 at dist=20, scale=540 -> px=54 (LOD1 for character, LOD2 for world, LOD0 for player)
+        check.Expect(Level(1f, 20f, 540f) == 2
+                     && CharacterLevel(1f, 20f, 540f, isPlayer: false) == 1
+                     && CharacterLevel(1f, 20f, 540f, isPlayer: true) == 0
+                     && CharacterLevel(float.NaN, 20f, 540f, isPlayer: false) == 0,
+          "CharacterLevel separates NPC, player, and world thresholds and guards NaN");
+        RustMeshLodCullThreshOut ct = CullThresholds();
+        check.Expect(ct.LodPx1 == 550f && ct.LodPx2 == 240f && ct.CharLodPx1 == 60f && ct.CharLodPx2 == 25f && ct.PlayerFull == 1,
+          "CullThresholds exports active world, character, and player-full values");
+        Lod.PlayerFull.V = false;
+        check.Expect(CharacterLevel(1f, 20f, 540f, isPlayer: true) == 1 && CullThresholds().PlayerFull == 0,
+          "lod.playerfull=0 applies character thresholds to the player");
+        Lod.Chars.V = false;
+        check.Expect(Lod.PlayerFull.ShowIf != null && !Lod.PlayerFull.ShowIf()
+                     && Lod.CharPx1.ShowIf != null && !Lod.CharPx1.ShowIf()
+                     && Lod.CharPx2.ShowIf != null && !Lod.CharPx2.ShowIf(),
+          "character LOD sub-options hide when lod.chars is off");
+        check.Expect(CharacterLevel(1f, 60f, 540f, isPlayer: false) == 0
+                     && CullThresholds().CharLodPx1 == 0f && CullThresholds().CharLodPx2 == 0f,
+          "lod.chars=0 keeps all characters at full detail");
+        if (Lod.G.Master != null) Lod.G.Master.V = false;
+        check.Expect(CullThresholds().LodPx1 == 0f && CullThresholds().CharLodPx1 == 0f,
+          "lod.enabled=0 zeros both world and character cull thresholds");
+        if (Lod.G.Master != null) Lod.G.Master.V = sMaster;
+        Lod.Px1.V = sPx1; Lod.Px2.V = sPx2; Lod.Bias.V = sBias;
+        Lod.Chars.V = sChars; Lod.PlayerFull.V = sPlayerFull; Lod.CharPx1.V = sCharPx1; Lod.CharPx2.V = sCharPx2;
 
         log.Info(check.Ok ? "MeshLod.SelfCheck: passed" : "MeshLod.SelfCheck: FAILED");
         return check.Ok;

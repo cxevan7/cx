@@ -2,12 +2,10 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Numerics;
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using CX.Alloy.Mdl;
 using CX.Framework;
-using Vortice.Vulkan;
 
 namespace CX.Alloy.Db;
 
@@ -45,7 +43,7 @@ public static unsafe partial class MeshArena
     {
         int cap = VertCap;
         var s = new Section[Formats];
-        for (int f = 0; f < Formats; f++) s[f] = new Section { Cap = cap };
+        for (int f = 0; f < Formats; f++) s[f] = new Section(StrideOf[f]) { Cap = cap };
         return s;
     }
 
@@ -218,6 +216,9 @@ public static unsafe partial class MeshArena
         internal int Base, NV;
         internal nint Off0, Off1, Off2;
         internal int Cnt0, Cnt1, Cnt2;
+        /// <summary>Non-zero for a leaf-card level (<see cref="MeshSimplify.LeafGain"/>): a share of the mesh's
+        /// cards, which only a draw that can pay the gain back in opacity may take.</summary>
+        internal byte Gain1, Gain2;
         internal Vector3 BMin, BMax, Center;
         internal float Radius;
         internal bool Charted;
@@ -227,13 +228,16 @@ public static unsafe partial class MeshArena
         /// <summary>A seated part the bake may take (<c>AlloyRenderer.DbBakeable</c>) draws this range, so
         /// it is worth charting. Only these are offered: a creature's rigid parts never bake.</summary>
         internal bool Bake;
+        /// <summary>At least one static batch-cache entry draws this range, so background LOD arrivals on it
+        /// must bump <see cref="StaticLodEpoch"/> while dynamic-only LOD arrivals leave static batches intact.</summary>
+        internal bool StaticUsed;
         /// <summary>The <see cref="MeshDef"/> keys that resolve to this range, so the free can take them out
         /// of <see cref="_byMesh"/>, which would otherwise grow for the session and pin every merged mesh's
         /// CPU arrays.</summary>
         internal List<MeshDef>? Keys;
         /// <summary>The placements this range holds: its vertices in its section's block, and one per index
         /// run in the shared element arena's. Given back at the free, which is what reopens the gap.</summary>
-        internal VmaVirtualAllocation VA, IA0, IA1, IA2;
+        internal ArenaPlace VA, IA0, IA1, IA2;
     }
 
     private static readonly IntPtr _book = cxrs_arena_book_new();
@@ -246,16 +250,16 @@ public static unsafe partial class MeshArena
     /// <summary>One store the arena places in: the CPU mirror every reader and every upload reads, the
     /// virtual block that places elements in it, how far the placements reach, and the spans the next pump
     /// sends.</summary>
-    private abstract class Store<T>
+    private abstract class Store<T>(int stride, int pageShift) where T : unmanaged
     {
-        internal T[] Mirror = Array.Empty<T>();
+        internal readonly MirrorPages<T> Mirror = new(stride, pageShift);
         /// <summary>Elements the block holds, which is what it is made over on first use.</summary>
         internal long Cap;
-        internal VmaVirtualBlock Block;
+        internal ArenaBlock Block;
         /// <summary>VMA would not give this store a block, which stood Alloy down: asked once, never again.</summary>
         internal bool BlockRefused;
         /// <summary>One past the highest element any placement has reached: how far the mirror and the device
-        /// buffer must cover. Monotone -- a freed range's place stays addressable for the next tenant.</summary>
+        /// buffer must cover. Only a drained area edge can lower this mark.</summary>
         internal int High;
         internal readonly Spans Dirty = new();
 
@@ -270,13 +274,13 @@ public static unsafe partial class MeshArena
 
     /// <summary>One vertex format's store. <c>Resident</c>: both this format's vertex buffer and the shared
     /// element buffer are uploaded, so the section's geometry is on the device and a range in it can draw.</summary>
-    private sealed class Section : Store<float>
+    private sealed class Section(int stride) : Store<float>(stride, 19)
     {
         internal bool Resident;
     }
 
     /// <summary>The shared element store, which every format's ranges index out of.</summary>
-    private sealed class ElementState : Store<ushort>
+    private sealed class ElementState() : Store<ushort>(1, 22)
     {
     }
 
@@ -308,10 +312,12 @@ public static unsafe partial class MeshArena
         internal readonly int Base, Cnt0, Cnt1, Cnt2;
         /// <summary>Vertices in the range.</summary>
         internal readonly int NV;
+        internal readonly byte Gain1, Gain2;
         internal readonly nint Off0, Off1, Off2;
         internal readonly Vector3 BMin, BMax, Center;
         internal readonly float Radius;
         internal readonly bool Live;
+        internal readonly bool StaticUsed;
         /// <summary>The tenant's identity: <see cref="Sig"/> of its content and hand-out generation.</summary>
         internal readonly ulong Sig;
         /// <summary>The vertex layout the range lives in, which is what a caller binds buffers by.</summary>
@@ -321,9 +327,11 @@ public static unsafe partial class MeshArena
         {
             Resident = resident; Base = r.Base; Sig = MeshArena.Sig(content, gen); Format = r.Format;
             Cnt0 = r.Cnt0; Cnt1 = r.Cnt1; Cnt2 = r.Cnt2; NV = r.NV;
+            Gain1 = r.Cnt1 > 0 ? r.Gain1 : (byte)0; Gain2 = r.Cnt2 > 0 ? r.Gain2 : (byte)0;
             Off0 = r.Off0; Off1 = r.Off1; Off2 = r.Off2;
             BMin = r.BMin; BMax = r.BMax; Center = r.Center; Radius = r.Radius;
             Live = true;
+            StaticUsed = r.StaticUsed;
         }
     }
 
@@ -406,7 +414,7 @@ public static unsafe partial class MeshArena
         }
     }
 
-    /// <summary>Arena bytes the DEVICE holds: both mirrors' length, which is the size each arena buffer is
+    /// <summary>Arena bytes the DEVICE holds: both mirrors' reserved length, which is the size each arena buffer is
     /// created at, so a mirror grown since the last pump reads high by the growth. Grow-only, and at or above
     /// <see cref="PlacedBytes"/> by whatever the freed gaps and the untouched tail come to.</summary>
     internal static long HeldBytes
@@ -415,8 +423,8 @@ public static unsafe partial class MeshArena
         {
             lock (_gate)
             {
-                long b = (long)_idx.Mirror.Length * 2;
-                for (int f = 0; f < Formats; f++) b += (long)_sect[f].Mirror.Length * 4;
+                long b = (long)_idx.Mirror.Reserved * 2;
+                for (int f = 0; f < Formats; f++) b += (long)_sect[f].Mirror.Reserved * 4;
                 return b;
             }
         }
@@ -466,11 +474,16 @@ public static unsafe partial class MeshArena
             if (r > 0) { Take(r, mesh); return r; }
         }
         ushort[] i0 = Indices16(mesh);
+        MeshOpt.OptimizeIndices(i0, mesh.Positions);
         ushort[]? i1 = null, i2 = null;
         int n1 = 0, n2 = 0;
         bool asyncLod = !SelfCheckGuard.Enabled && i0.Length / 3 >= MeshLod.MinTris && MeshLod.On;
+        byte g1 = 0, g2 = 0;
         if (!asyncLod)
+        {
             CutLods(i0, mesh.Positions, mesh.Uv[0], out i1, out n1, out i2, out n2);
+            LeafGains(i0, mesh.Positions, i1, n1, i2, n2, out g1, out g2);
+        }
         int id;
         uint gen = 0;
         lock (_gate)
@@ -482,7 +495,7 @@ public static unsafe partial class MeshArena
                 Take(r, mesh);
                 return r;
             }
-            id = Build(mesh, skinned ? skin : null, c1, c2, i0, i1, n1, i2, n2);
+            id = Build(mesh, skinned ? skin : null, c1, c2, i0, i1, n1, i2, n2, g1, g2);
             if (id >= 0)
             {
                 gen = cxrs_arena_book_gen(_book, id);
@@ -655,13 +668,13 @@ public static unsafe partial class MeshArena
     /// <summary>Interleave one mesh into its section and file the range. Under <see cref="_gate"/>; the index
     /// runs were cut by the caller, off the lock.</summary>
     private static int Build(MeshDef mesh, SkinDef? skin, ulong content, ulong content2,
-                            ushort[] i0, ushort[]? i1, int n1, ushort[]? i2, int n2)
+                            ushort[] i0, ushort[]? i1, int n1, ushort[]? i2, int n2, byte g1, byte g2)
     {
         int nv = mesh.Positions.Length;
         Fmt fmt = FormatFor(skin != null, HasUvSets(mesh));
         int stride = StrideOf[(int)fmt];
         Section s = _sect[(int)fmt];
-        if (!Place(s, nv, out VmaVirtualAllocation va, out int at))
+        if (!Place(s, nv, out ArenaPlace va, out int at))
             return Refuse(s.Block.IsNull ? Refusal.NoBlock : Refusal.Section);
 
         int id = NewRange();
@@ -676,9 +689,9 @@ public static unsafe partial class MeshArena
         if (haveNormals) _weldedFromParse++; else _noNormals++;
         for (int i = 0; i < nv; i++)
         {
-            int o = (at + i) * stride;
+            float[] page = s.Mirror.At(at + i, out int o);
             Vector3 p = mesh.Positions[i];
-            s.Mirror[o] = p.X; s.Mirror[o + 1] = p.Y; s.Mirror[o + 2] = p.Z;
+            page[o] = p.X; page[o + 1] = p.Y; page[o + 2] = p.Z;
             bmin = Vector3.Min(bmin, p);
             bmax = Vector3.Max(bmax, p);
             // finding 11: the normals are the PARSE's, welded and smoothing-group aware once per distinct
@@ -686,29 +699,29 @@ public static unsafe partial class MeshArena
             if (i < mesh.Normals.Length)
             {
                 Vector3 n = mesh.Normals[i];
-                s.Mirror[o + 3] = n.X; s.Mirror[o + 4] = n.Y; s.Mirror[o + 5] = n.Z;
+                page[o + 3] = n.X; page[o + 4] = n.Y; page[o + 5] = n.Z;
             }
-            else { s.Mirror[o + 3] = s.Mirror[o + 4] = s.Mirror[o + 5] = 0f; }
-            if (i < uv.Length) { s.Mirror[o + 6] = uv[i].X; s.Mirror[o + 7] = uv[i].Y; }
-            else { s.Mirror[o + 6] = s.Mirror[o + 7] = 0f; }
-            s.Mirror[o + 8] = s.Mirror[o + 9] = 0f;
+            else { page[o + 3] = page[o + 4] = page[o + 5] = 0f; }
+            if (i < uv.Length) { page[o + 6] = uv[i].X; page[o + 7] = uv[i].Y; }
+            else { page[o + 6] = page[o + 7] = 0f; }
+            page[o + 8] = page[o + 9] = 0f;
             // The two packed words. A mesh with no tangent pool uploads the zero word, which is what tells
             // the lit stage to build its frame off derivatives instead.
-            s.Mirror[o + tanWord] = BitConverter.UInt32BitsToSingle(
+            page[o + tanWord] = BitConverter.UInt32BitsToSingle(
                 i < mesh.Tangents.Length ? PackTangent(mesh.Tangents[i]) : 0u);
-            s.Mirror[o + paintWord] = BitConverter.UInt32BitsToSingle(
+            page[o + paintWord] = BitConverter.UInt32BitsToSingle(
                 i < mesh.Colors.Length ? mesh.Colors[i] : PaintDefault);
             for (int k = 1; setWord >= 0 && k <= 3; k++)
             {
                 Vector2 t = i < mesh.Uv[k].Length ? mesh.Uv[k][i] : default;
-                s.Mirror[o + setWord + 2 * k - 2] = t.X; s.Mirror[o + setWord + 2 * k - 1] = t.Y;
+                page[o + setWord + 2 * k - 2] = t.X; page[o + setWord + 2 * k - 1] = t.Y;
             }
             if (skin == null) continue;
             // four bone SLOTS packed one per byte, pulled as a vec4 of 0..255 at location 8 (UNSIGNED_BYTE,
             // not normalized), and four weights at location 9
-            s.Mirror[o + 10] = BitConverter.UInt32BitsToSingle(i < skin.Bones.Length ? skin.Bones[i] : 0u);
+            page[o + 10] = BitConverter.UInt32BitsToSingle(i < skin.Bones.Length ? skin.Bones[i] : 0u);
             Vector4 w = i < skin.Weights.Length ? skin.Weights[i] : Vector4.Zero;
-            s.Mirror[o + 11] = w.X; s.Mirror[o + 12] = w.Y; s.Mirror[o + 13] = w.Z; s.Mirror[o + 14] = w.W;
+            page[o + 11] = w.X; page[o + 12] = w.Y; page[o + 13] = w.Z; page[o + 14] = w.W;
         }
 
         ref Range rr = ref _ranges[id];
@@ -716,7 +729,7 @@ public static unsafe partial class MeshArena
         rr.BMin = bmin; rr.BMax = bmax;
         rr.Center = (bmin + bmax) * 0.5f;
         rr.Radius = Radius(mesh.Positions, rr.Center);
-        rr.Charted = false; rr.Offered = false; rr.Bake = false;
+        rr.Charted = false; rr.Offered = false; rr.Bake = false; rr.StaticUsed = false;
         rr.Keys = new List<MeshDef>(1) { mesh };
 
         if (!PlaceRun(i0, i0.Length, out rr.Off0, out rr.Cnt0, out rr.IA0))
@@ -729,6 +742,7 @@ public static unsafe partial class MeshArena
         // only now that the range is really filed: an upload of a gap nothing owns is state for no mesh
         s.Placed(at, nv);
         rr.Off1 = rr.Off2 = 0; rr.Cnt1 = rr.Cnt2 = 0;
+        rr.Gain1 = g1; rr.Gain2 = g2;
         if (n1 > 0 && i1 != null) PlaceRun(i1, n1, out rr.Off1, out rr.Cnt1, out rr.IA1);
         if (n2 > 0 && i2 != null) PlaceRun(i2, n2, out rr.Off2, out rr.Cnt2, out rr.IA2);
 
@@ -765,6 +779,7 @@ public static unsafe partial class MeshArena
         public readonly Vector2[] Uv = uv;
         public ushort[]? I1, I2;
         public int N1, N2;
+        public byte G1, G2;
     }
 
     private sealed class LodState
@@ -774,11 +789,35 @@ public static unsafe partial class MeshArena
         public readonly ConcurrentQueue<LodJob> Done = new();
         public bool Started;
         public int Epoch;
+        public int StaticEpoch;
     }
 
     /// <summary>Monotonic stamp bumped whenever off-thread LOD simplification installs new LOD1/LOD2 runs
-    /// (or on check reset), so static batch caches and settled rows never stay pinned to LOD0.</summary>
+    /// (or on check reset), so settled rows never stay pinned to LOD0.</summary>
     public static int LodEpoch => Volatile.Read(ref _lod.Epoch);
+
+    /// <summary>Monotonic stamp bumped only when off-thread LOD simplification installs new LOD1/LOD2 runs on a
+    /// range marked via <see cref="MarkStaticRange"/> (or on check reset), so creature/door LOD arrivals do not
+    /// invalidate the static world batch cache.</summary>
+    public static int StaticLodEpoch => Volatile.Read(ref _lod.StaticEpoch);
+
+    /// <summary>Mark <paramref name="range"/> as used by a cached static batch so future background LOD arrivals
+    /// on it bump <see cref="StaticLodEpoch"/>. Lock-free once marked.</summary>
+    internal static void MarkStaticRange(int range)
+    {
+        if (range <= 0) return;
+        Pub?[] pub = _pub;
+        Pub? p = (uint)range < (uint)pub.Length ? pub[range] : null;
+        if (p != null && p.Live && p.StaticUsed) return;
+        lock (_gate)
+        {
+            if (range <= 0 || range >= _ranges.Length || !Alive(range)) return;
+            ref Range rr = ref _ranges[range];
+            if (rr.StaticUsed) return;
+            rr.StaticUsed = true;
+            PublishOne(range);
+        }
+    }
 
     private static readonly LodState _lod = new();
 
@@ -804,6 +843,7 @@ public static unsafe partial class MeshArena
                                 j = _lod.Pending.Dequeue();
                             }
                             CutLods(j.I0, j.Pos, j.Uv, out j.I1, out j.N1, out j.I2, out j.N2);
+                            LeafGains(j.I0, j.Pos, j.I1, j.N1, j.I2, j.N2, out j.G1, out j.G2);
                             if (j.N1 > 0 || j.N2 > 0) _lod.Done.Enqueue(j);
                         }
                     })
@@ -825,6 +865,7 @@ public static unsafe partial class MeshArena
             if (rr.Cnt1 != 0 || rr.Cnt2 != 0) continue;
             bool any = false;
             int added = 0;
+            rr.Gain1 = j.G1; rr.Gain2 = j.G2;
             if (j.N1 > 0 && j.I1 != null && PlaceRun(j.I1, j.N1, out rr.Off1, out rr.Cnt1, out rr.IA1)) { any = true; added += rr.Cnt1; }
             if (j.N2 > 0 && j.I2 != null && PlaceRun(j.I2, j.N2, out rr.Off2, out rr.Cnt2, out rr.IA2)) { any = true; added += rr.Cnt2; }
             if (added > 0 && cxrs_arena_book_refs(_book, j.Id) > 0) _live.Indices += added;
@@ -832,6 +873,7 @@ public static unsafe partial class MeshArena
             {
                 PublishOne(j.Id);
                 Interlocked.Increment(ref _lod.Epoch);
+                if (rr.StaticUsed) Interlocked.Increment(ref _lod.StaticEpoch);
             }
         }
     }
@@ -846,12 +888,16 @@ public static unsafe partial class MeshArena
         if (tris < MeshLod.MinTris || !MeshLod.On) return;
         var a = new ushort[n0];
         var b = new ushort[n0];
-        int ca = MeshSimplify.Run(i0, pos, uv, (int)(tris * MeshLod.Target1), MeshLod.Error1, a, MeshLod.MaxShift1, MeshLod.MaxUvErr1);
-        if (ca > tris * 3 * (1f - MeshLod.MinSaving)) ca = 0;
-        int cb = MeshSimplify.Run(i0, pos, uv, (int)(tris * MeshLod.Target2), MeshLod.Error2, b, MeshLod.MaxShift2, MeshLod.MaxUvErr2);
-        if (cb > tris * 3 * (1f - MeshLod.MinSaving) || (cb >= ca && ca > 0)) cb = 0;
+        MeshSimplify.CutLodPair(i0, pos, uv, a, out int ca, b, out int cb);
         if (ca > 0) { o1 = a; c1 = ca; }
         if (cb > 0) { o2 = b; c2 = cb; }
+    }
+
+    /// <summary>The two levels' opacity gains (<see cref="MeshSimplify.LeafGain"/>), off the lock like the cut.</summary>
+    private static void LeafGains(ushort[] i0, Vector3[] pos, ushort[]? i1, int n1, ushort[]? i2, int n2, out byte g1, out byte g2)
+    {
+        g1 = n1 > 0 && i1 != null ? MeshSimplify.LeafGain(i0, i1.AsSpan(0, n1), pos) : (byte)0;
+        g2 = n2 > 0 && i2 != null ? MeshSimplify.LeafGain(i0, i2.AsSpan(0, n2), pos) : (byte)0;
     }
 
     // ---------------------------------------------------------------- the charted path (MeshChart's)
@@ -862,7 +908,7 @@ public static unsafe partial class MeshArena
     /// on a SEPARATE salted key space: the two hashes are computed differently and must never collide.</summary>
     internal static int AcquireRaw(ulong content, Fmt fmt, int nv, ReadOnlySpan<float> interleaved,
                                   ushort[] i0, int n0, ushort[]? i1, int n1, ushort[]? i2, int n2,
-                                  Vector3 bmin, Vector3 bmax)
+                                  Vector3 bmin, Vector3 bmax, byte gain1 = 0, byte gain2 = 0)
     {
         ulong key = content ^ 0x6368_6172_7465_6400UL;   // not-an-offset: "charted" -- the charted key namespace
         lock (_gate)
@@ -882,21 +928,68 @@ public static unsafe partial class MeshArena
             if (nv <= 0 || n0 < 3 || interleaved.Length < nv * stride) return Refuse(Refusal.Empty);
             if (nv > MaxMeshVerts) return Refuse(Refusal.TooManyVerts);
             Section s = _sect[(int)fmt];
-            if (!Place(s, nv, out VmaVirtualAllocation va, out int at))
+            if (!Place(s, nv, out ArenaPlace va, out int at))
                 return Refuse(s.Block.IsNull ? Refusal.NoBlock : Refusal.Section);
             int id = NewRange();
             if (id < 0) { Unplace(s.Block, ref va); return Refuse(Refusal.Table); }
 
             GrowMirror(s, (at + nv) * stride, stride);
-            interleaved[..(nv * stride)].CopyTo(s.Mirror.AsSpan(at * stride));
+            ushort[] r0 = i0;
+            ushort[]? r1 = i1, r2 = i2;
+            var opt0 = new ushort[n0];
+            i0.AsSpan(0, n0).CopyTo(opt0);
+            ushort[]? opt1 = n1 > 0 && i1 != null ? new ushort[n1] : null;
+            if (opt1 != null) i1!.AsSpan(0, n1).CopyTo(opt1);
+            ushort[]? opt2 = n2 > 0 && i2 != null ? new ushort[n2] : null;
+            if (opt2 != null) i2!.AsSpan(0, n2).CopyTo(opt2);
+            int vertFloats = nv * stride;
+            Span<float> direct = s.Mirror.Segment(at, vertFloats);
+            if (direct.Length == vertFloats)
+            {
+                if (MeshOpt.OptimizeVertexFetch(direct, interleaved[..vertFloats], nv, stride,
+                                                opt0,
+                                                opt1 != null ? opt1.AsSpan() : Span<ushort>.Empty,
+                                                opt2 != null ? opt2.AsSpan() : Span<ushort>.Empty))
+                {
+                    r0 = opt0; r1 = opt1; r2 = opt2;
+                }
+                else
+                {
+                    interleaved[..vertFloats].CopyTo(direct);
+                }
+            }
+            else
+            {
+                float[] tmp = System.Buffers.ArrayPool<float>.Shared.Rent(vertFloats);
+                try
+                {
+                    Span<float> dst = tmp.AsSpan(0, vertFloats);
+                    if (MeshOpt.OptimizeVertexFetch(dst, interleaved[..vertFloats], nv, stride,
+                                                    opt0,
+                                                    opt1 != null ? opt1.AsSpan() : Span<ushort>.Empty,
+                                                    opt2 != null ? opt2.AsSpan() : Span<ushort>.Empty))
+                    {
+                        s.Mirror.Write(at, dst);
+                        r0 = opt0; r1 = opt1; r2 = opt2;
+                    }
+                    else
+                    {
+                        s.Mirror.Write(at, interleaved[..vertFloats]);
+                    }
+                }
+                finally
+                {
+                    System.Buffers.ArrayPool<float>.Shared.Return(tmp);
+                }
+            }
 
             ref Range rr = ref _ranges[id];
             rr.Format = fmt; rr.Base = at; rr.NV = nv; rr.VA = va;
             rr.BMin = bmin; rr.BMax = bmax; rr.Center = (bmin + bmax) * 0.5f;
             rr.Radius = Radius2(bmin, bmax);
-            rr.Charted = true; rr.Offered = true; rr.Bake = false; rr.Keys = null;
+            rr.Charted = true; rr.Offered = true; rr.Bake = false; rr.StaticUsed = false; rr.Keys = null;
 
-            if (!PlaceRun(i0, n0, out rr.Off0, out rr.Cnt0, out rr.IA0))
+            if (!PlaceRun(r0, n0, out rr.Off0, out rr.Cnt0, out rr.IA0))
             {
                 Unplace(s.Block, ref rr.VA);
                 cxrs_arena_book_abort_slot(_book, id);
@@ -905,8 +998,9 @@ public static unsafe partial class MeshArena
             // only now that the range is really filed: an upload of a gap nothing owns is state for no mesh
             s.Placed(at, nv);
             rr.Off1 = rr.Off2 = 0; rr.Cnt1 = rr.Cnt2 = 0;
-            if (n1 > 0 && i1 != null) PlaceRun(i1, n1, out rr.Off1, out rr.Cnt1, out rr.IA1);
-            if (n2 > 0 && i2 != null) PlaceRun(i2, n2, out rr.Off2, out rr.Cnt2, out rr.IA2);
+            rr.Gain1 = gain1; rr.Gain2 = gain2;
+            if (n1 > 0 && r1 != null) PlaceRun(r1, n1, out rr.Off1, out rr.Cnt1, out rr.IA1);
+            if (n2 > 0 && r2 != null) PlaceRun(r2, n2, out rr.Off2, out rr.Cnt2, out rr.IA2);
 
             cxrs_arena_book_commit_content(_book, id, key, content, nv, n0);
             LiveDelta(in rr, +1);
@@ -946,8 +1040,8 @@ public static unsafe partial class MeshArena
         Pub? r = (uint)range < (uint)pub.Length ? pub[range] : null;
         if (r == null || !r.Resident) return false;
         baseVertex = r.Base;
-        if (lod >= 2 && r.Cnt2 > 0) { off = r.Off2; count = r.Cnt2; level = 2; return true; }
-        if (lod >= 1 && r.Cnt1 > 0) { off = r.Off1; count = r.Cnt1; level = 1; return true; }
+        if (lod >= 2 && r.Cnt2 > 0 && r.Gain2 == 0) { off = r.Off2; count = r.Cnt2; level = 2; return true; }
+        if (lod >= 1 && r.Cnt1 > 0 && r.Gain1 == 0) { off = r.Off1; count = r.Cnt1; level = 1; return true; }
         off = r.Off0; count = r.Cnt0;
         return r.Cnt0 > 0;
     }
@@ -961,8 +1055,8 @@ public static unsafe partial class MeshArena
         Pub? r = (uint)range < (uint)pub.Length ? pub[range] : null;
         if (r == null) return false;
         baseVertex = r.Base;
-        if (lod >= 2 && r.Cnt2 > 0) { off = r.Off2; count = r.Cnt2; level = 2; return true; }
-        if (lod >= 1 && r.Cnt1 > 0) { off = r.Off1; count = r.Cnt1; level = 1; return true; }
+        if (lod >= 2 && r.Cnt2 > 0 && r.Gain2 == 0) { off = r.Off2; count = r.Cnt2; level = 2; return true; }
+        if (lod >= 1 && r.Cnt1 > 0 && r.Gain1 == 0) { off = r.Off1; count = r.Cnt1; level = 1; return true; }
         off = r.Off0; count = r.Cnt0;
         return r.Cnt0 > 0;
     }
@@ -976,7 +1070,21 @@ public static unsafe partial class MeshArena
         Pub?[] pub = _pub;
         Pub? r = (uint)range < (uint)pub.Length ? pub[range] : null;
         if (r == null) return false;
-        off1 = r.Off1; cnt1 = r.Cnt1; off2 = r.Off2; cnt2 = r.Cnt2;
+        if (r.Gain1 == 0) { off1 = r.Off1; cnt1 = r.Cnt1; }
+        if (r.Gain2 == 0) { off2 = r.Off2; cnt2 = r.Cnt2; }
+        return true;
+    }
+
+    /// <summary><see cref="Levels"/> with the leaf-card levels it leaves out, each with its gain: for the colour
+    /// draw of a part whose shader pays the gain back in opacity, and for nothing else -- a caster, a CPU-picked
+    /// level or an opaque part drawing a share of a mesh's cards just draws a thinner mesh.</summary>
+    internal static bool LeafLevels(int range, out nint off1, out int cnt1, out byte gain1, out nint off2, out int cnt2, out byte gain2)
+    {
+        off1 = 0; cnt1 = 0; off2 = 0; cnt2 = 0; gain1 = 0; gain2 = 0;
+        Pub?[] pub = _pub;
+        Pub? r = (uint)range < (uint)pub.Length ? pub[range] : null;
+        if (r == null) return false;
+        off1 = r.Off1; cnt1 = r.Cnt1; gain1 = r.Gain1; off2 = r.Off2; cnt2 = r.Cnt2; gain2 = r.Gain2;
         return true;
     }
 
@@ -1050,7 +1158,7 @@ public static unsafe partial class MeshArena
                 int id = (int)batch[k];
                 ref Range r = ref _ranges[id];
                 if (IsOfferable(in r)) System.Threading.Volatile.Write(ref _offer.UnofferedCount, _offer.UnofferedCount - 1);
-                r.Bake = false; r.Offered = false; r.Charted = false;
+                r.Bake = false; r.Offered = false; r.Charted = false; r.StaticUsed = false;
                 Retire(ref r);
                 if (r.Keys != null)
                 {
@@ -1075,17 +1183,17 @@ public static unsafe partial class MeshArena
         NativeParkOutcome res;
         cxrs_arena_book_flight_park(
             _book, stamp, (byte)r.Format,
-            Unsafe.BitCast<VmaVirtualAllocation, ulong>(r.VA),
-            Unsafe.BitCast<VmaVirtualAllocation, ulong>(r.IA0),
-            Unsafe.BitCast<VmaVirtualAllocation, ulong>(r.IA1),
-            Unsafe.BitCast<VmaVirtualAllocation, ulong>(r.IA2),
+            r.VA.Handle,
+            r.IA0.Handle,
+            r.IA1.Handle,
+            r.IA2.Handle,
             &res);
         if (res.Immediate != 0)
         {
             GiveBack(r.Format, ref r.VA, ref r.IA0, ref r.IA1, ref r.IA2);
             return;
         }
-        r.VA = r.IA0 = r.IA1 = r.IA2 = VmaVirtualAllocation.Null;
+        r.VA = r.IA0 = r.IA1 = r.IA2 = ArenaPlace.Null;
         if (res.NeedAsk != 0) VkAskPassed(stamp, res.AskGen);
     }
 
@@ -1113,10 +1221,10 @@ public static unsafe partial class MeshArena
             if (n == 0) break;
             for (int i = 0; i < n; i++)
             {
-                var va = Unsafe.BitCast<ulong, VmaVirtualAllocation>(batch[i].Va);
-                var ia0 = Unsafe.BitCast<ulong, VmaVirtualAllocation>(batch[i].Ia0);
-                var ia1 = Unsafe.BitCast<ulong, VmaVirtualAllocation>(batch[i].Ia1);
-                var ia2 = Unsafe.BitCast<ulong, VmaVirtualAllocation>(batch[i].Ia2);
+                var va = new ArenaPlace(batch[i].Va);
+                var ia0 = new ArenaPlace(batch[i].Ia0);
+                var ia1 = new ArenaPlace(batch[i].Ia1);
+                var ia2 = new ArenaPlace(batch[i].Ia2);
                 GiveBack((Fmt)batch[i].Fmt, ref va, ref ia0, ref ia1, ref ia2);
             }
         }
@@ -1132,6 +1240,7 @@ public static unsafe partial class MeshArena
         {
             DrainFrees();
             needWait = cxrs_arena_book_flight_parked_len(_book) > 0;
+            if (!needWait) TrimMirrorsAtEdge();
         }
         if (!needWait) return;
         if (!VkFinishInFlight()) return;
@@ -1140,12 +1249,44 @@ public static unsafe partial class MeshArena
             DrainFrees();
             GiveBackUpTo(long.MaxValue);
             cxrs_arena_book_flight_clear_asks(_book);
+            TrimMirrorsAtEdge();
+        }
+    }
+
+    /// <summary>Under the arena lock after retirements. Enumerate live ranges, including all
+    /// available index LODs. A store with outstanding writes keeps its complete retry image.</summary>
+    private static void TrimMirrorsAtEdge()
+    {
+        Span<int> ends = stackalloc int[Formats];
+        ends.Clear();
+        int last = 0, high = cxrs_arena_book_high(_book);
+        for (int i = 0; i < high; i++)
+        {
+            if (!Alive(i)) continue;
+            ref readonly Range r = ref _ranges[i];
+            int format = (int)r.Format;
+            ends[format] = Math.Max(ends[format], r.Base + r.NV);
+            last = Math.Max(last, IndexEnd(r.Off0, r.Cnt0));
+            last = Math.Max(last, IndexEnd(r.Off1, r.Cnt1));
+            last = Math.Max(last, IndexEnd(r.Off2, r.Cnt2));
+        }
+        long released = TrimClean(_idx, last);
+        for (int f = 0; f < Formats; f++) released += TrimClean(_sect[f], ends[f]);
+        if (released > 0) _log?.Info($"MeshArena: [mirror-trim] released_bytes={released}");
+
+        static int IndexEnd(nint offset, int count) => count <= 0 ? 0 : checked((int)(offset / sizeof(ushort)) + count);
+        static long TrimClean<T>(Store<T> store, int used) where T : unmanaged
+        {
+            if (store.Dirty.Count != 0 || used > store.High) return 0;
+            int elements = store.Mirror.TrimTail(used);
+            if (elements > 0) store.High = used;
+            return (long)elements * sizeof(T);
         }
     }
 
     /// <summary>One range's vertex block and its three index runs back to their blocks.</summary>
-    private static void GiveBack(Fmt fmt, ref VmaVirtualAllocation va, ref VmaVirtualAllocation ia0,
-                                ref VmaVirtualAllocation ia1, ref VmaVirtualAllocation ia2)
+    private static void GiveBack(Fmt fmt, ref ArenaPlace va, ref ArenaPlace ia0,
+                                ref ArenaPlace ia1, ref ArenaPlace ia2)
     {
         bool any = !va.IsNull || !ia0.IsNull || !ia1.IsNull || !ia2.IsNull;
         Unplace(_sect[(int)fmt].Block, ref va);
@@ -1199,30 +1340,30 @@ public static unsafe partial class MeshArena
     private static void GrowMirror(Section s, int floats, int stride)
     {
         if (s.Mirror.Length >= floats) return;
-        long cap = s.Mirror.Length == 0 ? (1L << 17) * stride : s.Mirror.Length;
+        long cap = s.Mirror.Reserved == 0 ? (1L << 17) * stride : s.Mirror.Reserved;
         long step = (long)MaxVertStep * stride;
         long limit = s.Cap * stride;
         while (cap < floats) cap = cap < step ? cap * 2 : cap + step;
         if (cap > limit) cap = limit;
-        Array.Resize(ref s.Mirror, (int)cap);
+        s.Mirror.Ensure(floats / stride, (int)(cap / stride));
     }
 
     /// <summary>Place one index run in the shared element arena and copy it into the mirror; <paramref name="at"/>
     /// is the placement the free gives back. False = it does not fit (the element-full refusal), nothing
     /// placed.</summary>
-    private static bool PlaceRun(ushort[] run, int n, out nint off, out int count, out VmaVirtualAllocation at)
+    private static bool PlaceRun(ushort[] run, int n, out nint off, out int count, out ArenaPlace at)
     {
-        off = 0; count = 0; at = VmaVirtualAllocation.Null;
+        off = 0; count = 0; at = ArenaPlace.Null;
         if (n <= 0) return false;
         if (!Place(_idx, n, out at, out int first)) return false;
         if (_idx.Mirror.Length < first + n)
         {
-            long cap = _idx.Mirror.Length == 0 ? 1L << 19 : _idx.Mirror.Length;
+            long cap = _idx.Mirror.Reserved == 0 ? 1L << 19 : _idx.Mirror.Reserved;
             while (cap < (long)first + n) cap = cap < MaxIdxStep ? cap * 2 : cap + MaxIdxStep;
             if (cap > _idx.Cap) cap = _idx.Cap;
-            Array.Resize(ref _idx.Mirror, (int)cap);
+            _idx.Mirror.Ensure(first + n, (int)cap);
         }
-        Array.Copy(run, 0, _idx.Mirror, first, n);
+        _idx.Mirror.Write(first, run.AsSpan(0, n));
         _idx.Placed(first, n);
         off = (nint)((long)first * 2);
         count = n;
@@ -1245,10 +1386,12 @@ public static unsafe partial class MeshArena
         int meshes = MeshCount;
         float share = meshes > 0 ? (float)holders / meshes : 0f;
         int overReleased, collisions, parked;
-        long elements;
+        long elements, host;
         lock (_gate)
         {
             elements = Occupied(_idx.Block);
+            host = (long)_idx.Mirror.Length * 2;
+            for (int f = 0; f < Formats; f++) host += (long)_sect[f].Mirror.Length * 4;
             overReleased = cxrs_arena_book_over_released(_book);
             collisions = cxrs_arena_book_collisions(_book);
             parked = cxrs_arena_book_flight_parked_len(_book);
@@ -1263,6 +1406,7 @@ public static unsafe partial class MeshArena
                + (_heldPastEviction > 0 ? $", {_heldPastEviction} HELD PAST EVICTION" : "")
                + (collisions > 0 ? $", {collisions} content collisions" : "")
                + (parked > 0 ? $", {parked} place(s) waiting on a submit" : "")
+               + $", host mirror {Bytes(host)}"
                + DynStats();
     }
 
@@ -1312,6 +1456,7 @@ public static unsafe partial class MeshArena
             Array.Clear(_refusedBy);
             Interlocked.Increment(ref _live.ReclaimEpoch);
             Interlocked.Increment(ref _lod.Epoch);
+            Interlocked.Increment(ref _lod.StaticEpoch);
             Publish();
             return true;
         }
@@ -1379,10 +1524,13 @@ public static unsafe partial class MeshArena
         lock (_gate) return Alive(range) ? (_ranges[range].Base, _ranges[range].Off0, _ranges[range].Cnt0) : (-1, 0, 0);
     }
 
-    /// <summary>Copy one live range's LOD-0 CPU vertex mirror and index run into caller-owned scratch arrays
-    /// for offline/one-time geometry subdivision (e.g. fluid water). Returns false if the range is dead or empty.</summary>
+    /// <summary>Copy one live range's CPU vertex mirror and index run (LOD-0, or coarsest available LOD when
+    /// <paramref name="coarsestLod"/> is true) into caller-owned scratch arrays for geometry subdivision or slicing.
+    /// When <paramref name="positionsOnly"/> is true, packs only XYZ positions (stride 3 floats) instead of full vertices.
+    /// Returns false if the range is dead or empty.</summary>
     internal static bool CopyRangeMirror(int range, ref float[] verts, out int strideFloats, out int vertCount,
-                                         ref ushort[] indices, out int idxCount)
+                                         ref ushort[] indices, out int idxCount, bool coarsestLod = false,
+                                         bool positionsOnly = false)
     {
         strideFloats = 0;
         vertCount = 0;
@@ -1397,19 +1545,55 @@ public static unsafe partial class MeshArena
             int nv = rr.NV;
             long floatCountL = (long)nv * stride;
             long vStartL = (long)rr.Base * stride;
-            long iStartL = (long)rr.Off0 / sizeof(ushort);
+            nint idxOff = rr.Off0;
             int ic = rr.Cnt0;
+            if (coarsestLod)
+            {
+                if (rr.Cnt2 > 0 && rr.Gain2 == 0) { idxOff = rr.Off2; ic = rr.Cnt2; }
+                else if (rr.Cnt1 > 0 && rr.Gain1 == 0) { idxOff = rr.Off1; ic = rr.Cnt1; }
+            }
+            long iStartL = (long)idxOff / sizeof(ushort);
             if (floatCountL <= 0 || vStartL < 0 || vStartL + floatCountL > sec.Mirror.Length
                 || iStartL < 0 || iStartL + ic > _idx.Mirror.Length)
                 return false;
             int floatCount = (int)floatCountL;
-            int vStart = (int)vStartL;
             int iStart = (int)iStartL;
-            if (verts.Length < floatCount) verts = new float[Math.Max(floatCount, verts.Length * 2)];
             if (indices.Length < ic) indices = new ushort[Math.Max(ic, indices.Length * 2)];
-            sec.Mirror.AsSpan(vStart, floatCount).CopyTo(verts.AsSpan(0, floatCount));
-            _idx.Mirror.AsSpan(iStart, ic).CopyTo(indices.AsSpan(0, ic));
-            strideFloats = stride;
+            if (positionsOnly)
+            {
+                int posFloats = nv * 3;
+                if (verts.Length < posFloats) verts = new float[Math.Max(posFloats, verts.Length * 2)];
+                Span<float> dst = verts.AsSpan(0, posFloats);
+                fixed (float* dp = dst)
+                {
+                    int rec = rr.Base, left = nv, dAt = 0;
+                    while (left > 0)
+                    {
+                        ReadOnlySpan<float> seg = sec.Mirror.Segment(rec, left * stride);
+                        int segVerts = seg.Length / stride;
+                        if (segVerts <= 0) break;
+                        fixed (float* sp = seg)
+                        {
+                            for (int v = 0, sAt = 0; v < segVerts; v++, sAt += stride, dAt += 3)
+                            {
+                                dp[dAt] = sp[sAt];
+                                dp[dAt + 1] = sp[sAt + 1];
+                                dp[dAt + 2] = sp[sAt + 2];
+                            }
+                        }
+                        rec += segVerts;
+                        left -= segVerts;
+                    }
+                }
+                strideFloats = 3;
+            }
+            else
+            {
+                if (verts.Length < floatCount) verts = new float[Math.Max(floatCount, verts.Length * 2)];
+                sec.Mirror.Read(rr.Base, verts.AsSpan(0, floatCount));
+                strideFloats = stride;
+            }
+            _idx.Mirror.Read(iStart, indices.AsSpan(0, ic));
             vertCount = nv;
             idxCount = ic;
             return true;
@@ -1427,12 +1611,12 @@ public static unsafe partial class MeshArena
             ref Range r = ref _ranges[range];
             if ((uint)v >= (uint)r.NV) return false;
             Section s = _sect[(int)r.Format];
-            int o = (r.Base + v) * StrideOf[(int)r.Format];
-            if (o + StrideOf[(int)r.Format] > s.Mirror.Length) return false;
-            pos = new Vector3(s.Mirror[o], s.Mirror[o + 1], s.Mirror[o + 2]);
-            nrm = new Vector3(s.Mirror[o + 3], s.Mirror[o + 4], s.Mirror[o + 5]);
-            uv = new Vector2(s.Mirror[o + 6], s.Mirror[o + 7]);
-            chart = new Vector2(s.Mirror[o + 8], s.Mirror[o + 9]);
+            if ((long)(r.Base + v + 1) * StrideOf[(int)r.Format] > s.Mirror.Length) return false;
+            float[] page = s.Mirror.At(r.Base + v, out int o);
+            pos = new Vector3(page[o], page[o + 1], page[o + 2]);
+            nrm = new Vector3(page[o + 3], page[o + 4], page[o + 5]);
+            uv = new Vector2(page[o + 6], page[o + 7]);
+            chart = new Vector2(page[o + 8], page[o + 9]);
             return true;
         }
     }

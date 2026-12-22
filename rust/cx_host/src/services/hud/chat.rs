@@ -46,7 +46,7 @@ pub type IngestCb = unsafe extern "C" fn(
 /// Managed callback invoked by skip-original `SetFocusChatPrompt` and `ShowChatPrompt`.
 pub type OpenCb = unsafe extern "C" fn();
 
-/// Managed callback invoked by skip-original `PrepChatPromptForTell` when player name is valid.
+/// Managed callback invoked by skip-original `PrepChatPromptForTell` with the player (account) name; empty when unset.
 pub type OpenTellCb = unsafe extern "C" fn(name_ptr: *const u8, name_len: usize, player_id: u32);
 
 /// Managed callback invoked by skip-original `ChatPromptSetFocus`.
@@ -77,10 +77,16 @@ static PROMPT_CTOR_ORIG: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut(
 static SPLIT_ORIG: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 
 static INGEST_CB: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
+static LOG_INGEST_CB: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 static OPEN_CB: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 static OPEN_TELL_CB: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 static OPEN_SET_FOCUS_CB: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 
+struct TapState {
+    installed: bool,
+}
+
+static TAP_STATE: SpinMutex<TapState> = SpinMutex::new(TapState { installed: false });
 static TYPING_LATCH: SpinMutex<TypingLatch> = SpinMutex::new(TypingLatch::new());
 static CHAT_ANIM: SpinMutex<ChatAnimState> = SpinMutex::new(ChatAnimState::new());
 static TELL_LEDGER: SpinMutex<TellEchoLedger> = SpinMutex::new(TellEchoLedger::new());
@@ -124,17 +130,33 @@ fn dispatch_ingest(
     } else {
         0
     };
+    let rptr = if raw.is_empty() {
+        core::ptr::null()
+    } else {
+        raw.as_ptr()
+    };
+    let pptr = if plen == 0 {
+        core::ptr::null()
+    } else {
+        portrait.as_ptr()
+    };
+    // Invoke log ingest callback FIRST so ChatLogService can tell_peek_echo before ChatService consumes TELL_LEDGER.
+    if let Some(cb) = unsafe { read_trampoline::<IngestCb>(&LOG_INGEST_CB) } {
+        unsafe {
+            cb(
+                rptr,
+                raw.len(),
+                channel,
+                filed,
+                minor,
+                player_id,
+                has_portrait,
+                pptr,
+                plen,
+            )
+        };
+    }
     if let Some(cb) = unsafe { read_trampoline::<IngestCb>(&INGEST_CB) } {
-        let rptr = if raw.is_empty() {
-            core::ptr::null()
-        } else {
-            raw.as_ptr()
-        };
-        let pptr = if plen == 0 {
-            core::ptr::null()
-        } else {
-            portrait.as_ptr()
-        };
         unsafe {
             cb(
                 rptr,
@@ -276,20 +298,24 @@ unsafe extern "C" fn on_open_show(_self_ptr: isize) {
 }
 
 unsafe extern "C" fn on_open_tell(_self_ptr: isize, player: isize) {
-    if player != 0 {
-        let plr = CNWCPlayer::new(player);
-        let buf = unsafe { plr.creature_name() };
-        let len = unsafe { plr.creature_name_len() } as usize;
-        if buf != 0 && len > 0 && len <= 128 {
-            let pid = unsafe { plr.player_id() };
-            if let Some(cb) = unsafe { read_trampoline::<OpenTellCb>(&OPEN_TELL_CB) } {
-                let ptr = core::ptr::with_exposed_provenance::<u8>(buf as usize);
-                unsafe { cb(ptr, len, pid) };
-                return;
-            }
-        }
+    // The engine does nothing for a null player, and for any other formats the PLAYER (account) name into its
+    // `/tp` prefill, never the character name; an unset name prefills an empty one.
+    if player == 0 {
+        return;
     }
-    if let Some(cb) = unsafe { read_trampoline::<OpenCb>(&OPEN_CB) } {
+    let plr = CNWCPlayer::new(player);
+    let buf = unsafe { plr.player_name() };
+    let len = unsafe { plr.player_name_len() } as usize;
+    let named = buf != 0 && len > 0 && len <= 128;
+    let pid = unsafe { plr.player_id() };
+    if let Some(cb) = unsafe { read_trampoline::<OpenTellCb>(&OPEN_TELL_CB) } {
+        let ptr = if named {
+            core::ptr::with_exposed_provenance::<u8>(buf as usize)
+        } else {
+            core::ptr::null()
+        };
+        unsafe { cb(ptr, if named { len } else { 0 }, pid) };
+    } else if let Some(cb) = unsafe { read_trampoline::<OpenCb>(&OPEN_CB) } {
         unsafe { cb() };
     }
 }
@@ -320,18 +346,17 @@ unsafe extern "C" fn on_open_set_focus(_self_ptr: isize, exo: isize) {
     }
 }
 
-/// Install all Chat hooks (inbound tap, server-chat minor latch, vanilla suppression, and openers).
-pub fn init(
-    ctx: &mut HostContext<'_>,
-    ingest_cb: Option<IngestCb>,
-    open_cb: Option<OpenCb>,
-    open_tell_cb: Option<OpenTellCb>,
-    open_set_focus_cb: Option<OpenSetFocusCb>,
-) -> bool {
-    store_opt_fn(&INGEST_CB, ingest_cb);
-    store_opt_fn(&OPEN_CB, open_cb);
-    store_opt_fn(&OPEN_TELL_CB, open_tell_cb);
-    store_opt_fn(&OPEN_SET_FOCUS_CB, open_set_focus_cb);
+/// Register (or clear) the passive log-ingest callback invoked before the UI ingest callback.
+pub fn set_log_ingest_cb(cb: Option<IngestCb>) {
+    store_opt_fn(&LOG_INGEST_CB, cb);
+}
+
+/// Idempotently install the read-only inbound tap (`AppendToMsgBuffer`) and server-chat minor latch
+/// (`HandleServerToPlayerChat`, priority 10). Returns `true` if the tap is installed.
+pub fn init_tap(ctx: &mut HostContext<'_>) -> bool {
+    if TAP_STATE.lock().installed {
+        return true;
+    }
 
     // 1. Inbound tap on AppendToMsgBuffer (OS-specific CResRef ABI).
     #[cfg(target_os = "windows")]
@@ -370,6 +395,27 @@ pub fn init(
             "ChatService: chat minor not latched (symbol unresolved): DM-channel lines file as Shout",
         );
     }
+
+    if tap_ok {
+        TAP_STATE.lock().installed = true;
+    }
+    tap_ok
+}
+
+/// Install all Chat hooks (inbound tap, server-chat minor latch, vanilla suppression, and openers).
+pub fn init(
+    ctx: &mut HostContext<'_>,
+    ingest_cb: Option<IngestCb>,
+    open_cb: Option<OpenCb>,
+    open_tell_cb: Option<OpenTellCb>,
+    open_set_focus_cb: Option<OpenSetFocusCb>,
+) -> bool {
+    store_opt_fn(&INGEST_CB, ingest_cb);
+    store_opt_fn(&OPEN_CB, open_cb);
+    store_opt_fn(&OPEN_TELL_CB, open_tell_cb);
+    store_opt_fn(&OPEN_SET_FOCUS_CB, open_set_focus_cb);
+
+    let tap_ok = init_tap(ctx);
 
     // 3. Vanilla chat suppression + Windows inlined-Show fix-ups.
     let _ = unsafe { ctx.hooks.install_append_to_chat_buffer(on_suppressed_exo) };
@@ -455,21 +501,42 @@ pub(crate) unsafe fn append_console_exo(gui_ptr: isize, append_addr: isize, exo:
     }
 }
 
-/// Walk `*g_pAppManager -> CClientExoApp::Internal -> InGameGui` without introducing a global static.
-unsafe fn live_in_game_gui() -> CGuiInGame {
+/// Whether vanilla's `/d` would run its console command: the server granted this client game-master
+/// permission, or the client is in debug mode (`CGuiInGameChatPrompt::ParseChatString`). For anyone else
+/// vanilla swallows the line.
+pub fn console_allowed() -> bool {
+    let app = unsafe { live_app() };
+    if app == 0 {
+        return false;
+    }
+    let internal = unsafe { CClientExoApp::new(app).internal() };
+    if !internal.is_null() {
+        let net = unsafe { internal.net_layer() };
+        if !net.is_null() && unsafe { net.net_layer_get_game_master_permision() }.unwrap_or(0) != 0 {
+            return true;
+        }
+    }
+    fns::get_debug_mode().is_some_and(|debug_mode| unsafe { debug_mode(app) } != 0)
+}
+
+/// `*g_pAppManager -> CClientExoApp`, or 0 before the app exists.
+unsafe fn live_app() -> isize {
     let sym = crate::engine::symbols::resolve_sym(SymId::AppManager);
     if sym <= 0 {
-        return CGuiInGame::new(0);
+        return 0;
     }
     let mgr = unsafe {
         core::ptr::read_unaligned(core::ptr::with_exposed_provenance::<isize>(sym as usize))
     };
     if mgr == 0 {
-        return CGuiInGame::new(0);
+        return 0;
     }
-    let app = unsafe {
-        core::ptr::read_unaligned(core::ptr::with_exposed_provenance::<isize>(mgr as usize))
-    };
+    unsafe { core::ptr::read_unaligned(core::ptr::with_exposed_provenance::<isize>(mgr as usize)) }
+}
+
+/// Walk `*g_pAppManager -> CClientExoApp::Internal -> InGameGui` without introducing a global static.
+unsafe fn live_in_game_gui() -> CGuiInGame {
+    let app = unsafe { live_app() };
     if app == 0 {
         return CGuiInGame::new(0);
     }
@@ -564,6 +631,10 @@ pub fn tell_sent(recipient: &[u16], wire: &[u16]) {
     TELL_LEDGER.lock().sent(recipient, wire);
 }
 
+pub fn tell_peek_echo(raw: &[u16]) -> Option<Vec<u16>> {
+    TELL_LEDGER.lock().peek_echo(raw)
+}
+
 pub fn tell_take_echo(raw: &[u16]) -> Option<Vec<u16>> {
     TELL_LEDGER.lock().take_echo(raw)
 }
@@ -622,7 +693,9 @@ mod tests {
         let hi: Vec<u16> = "hi".encode_utf16().collect();
         let echo: Vec<u16> = "Me: [Tell] hi".encode_utf16().collect();
         tell_sent(&alice, &hi);
+        assert_eq!(tell_peek_echo(&echo).as_deref(), Some(alice.as_slice()));
         assert_eq!(tell_take_echo(&echo).as_deref(), Some(alice.as_slice()));
+        assert_eq!(tell_peek_echo(&echo), None);
         tell_clear();
     }
 

@@ -28,8 +28,6 @@ internal static partial class TileHlod
 
     private const double BuildBudgetMs = 1.0;
     private const float SimplifyError = 0.012f;
-    private const double SimplifyMaxShift = 0.35;
-    private const double SimplifyMaxUvErr = 0.05;
     private const ulong HlodHashSalt = 0x484C_4F44_5449_4C45UL;   // not-an-offset: "HLODTILE" hash salt, disjoint from MeshChart keys
 
     /// <summary>Recipe flags disallowed on HLOD members. Note: <see cref="RecipeFlag.Wash"/> marks any flat
@@ -177,6 +175,10 @@ internal static partial class TileHlod
 
         public int LastChunks, LastProxies, LastMembers, LastTrisBefore, LastTrisAfter;
 
+        /// <summary>The period's tallies for the [alloy] line's <c>hlod:</c> clause: frames pumped, frames with
+        /// committed proxies to check, frames the member walk ran past its clock gate, and the members it read.</summary>
+        public long PeriodPumps, PeriodChecks, PeriodWalks, PeriodWalked;
+
         // Reusable build scratch arrays to avoid per-bucket allocations.
         public Vector3[] LocalPos = Array.Empty<Vector3>();
         public Vector3[] LocalNrm = Array.Empty<Vector3>();
@@ -226,7 +228,7 @@ internal static partial class TileHlod
             if (SceneDb.ObjVisible[oi] != wantVis)
             {
                 SceneDb.ObjVisible[oi] = wantVis;
-                AlloyRenderer.StaticBoxGen++;
+                AlloyRenderer.StaticSetChanged();
             }
         }
     }
@@ -235,6 +237,7 @@ internal static partial class TileHlod
     internal static void Pump(DbId scene)
     {
         HlodState st = _s;
+        st.PeriodPumps++;
         if (scene.IsNull || !SceneDb.Scenes.Valid(scene) || !SceneDb.SceneIsWorld[scene.Index])
         {
             if (st.Committed || st.Phase != BuildPhase.Idle || st.Built.Count > 0) Revoke();
@@ -474,11 +477,12 @@ internal static partial class TileHlod
         }
 
         st.Dirty = true;
-        AlloyRenderer.StaticBoxGen++;
+        AlloyRenderer.StaticSetChanged();
     }
 
     private static void CheckLiveMembers(HlodState st)
     {
+        st.PeriodChecks++;
         long partClk = SceneDb.Parts.MarkClock;
         long tileClk = SceneDb.Tiles.MarkClock;
         int reclass = AlloyRenderer.DbReclassSlots;
@@ -487,6 +491,9 @@ internal static partial class TileHlod
         st.LastPartClock = partClk;
         st.LastTileClock = tileClk;
         st.LastReclassSlots = reclass;
+        st.PeriodWalks++;
+        st.PeriodWalked += st.AllMembers.Count;
+        long tWalk = FrameZones.Now;
 
         for (int i = 0; i < st.AllMembers.Count; i++)
         {
@@ -518,6 +525,19 @@ internal static partial class TileHlod
             if (!ok)
                 InvalidateChunk(st, chunkIdx);
         }
+        FrameZones.Add(FrameZones.Zone.HlodWalk, tWalk);
+    }
+
+    /// <summary>The HLOD clause of the [alloy] period line, and its reset: of the frames the pump ran, how many
+    /// had committed proxies to check and on how many of those the member walk ran past its clock gate. A walk
+    /// count near the committed count says something moves the part or tile clock every frame.</summary>
+    internal static string Stats()
+    {
+        HlodState st = _s;
+        string note = $"hlod: member walk ran {st.PeriodWalks} of {st.PeriodChecks} committed frame(s) "
+                    + $"({st.PeriodWalked} member reads, {st.AllMembers.Count} members held, {st.PeriodPumps} pumped)";
+        st.PeriodPumps = 0; st.PeriodChecks = 0; st.PeriodWalks = 0; st.PeriodWalked = 0;
+        return note;
     }
 
     private static bool IsEligible(int slot, DbId scene, out int cx, out int cy, out MemberCand cand)
@@ -531,6 +551,8 @@ internal static partial class TileHlod
 
         if ((uint)part >= SceneDb.MaxParts || !SceneDb.Parts.LiveAt(part)) return false;
         if ((uint)recipe >= DrawRecipe.Max || !DrawRecipe.Held(recipe)) return false;
+        // a proxy is a simplified copy, and simplified ground rises over the road sheet lying on it
+        if (AlloyRenderer.DbDecalGround(slot)) return false;
 
         DbId obj = SceneDb.PartObj[part];
         if (!SceneDb.Objects.Valid(obj)) return false;
@@ -830,17 +852,18 @@ internal static partial class TileHlod
         int targetTris = Math.Max(mergedTris / 5, 16);
         if (st.SimpleIdx.Length < mergedI) st.SimpleIdx = new ushort[NextCap(st.SimpleIdx.Length, mergedI)];
 
-        int simpI = MeshSimplify.Run(
+        int simpI = MeshOpt.Simplify(
             st.MergedIdx.AsSpan(0, mergedI),
             st.MergedPos.AsSpan(0, mergedV),
             st.MergedUv.AsSpan(0, mergedV),
             targetTris,
             SimplifyError,
             st.SimpleIdx,
-            SimplifyMaxShift,
-            SimplifyMaxUvErr);
+            MeshOpt.SimplifyOptions.LockBorder | MeshOpt.SimplifyOptions.ErrorClamped);
 
         bool useSimple = simpI >= 3 && simpI < mergedI && (simpI % 3) == 0;
+        if (!useSimple)
+            MeshOpt.OptimizeIndices(st.MergedIdx.AsSpan(0, mergedI), st.MergedPos.AsSpan(0, mergedV));
         ReadOnlySpan<ushort> srcIdx = useSimple
             ? st.SimpleIdx.AsSpan(0, simpI)
             : st.MergedIdx.AsSpan(0, mergedI);

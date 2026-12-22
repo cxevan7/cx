@@ -10,9 +10,8 @@ Load path (the "hard work", you never touch it):
                            - construct each + Initialize(log, hooks)
                            - HookService.Commit() installs all hooks at once
 
-Read before working in the area: `docs/hook-pattern.md` (a real hook + trampoline),
-`docs/owned-resource-lifetimes.md` (what creates and kills each owned table, per scene layer),
-`docs/alloy-refusals.md` (why a frame is the engine's), `docs/audio.md` (Steam Audio behind the engine's OpenAL).
+Read before working in the area: `docs/owned-resource-lifetimes.md` (what creates and kills each owned table, per scene layer),
+`managed/Alloy/Core/AlloyGate.cs` (session-atomic Alloy refusal verdicts), `docs/audio.md` (Steam Audio behind the engine's OpenAL).
 Every file under `managed/Alloy/Shaders/` is GLSL under a `cx_*` resref <= 16 chars -- the hak limit, so each
 is overridable as `<resref>.shd` -- translated and compiled to SPIR-V at runtime (`VkGlsl`, shaderc). FSR 3.1's and FidelityFX DoF's shaders
 are the exception: AMD's GLSL, compiled when `build.sh` runs (`tools/ffx/`) and bound by AMD's backend, so
@@ -23,15 +22,49 @@ are the exception: AMD's GLSL, compiled when `build.sh` runs (`tools/ffx/`) and 
 
 
 Drop a class implementing `IExtenderService` in `managed/Services/`; it is discovered and wired
-automatically, no registration. Hook handlers are `[UnmanagedCallersOnly]` statics; `docs/hook-pattern.md`
-has the hook + trampoline mechanics.
+automatically, no registration. New features, services, and hook logic go in `rust/` (see `AGENTS.md`);
+C# hook handlers are `[UnmanagedCallersOnly]` statics installed through `HookService.Install` / `Chain`.
 
 Trampolines must be static; mutable state must not be loose. New state goes in the one **lifetime owner**
 for its lifetime -- a `static` field holding a `...State` class in C#, or a `...State` / `...Hooks` / `AreaSlot<T>`
-owner in Rust (`rust/cx_host/src/services/<domain>/`) -- so a reset (context loss, stand-down, area change) replaces
+owner in Rust (`rust/cx_host/src/services/<domain>/`, `rust/cx_vk/src/`, `rust/cx_alloy/src/<pass>/`) -- so a reset (context loss, stand-down, area change) replaces
 the object instead of remembering forty fields. `static readonly`, `const`, `KnobRef`, `AtomicPtr` trampolines, and
 the owner itself are free; loose mutable statics are refused by `tools/gates/statics.sh` (C#) and
 `tools/gates/rust-statics.sh` (Rust).
+
+### A window that replaces a stock panel
+
+A server can turn a stock panel off with NWScript's `SetGuiPanelDisabled` (the map, the inventory, the spellbook, the
+journal and so on). A CX window that takes a stock panel's place has to stay off with it, or CX hands its players
+what the server withheld from everyone else.
+
+Name the panel on the window and the framework does the rest:
+
+```csharp
+new Window(0, 0, 0, 0) { StandsFor = GuiPanel.Spellbook, OnPanelDisabled = CloseIt, ... };
+```
+
+- `UiHost` reads the engine's own record once a frame (`cx_host::services::ui::gui_panels`, no hook and no copy).
+  While the panel is disabled the window is not drawn and is offered no input, whatever its own state says.
+- `OnPanelDisabled` runs once as the block starts. Close what is open there, so nothing reappears when the server
+  enables the panel again.
+- `PanelTarget` names the object the window shows, for a server that disabled the panel for one object (the map
+  windows give the area). Without it the window answers only to a disable that names no object.
+- The server may open a panel it has disabled (`PopUpGUIPanel`). A window it can open records
+  `GuiPanels.OpenedOverDisable(panel)` as it opens and returns that from `ServerOpened`.
+- Where the player opens the window, ask `GuiPanels.RefuseOpen(panel)` first. The block alone would hide the
+  window, but the refusal is what sends the server `GUIEVENT_DISABLED_PANEL_ATTEMPT_OPEN`, as the stock panel does.
+  This matters most where a CX hook replaces the stock open function outright, because the stock function is where
+  the engine asks.
+
+## Tuning knobs
+
+There are no `CX_*` environment variables (the one exception is `CX_MANAGED`, which the native bootstrap reads
+before managed code exists). Every setting is declared once as a `Knob<T>` in a `KnobGroup` (key, label, kind,
+range, default, tier, effect, help); the settings panel (`/settings`, or the main-menu gear), `cx.cfg` (beside
+`nwn.ini`, off-default keys only), and `/<group> <knob> <value>` chat commands (gated by `general.commands`,
+off by default; `/settings` and `/mods` exempt) are three views of that declaration. `/knobs` prints every
+declaration, and General → About's *Copy my settings for a bug report* puts the same text on the clipboard.
 
 ## Engine memory reads
 
@@ -68,9 +101,15 @@ offset hunting.
 
 The engine renders via OpenGL/GLX/X11 (SDL is static -- symbols appear, no `libSDL` in ldd), and goes on
 running that code with Alloy on: `NullGl` makes SDL open a Vulkan window and routes every GL entry nwmain
-imports to a CX stub, so the session has no GL context and Vulkan presents (`VkBackend.Present`). Alloy is
+imports to a CX stub, so the session has no GL context and Vulkan presents (`VkBackend.Present`, a shim over the
+Rust backend `rust/cx_vk`, which owns the device and the swapchain). Alloy is
 Vulkan's alone -- a refused probe (`VkBackend.Refusal`) stands it down and the engine's own GL renderer draws
 (ADR 0033).
+
+The window's Vulkan surface is `VK_KHR_win32_surface` on Windows and `VK_KHR_xlib_surface` on Linux, and on Linux
+that is deliberately the only one: the engine's SDL opens an X11 window, so a Wayland desktop reaches CX through
+XWayland, and a window on any other SDL subsystem gets no surface: there is no Wayland or XCB path, which nothing
+here could exercise.
 
 ## The server side
 

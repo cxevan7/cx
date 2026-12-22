@@ -1,3 +1,4 @@
+using CX.Rhi;
 using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.CompilerServices;
@@ -7,7 +8,6 @@ using CX.Alloy;
 using CX.Framework;
 using CX.Graphics;
 using CX.Graphics.Rhi;
-using Vortice.ShaderCompiler;
 
 namespace CX.Services.Plugins.Host;
 
@@ -172,15 +172,11 @@ internal static unsafe class ComputeServicesSelfCheck
         VkProgramText f = VkPrograms.PluginPassText(Vs, Fs, null, "selfcheck images", log);
         check.Expect(f.Error == null && f.Opaques.Exists(o => o.Name == "uCxPlugImg_fix" && o.Binding == VkPrograms.PluginPassUnit),
                      $"a block stage including the parameter and image libraries twice reads the published sampler on unit {VkPrograms.PluginPassUnit} ({f.Error})");
-        string main = ShaderSource.Get("cx_water_fmain.glsl");
-        check.Expect(main.Contains(ShaderSource.LibMark + "cx_plug_wake\n") && main.Contains("N = CxPlugWakeNormal(N, vWaterSurfaceCoords.xy, vSurfaceNormalWorld, fWakeFoam);")
-                     && main.Contains("lit = CxPlugWakeFoam(lit, fWakeFoam, fIce.x, uAreaAmbient + DiffuseLight);"),
-                     "the water stage calls the wake slot on its normal and its composite");
         if (Native.Sym(SymbolMap.AppManager) != IntPtr.Zero) { check.Skip("on-device: a compute step builds its program before its first record"); return; }
         bool staged = true;
         foreach (string leaf in VulkanToolchain.Libraries) staged &= VulkanToolchain.Load(leaf);
         if (!staged) { check.Skip("the staged shaderc did not load"); return; }
-        byte[]? b = VulkanToolchain.Compile(VkBackend.Translate(t.Cs), "selfcheck compute step", ShaderKind.ComputeShader, out string error);
+        byte[]? b = VulkanToolchain.Compile(VkBackend.Translate(t.Cs), "selfcheck compute step", ShaderStage.Compute, out string error);
         check.Expect(b != null, $"a compute step compiles for Vulkan ({error})");
         VkGlsl.Compiles(check, "a stage reading the published image", f);
     }

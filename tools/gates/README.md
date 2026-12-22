@@ -11,12 +11,6 @@ the cleanup that earned it.
 
 - `knob-refs.sh`: a `<group>.<knob>` key in a string literal under `managed/` naming no declared `Knob<T>`
   fails; a key `Settings.RetiredKeys` lists (cx.cfg drops it on read) is named on purpose and passes.
-- `knob-spec-rows.sh`: a declared knob with no row in `docs/spec/unified-settings.md`, or a key the spec rows
-  that nothing declares, fails. The spec is the settings tree's one description, so a knob with no row is a
-  feature nobody can read about. A ChatOnly family may share one summary row (`group.a / b / c`), a
-  `group.prefix<...>` row stands for the shape it spells (`chat.w<N>.*` covers `chat.w3.rect`, not a future
-  `chat.wrap`) plus the bag key it is named after, and `<mode>.x` for all three camera modes;
-  `python3 tools/gates/knob-spec-rows.py -v` prints the whole census.
 - `knob-effect.sh`: a knob declared `Effect.Live` whose every reader takes `Boot`, or one declared
   `Effect.Restart` read through `V` outside the file it is declared in, fails. The declared effect is what the
   panel badge and the chat reply promise, so a reader on the wrong one is a promise nothing keeps. A read is
@@ -29,15 +23,16 @@ the cleanup that earned it.
   than `statics.baseline` allows fails; a static auto-property with a `set` or `init` accessor counts as one. Free:
   `static readonly`, `const`, static methods and computed properties, an `AreaSlot<T>` epoch-guarded per-area owner,
   and a lifetime owner -- a plain field whose type is a `...State` class declared under `managed/`.
-- `rust-statics.sh`: mirrors `statics.sh` for `rust/cx_host/src/services/`. A service's mutable state belongs to a
-  single lifetime owner (`LazyGlobal<SpinMutex<...State>>`, `SpinMutex<...State>`, `...Hooks`, or `AreaSlot<T>` /
-  `AreaOwned<T>`), not loose top-level `Atomic*` or `static mut` globals; `AtomicPtr` trampolines and `KnobRef` keys
-  are free. Counts against `rust-statics.baseline`, which may only shrink (new service files start at 0);
-  `python3 tools/gates/rust-statics.py -v` lists each counted static.
-- `rust-test-locks.sh`: inside any `#[cfg(test)]` module under `rust/`, when two or more `#[test]` functions call
-  `reset_for_test()` (directly or through a local test helper), every such test must acquire a shared test mutex
-  (`static TEST_LOCK: SpinMutex<()> = SpinMutex::new(());` / `.lock()`) so parallel `cargo test` cannot race on
-  global state.
+- `rust-statics.sh`: mirrors `statics.sh` for `rust/cx_host/src/services/`, `rust/cx_vk/src/` and `rust/cx_alloy/src/`. Their mutable state
+  belongs to a single lifetime owner (`LazyGlobal<SpinMutex<...State>>`, `SpinMutex<...State>`, `...Hooks`, or
+  `AreaSlot<T>` / `AreaOwned<T>`), not loose top-level `Atomic*` or `static mut` globals; `AtomicPtr` trampolines
+  and `KnobRef` keys are free, and cx_vk and cx_alloy may name the owners through `cx_host::platform::sync::`. Counts against
+  `rust-statics.baseline`, which may only shrink (new files start at 0); `python3 tools/gates/rust-statics.py -v`
+  lists each counted static.
+- `rust-test-locks.sh`: inside any `#[cfg(test)]` module under `rust/` (cx_vk included), when two or more `#[test]`
+  functions call `reset_for_test()` (directly or through a local test helper), every such test must acquire a shared
+  test mutex (`static TEST_LOCK: SpinMutex<()> = SpinMutex::new(());` / `.lock()`) so parallel `cargo test` cannot
+  race on global state.
 - `gl-confined.sh`: a file named in CX0003's `Allowed` that is not in the tree fails. The RULE -- GL only in
   the files that keep it -- is CX0003 (`tools/analyzers/EngineGl.cs`), which the compiler checks because it can
   tell a constant from an entry point and an `Init` guard from a call; this gate does the one thing the compiler
@@ -46,11 +41,27 @@ the cleanup that earned it.
   stubs for the entry points the engine itself imports; new work records on the seam (`managed/Rhi/`, `CX.Rhi`).
   GL enum numbers the engine's own data speaks are `EngineTokens`, not an entry point, and need no permission.
 - `vma-confined.sh`: a file named in CX0005's `Allowed` that is not in the tree fails. The RULE -- the device is
-  the backend's -- is CX0005 (`tools/analyzers/VulkanDevice.cs`), which the compiler checks because it can tell a
-  `vk*`/`vma*` entry point from an enum member: outside `managed/Graphics/` a Vulkan or VMA call is refused, and
-  the one exception is VMA's virtual-block family, which touches no device, in the files that keep books on it
-  (the mesh arena). This gate refuses a permission that outlived its file; the list is read out of
-  `VulkanDevice.cs`, never restated. Vulkan's enums, structs and handle types are data, and are free anywhere.
+  the backend's -- is CX0005 (`tools/analyzers/VulkanDevice.cs`), which the compiler checks because it can tell an
+  extern from a managed wrapper of the same prefix: outside `managed/Graphics/` a call to a `cxrs_vk_*` export, the
+  Rust backend's C ABI, is refused, and the one exception is VMA's virtual-block family (`cxrs_vk_tc_vblock_*`),
+  which touches no device, in the files that keep books on it (the mesh arena). This gate refuses a permission that
+  outlived its file; the list is read out of `VulkanDevice.cs`, never restated. The seam's types are data, and are
+  free anywhere.
+- `rust-queue-sync.sh`: a `queue_submit2`, a queue, device, fence or timeline wait, an `acquire_next_image`, a
+  `queue_present` or a `latency_sleep` call under `rust/cx_vk/src/` outside `device/sync.rs`, `device/latency.rs`
+  and `device/present.rs` fails. Those files own the timelines every lifetime waits on and the acquire ring, so a
+  second path hands out signals nothing waits on; it is the Rust half of CX0004, which holds the C# shim to the
+  exports that reach them. `rust-queue-sync.py` names the calls, the homes and each exception with its reason
+  (today one: `api.rs` idles the device before a self-check drops the FSR and DoF contexts), and an exception whose
+  call is gone fails too.
+- `vk-native-versions.sh`: the shaderc or VMA NuGet package version in `default.nix` (`nugetShaderc`, `nugetVma`)
+  differing from the one in `managed/cx_managed.csproj` (the `PackageReference`, the `PackageDownload`, and the
+  version inside the path the VMA library is copied from) fails. A Nix shell stages the libraries from
+  `default.nix` and a release runner from the csproj's publish, so PR CI never runs the second: a bump in one
+  file alone would first fail on a tag.
+- `deps-fetched.sh`: a `build/deps/` path that `build.sh`, `build-win.sh` or `build-win-native.sh` reads, itself or through a
+  script it runs, with no `tools/deps.py` line that unpacks it fails. PR CI restores `build/deps` from a cache and a
+  release does not, so a dropped fetch would first fail on a tag.
 - `alias-lanes.sh`: an alias argument under `managed/` that is a string literal rather than an `AliasLanes`
   member fails, as does `Alias = "..."`. Equal alias strings make two render targets SHARE one allocation, so a
   lane is a declaration in `Alloy/Core/AliasLanes.cs` (which says which targets are in which lane, in frame
@@ -61,6 +72,13 @@ the cleanup that earned it.
   `IExtenderService`'s `Initialize`/`Init*` method fails; every test runs through `[SelfCheckSuite]` or `SelfCheckGuard.Run`
   (skipped on real player launches unless `CX_SELFCHECK=1`, isolated by a config snapshot) and boot safety gates through
   `SelfCheckGuard.Isolate`.
+- `mirror-sizes.sh`: a C# struct under `managed/` whose written size disagrees with its fields fails -- a self-check pin
+  (`Unsafe.SizeOf<T>() == N`, `sizeof(T) == N`) or the `(N bytes)` of its doc comment. `mirror-sizes.py` lays the struct out
+  as the runtime lays out a sequential one (primitives, enums by their underlying type, fixed buffers, literal-length
+  inline arrays, positional record structs, nested structs), so a field added to an FFI mirror fails here rather than
+  when the self-check suites boot. A struct it cannot lay out (explicit layout, a pack, a generic, an auto-property, an
+  inline array sized by a constant) is not guessed at: its pin and its comment are only compared with each other.
+  `python3 tools/gates/mirror-sizes.py -v` lists each struct read; `--self-test` runs the reader on known layouts.
 - `server-neutral.sh`: `managed/` naming a specific server or its content (SoW, Westgate, Arelith) fails;
   describe it generically. `Framework/Product.cs` (the hosting URLs) is exempt.
 - `ui-theme.sh`: enforces standardized CX UI theming and context menus under `managed/Services/`. Services must
@@ -71,12 +89,16 @@ the cleanup that earned it.
 - `workflows.sh`: a workflow under `.github/workflows/` that actionlint or zizmor (offline) refuses, or a composite action under `.github/actions/` that zizmor refuses, fails --
   bad YAML or expressions, an unknown runner label, a shellcheck warning in a `run:`, a cache that feeds a
   release, a checkout that keeps its token.
+- `no-flake.sh`: a `flake.nix` in any directory, or a workflow, composite action or script calling `nix` against
+  this repository as a flake (e.g. `nix develop` without `-f`, `.#<attr>`, `--inputs-from`), fails. Nix copies
+  every tracked file of a flake's repository into the store on each commit and edit; plain Nix files
+  (`default.nix`, `shell.nix`, `nix/pins.nix`, `nix/pins.lock`) avoid that.
 - `ssbo-bindings.sh`: an `std430` or `scalar` STORAGE block's binding, a `SsboSlots` constant at or past `SsboSlots.Budget` (16, the
   storage-buffer descriptors `VkBackend` allocates per set -- it reads the budget, so the two are one number),
   or a numeric SSBO index passed straight to `BindBufferBase`/`BindBufferRange` under `managed/` fails.
   Every point lives in `Alloy/Core/SsboSlots.cs`: 0..7 persistent and exclusive, 8..15 shared by readers that
-  bind before they draw; `SsboSlots.Check` and `check-shaders.py` pin the GLSL to it, and `SsboSlots.CheckDevice`
-  stands Alloy down on a device that seats fewer than the budget rather than finding out at the first bind. The
+  bind before they draw; `SsboSlots.Check` and `check-shaders.py` pin the GLSL to it, and the Vulkan probe
+  (`rust/cx_vk/src/device/probe.rs`) refuses a device that seats fewer while the engine still has its GL. The
   qualifier alone does not say which budget a block answers to, so each gate matches on the declaration kind.
 - `ubo-bindings.sh`: a `std140` or `scalar` UNIFORM block's binding (or one on the layout macro a block whose layout
   follows the device takes its qualifier from), or a `UboSlots` constant, at or past `UboSlots.Budget` (12, Vulkan's
@@ -109,9 +131,9 @@ the cleanup that earned it.
   `managed/Framework/` or with no `// <reason>` on its line, or a `NoWarn`/severity override lowering either in build config, fails.
 - `local-paths.sh`: a home directory, mount point or personal checkout path in a tracked file fails
   (`docs/adr/` exempt); a machine's paths go through `tools/paths.py`.
-- `compute-pipes.sh`: a `ShaderDesc(ShaderStage.Compute ...)` or a `CreateShader(ShaderStage.Compute ...)` under
-  `managed/` outside `VkBackend.Pipeline.cs` fails; a compute pipeline, from GLSL or from SPIR-V, is
-  `VkBackend.CreateCompute`, which frees the module the pipeline no longer needs.
+- `compute-pipes.sh`: a `ShaderDesc(ShaderStage.Compute ...)` or a `CreateShader(ShaderStage.Compute ...)` anywhere
+  under `managed/` fails; a compute pipeline, from GLSL or from SPIR-V, is `VkBackend.CreateCompute`, which hands
+  Rust the SPIR-V to build the stage and the pipeline from and to free the module.
 - `piece-links.sh`: a raw `ObjSeamAppendHead`/`ObjSeamAppendNext`/`ObjSeamAppendOwner` read or write under
   `managed/` outside `SceneDb.Pieces.cs` and its self-check fails. The columns are keyed by record INDEX, so a
   second link of one index rings the list and every walk over it then runs forever on the game thread:
@@ -132,6 +154,11 @@ the cleanup that earned it.
   clear only in the files that keep GL depth (casters, shadow cascades, the GUI), and no depth test without its
   comparison -- is CX0006 (`tools/analyzers/DepthConvention.cs`).
 - `sdl-keymod.sh`: a `Kmod` constant declared outside `SdlKeymod` fails; the SDL modifier masks live once (#398).
+- `hold-draw-only.sh`: the loading hold (`LightmapBake.Hold.cs`) is a picture over the frame and keeps nothing from
+  the engine or the server. A reference to `CGuiAreaLoadscreen::Update` as a hook target anywhere under `managed/` or
+  `rust/`, an engine hook installed from the hold's file, or an `OnSendAreaLoaded` that does not begin with
+  `Forward(msg);` fails. Withholding the AreaLoaded send broke server scripts (#452); pausing the engine's load
+  screen held back input, drive packets and the load-screen-finished GUI event.
 - `sampler-regex.sh`: a file named in CX0008's `Allowed` that is not in the tree fails. The RULE -- no regex reads
   a GLSL sampler or image declaration -- is CX0008 (`tools/analyzers/SamplerRegex.cs`), which the compiler checks
   because it can tell a regex pattern argument from any other string and can fold a pattern held in a `const`: a
@@ -158,3 +185,7 @@ the cleanup that earned it.
 - `golden-glsl.sh`: a golden under `managed/Alloy/Golden/`, or in any file under `managed/Alloy/` that extends `GpuGolden`, declaring a `CX_*` constant a shipped shader declares (splice it
   with `GpuGolden.Declaration`), indexing `uIn`/`uOut` with a literal stride (use `CX_GOLD_IN`/`CX_GOLD_OUT`), or a shader
   comparing a light record's `w` with 128 (ask `CxLightIsStatic`) counts against `golden-glsl.baseline`, which may only shrink.
+- `sky-schema.sh`: `tools/sky/schema.tsv` is the one declaration of the sky block. A generated file it
+  disagrees with -- `managed/Alloy/Shaders/cx_se_block.glsl` or `rust/cx_core/src/alloy/sky/schema_gen.rs` -- fails, as
+  does a schema row the generator refuses; `python3 tools/sky/gen.py` rewrites both. So does a hand-written block size
+  that disagrees: `BlockFloats` in `managed/Alloy/Pass/SkyEngine.cs` and the length `docs/shader-overrides.md` gives.

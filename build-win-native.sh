@@ -30,10 +30,16 @@ cl -nologo -c -O2 -MT -GS- -Ithird_party/monocypher third_party/monocypher/monoc
 cl -nologo -c -O2 -MT -GS- -Ithird_party/monocypher third_party/monocypher/monocypher-ed25519.c -Fobuild/monocypher-ed25519_win.obj
 lib -nologo -out:build/cxsig.lib build/monocypher_win.obj build/monocypher-ed25519_win.obj
 # Verified Rust worker core (rust/cx_ffi): static CRT (/MT) to match NativeAOT.
-rust_key=$(bash tools/rust-key.sh)
+# One value for the key and the build, so a changed flag is a changed key.
+rust_flags="-C target-feature=+crt-static"
+rust_key=$(RUSTFLAGS="$rust_flags" bash tools/rust-key.sh)
 if [ ! -f build/cx_rs.lib ] || [ "$(cat build/cx_rs.lib.key 2>/dev/null)" != "$rust_key" ]; then
   echo ">> building Rust core (cx_rs.lib, MSVC)..."
-  RUSTFLAGS="-C target-feature=+crt-static" cargo build --manifest-path rust/Cargo.toml --target-dir build/rust-target --release --offline --quiet -p cx_ffi
+  # No Nix here, so no vendor: fetch the crates.io crates rust/Cargo.lock pins, then build offline from them.
+  # shellcheck source=tools/cargo-src.sh
+  . tools/cargo-src.sh
+  cx_cargo_fetch
+  RUSTFLAGS="$rust_flags" cargo build --manifest-path rust/Cargo.toml --target-dir build/rust-target "${CX_CARGO_SRC[@]}" --release --offline --quiet -p cx_ffi "${CX_CARGO_SHIP[@]}"
   cp build/rust-target/release/cx_rs.lib build/cx_rs.lib
   echo "$rust_key" > build/cx_rs.lib.key
 fi
@@ -48,17 +54,27 @@ if [ ! -f build/cxatlas.lib ] || [ "$(cat build/cxatlas.lib.key 2>/dev/null)" !=
   echo "$xatlas_key" > build/cxatlas.lib.key
 fi
 
-# CX-57: the pinned audio runtime and the mixer (see build-win.sh).
+# Vendored meshoptimizer (see build.sh); /MT to match NativeAOT's static CRT.
+meshopt_srcs=(native/meshoptimizer/vcacheoptimizer.cpp native/meshoptimizer/overdrawoptimizer.cpp native/meshoptimizer/vfetchoptimizer.cpp native/meshoptimizer/simplifier.cpp native/cxmeshopt.cpp)
+meshopt_key=$( { { cl 2>&1 || true; } | sed -n '1p'; sha256sum native/meshoptimizer/meshoptimizer.h "${meshopt_srcs[@]}"; } | sha256sum | cut -d' ' -f1 )
+if [ ! -f build/cxmeshopt.lib ] || [ "$(cat build/cxmeshopt.lib.key 2>/dev/null)" != "$meshopt_key" ]; then
+  echo ">> building meshoptimizer (cxmeshopt.lib, MSVC)..."
+  mkdir -p build/meshopt_win
+  objs=()
+  for src in "${meshopt_srcs[@]}"; do
+    base=$(basename "$src" .cpp)
+    cl -nologo -c -O2 -MT -GS- -EHs-c- -GR- -DNDEBUG -DMESHOPTIMIZER_ALLOC_EXPORT "$src" -Fo"build/meshopt_win/$base.obj"
+    objs+=("build/meshopt_win/$base.obj")
+  done
+  rm -f build/cxmeshopt.lib build/cxmeshopt.lib.key
+  lib -nologo -out:build/cxmeshopt.lib "${objs[@]}"
+  echo "$meshopt_key" > build/cxmeshopt.lib.key
+fi
+
+# CX-57: the pinned audio runtime (see build-win.sh). The source is for packaging/licenses.sh, which copies its notices.
 python tools/deps.py openal-src build/deps
 python tools/deps.py openal-win build/deps/win
 python tools/deps.py steamaudio build/deps/sa
-OAL=build/deps/openal-soft-1.25.2
-if [ ! -f build/cxaudio.lib ] || [ native/cxaudio.cpp -nt build/cxaudio.lib ]; then
-  echo ">> building the audio core (cxaudio.lib, MSVC)..."
-  cl -nologo -c -std:c++17 -O2 -MT -GS- -EHs-c- -GR- -DNDEBUG -Ithird_party/steamaudio -I"$OAL/include" \
-    native/cxaudio.cpp -Fobuild/cxaudio_win.obj
-  lib -nologo -out:build/cxaudio.lib build/cxaudio_win.obj
-fi
 
 # CX-394: FSR 3.1 (see build.sh), its shaders compiled by Khronos' pinned glslang.exe.
 python tools/deps.py glslang-win build/deps/win

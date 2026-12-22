@@ -16,7 +16,7 @@ namespace CX.Alloy;
 /// <see cref="PluginPassDraw"/>; those land in the pass's side list, which runs as one render pass over the lit scene
 /// colour and the scene depth. A program is built at the pass's first draw; one that does not build is said once and
 /// the pass sits the session out. A pass at <c>after.transparent</c> (v3) blends without writing depth, and one asking
-/// for the scene reads a copy of it taken only on frames it draws (<see cref="VkSceneCopy"/>).
+/// for the scene reads a copy of it taken only on frames it draws (<see cref="VkSceneSnapshot"/>).
 /// </summary>
 public sealed unsafe partial class AlloyRenderer
 {
@@ -54,6 +54,8 @@ public sealed unsafe partial class AlloyRenderer
         public int StorageCount, Draws, Arena0;
         public bool Full;
         public VkColourState? C;
+        /// <summary>The frame's list the passes splice into: a scene pass's snapshot is recorded there at its first draw.</summary>
+        public CommandList? Cl;
         public Matrix4x4 Vp;
         public int* Viewport;
         public float Near, Far;
@@ -83,7 +85,7 @@ public sealed unsafe partial class AlloyRenderer
             g.Linear = default;
             Array.Clear(g.Entries);
         }
-        g.C = c; g.Vp = vp; g.Viewport = viewport; g.Near = near; g.Far = far; g.Lit = lightingOn; g.Log = log;
+        g.C = c; g.Cl = cl; g.Vp = vp; g.Viewport = viewport; g.Near = near; g.Far = far; g.Lit = lightingOn; g.Log = log;
         g.StorageCount = 0;
         if (lightingOn && !VkDeferredLights().IsNull)
         {
@@ -121,7 +123,6 @@ public sealed unsafe partial class AlloyRenderer
         if (g.Full) return false;
         if (g.Draws == 0) return true;
         bool translucent = PassHost.Translucent(e.Point);
-        if (translucent && (e.Inputs & PassHost.InputScene) != 0) VkSceneCopy(cl, viewport[2], viewport[3]);
         ReadOnlySpan<ColorAttachment> colors = [new(c.Hdr, 0, 0, LoadOp.Load, StoreOp.Store, default)];
         VkFlushPass(cl, side, g.Arena0, new RenderPassDesc(colors, new DepthAttachment(c.Depth, 0, 0, LoadOp.Load, StoreOp.Store, WorldDepth.Clear)),
                     writesDepth: !translucent);
@@ -139,7 +140,8 @@ public sealed unsafe partial class AlloyRenderer
         PassHost.PassEntry e = PassHost.At(rec->Pass);
         if (!VkPluginPassEnsure(vk, pe, e, log) || !VkPluginPassImage(vk, pe, e)) return -2;
         bool translucent = PassHost.Translucent(e.Point), scene = translucent && (e.Inputs & PassHost.InputScene) != 0;
-        if (scene && g.Draws == 0 && !VkSceneCopyTargets(vk, g.Viewport[2], g.Viewport[3], log)) return -2;
+        // the scene as it stands at this pass, before its first draw: water's snapshot pair, refreshed
+        if (scene && g.Draws == 0 && (g.Cl is not { } main || !VkSceneSnapshot(vk, main, g.Viewport[2], g.Viewport[3]))) return -2;
         CommandList side = pe.Side!;
         VkProg p = pe.Prog!;
         int* viewport = g.Viewport;

@@ -347,6 +347,309 @@ internal static class UiInputGuardsSelfCheck
                 $"grabbing BelowNui window receives motion and release under AboveNui: press={press} drag={dragUnderAbove} rel={relUnderAbove} after={hoverAfter} below={belowMotion}/{belowRelease} above={aboveMotion}/{aboveRelease}");
         });
 
+        // Given a BelowNui typing window (WantsKeyboard) with a Popup open above it
+        // When the player presses Esc twice at the pump
+        // Then the first Esc closes the Popup while keeping typing, and the second Esc exits typing at the pump (swallowed ahead of CExoInput::AddEvent)
+        UiHost.Alone(() =>
+        {
+            bool popupOpen = true, typing = true;
+            Window typingWin = new(0, 0, 200, 100)
+            {
+                WantsKeyboard = true,
+                OnKey = (k, _) => { if (k == Esc && typing) { typing = false; return true; } return false; },
+            };
+            typingWin.OnKey = (k, _) => { if (k == Esc && typing) { typing = false; typingWin.WantsKeyboard = false; return true; } return false; };
+            _ = new Window(50, 50, 100, 100)
+            {
+                Layer = UiLayer.Popup,
+                OnEscape = () => { if (!popupOpen) return false; popupOpen = false; return true; },
+            };
+            var bare = new UiInputService.EscUnder(false, false, IntPtr.Zero);
+            bool p1 = UiInputService.PumpKeyDown(Esc, 0, bare);
+            bool afterP1 = !popupOpen && typing && typingWin.WantsKeyboard;
+            bool p2 = UiInputService.PumpKeyDown(Esc, 0, bare);
+            bool afterP2 = !typing && !typingWin.WantsKeyboard;
+            bool p3 = UiInputService.PumpKeyDown(Esc, 0, bare);
+            check.Expect(p1 && afterP1 && p2 && afterP2 && !p3,
+                $"Popup closes before BelowNui keyboard owner and typing Esc swallows at the pump: p={p1}/{p2}/{p3} afterP1={afterP1} afterP2={afterP2}");
+        });
+
+        // Given an active engine targeting cursor while a generic closable CX window is open
+        // When the player presses Esc with no CX keyboard owner vs with a CX keyboard owner
+        // Then targeting takes Esc first when idle, while a typing window still handles Esc first
+        UiHost.Alone(() =>
+        {
+            int closes = 0;
+            Window w = new(0, 0, 200, 200) { OnEscape = () => { closes++; return true; } };
+            var targeting = new UiInputService.EscUnder(false, false, IntPtr.Zero, Targeting: true);
+            bool pumpIdle = UiInputService.PumpKeyDown(Esc, 0, targeting);
+            bool routeIdle = UiInputService.RouteKeyDown(Esc, 0, false, targeting);
+            w.WantsKeyboard = true;
+            bool pumpTyping = UiInputService.PumpKeyDown(Esc, 0, targeting);
+            check.Expect(!pumpIdle && !routeIdle && pumpTyping && closes == 1,
+                $"targeting yields Esc to engine for idle closable windows, while keyboard owner keeps Esc: idle={pumpIdle}/{routeIdle} typing={pumpTyping} closes={closes}");
+        });
+
+        // Given KnobPanel open while its surface is hidden (e.g. GameGate.InGame/AtMainMenu/OptionsOpen all false)
+        // When the player presses Esc
+        // Then the hidden KnobPanel does not swallow Esc or close behind the scenes
+        {
+            bool inGame = GameGate.InGame, atMenu = GameGate.AtMainMenu, opts = GameGate.OptionsOpen;
+            try
+            {
+                GameGate.InGame = false; GameGate.AtMainMenu = false; GameGate.OptionsOpen = false;
+                UiHost.Alone(() =>
+                {
+                    var p = new KnobPanel();
+                    p.OpenAt(1280f, 720f, 16f, null, null);
+                    Window w = KnobPanelService.NewWindow(p);
+                    KnobPanelService.Sync(p, w);
+                    bool pump = UiInputService.PumpKeyDown(Esc, 0, new UiInputService.EscUnder(false, false, IntPtr.Zero));
+                    check.Expect(!pump && p.Open, $"hidden KnobPanel does not swallow Esc: pump={pump} open={p.Open}");
+                });
+            }
+            finally { GameGate.InGame = inGame; GameGate.AtMainMenu = atMenu; GameGate.OptionsOpen = opts; }
+        }
+
+        // Given the settings panel open in game but collapsed to its title bar
+        // When the player presses a game key (W), a chord (Ctrl+S) or Esc
+        // Then none of them is swallowed -- each reaches the game -- and Esc leaves the panel open and collapsed
+        {
+            bool inGame = GameGate.InGame, atMenu = GameGate.AtMainMenu, opts = GameGate.OptionsOpen;
+            try
+            {
+                GameGate.InGame = true; GameGate.AtMainMenu = false; GameGate.OptionsOpen = false;
+                UiHost.Alone(() =>
+                {
+                    const uint KeyW = 0x77, KeyS = 0x73;   // not-an-offset: SDL key codes
+                    const int Ctrl = 0x0040;               // not-an-offset: SDL KMOD_LCTRL
+                    var p = new KnobPanel();
+                    p.OpenAt(1280f, 720f, 16f, null, null);
+                    Window w = KnobPanelService.NewWindow(p);
+                    p.ToggleCollapse();
+                    KnobPanelService.Sync(p, w);
+                    var bare = new UiInputService.EscUnder(false, false, IntPtr.Zero);
+                    bool key = UiInputService.PumpKeyDown(KeyW, 0, bare) || UiInputService.RouteKeyDown(KeyW, 0, false, bare);
+                    bool chord = UiInputService.PumpKeyDown(KeyS, Ctrl, bare) || UiInputService.RouteKeyDown(KeyS, Ctrl, false, bare);
+                    bool esc = UiInputService.PumpKeyDown(Esc, 0, bare) || UiInputService.RouteKeyDown(Esc, 0, false, bare);
+                    check.Expect(!key && !chord && !esc && p.Open && p.Collapsed && !w.WantsKeyboard,
+                        $"collapsed settings panel lets a key, a chord and Esc through: key={key} chord={chord} esc={esc} open={p.Open} collapsed={p.Collapsed} kb={w.WantsKeyboard}");
+                });
+            }
+            finally { GameGate.InGame = inGame; GameGate.AtMainMenu = atMenu; GameGate.OptionsOpen = opts; }
+        }
+
+        // Given the settings panel open and expanded in game, with the peek key bound to Space
+        // When the player presses Space, then W while Space is held, then Space again (a key repeat)
+        // Then Space starts the peek and lets go of the keyboard, W reaches the game, the repeat is swallowed, and
+        // ending the peek gives the panel the keyboard back on the same category with nothing reset
+        {
+            bool inGame = GameGate.InGame, atMenu = GameGate.AtMainMenu, opts = GameGate.OptionsOpen;
+            string peek = UiKnobs.PeekKey.V;
+            try
+            {
+                GameGate.InGame = true; GameGate.AtMainMenu = false; GameGate.OptionsOpen = false;
+                UiKnobs.PeekKey.SetTransient("Space");
+                UiHost.Alone(() =>
+                {
+                    const uint Space = 0x20, KeyW = 0x77;   // not-an-offset: SDL key codes
+                    var p = new KnobPanel();
+                    p.OpenAt(1280f, 720f, 16f, null, null);
+                    Window w = KnobPanelService.NewWindow(p);
+                    KnobPanelService.Sync(p, w);
+                    int cat = p.Category;
+                    float x = p.X, y = p.Y;
+                    bool owned = w.WantsKeyboard;
+                    var bare = new UiInputService.EscUnder(false, false, IntPtr.Zero);
+                    // A key the pump lets by reaches the engine's key handler through RouteKeyDown, which is where an
+                    // owner or a window's OnKey takes it.
+                    bool down = UiInputService.RouteKeyDown(Space, 0, false, bare);
+                    bool kbDuring = w.WantsKeyboard, hit = w.HitTestOverride!(p.X + 10f, p.Y + 10f);
+                    bool game = UiInputService.PumpKeyDown(KeyW, 0, bare) || UiInputService.RouteKeyDown(KeyW, 0, false, bare);
+                    // The repeat is swallowed at the pump itself: a peeking panel neither owns the keyboard nor draws.
+                    bool repeat = UiInputService.PumpKeyDown(Space, 0, bare) && UiInputService.RouteKeyDown(Space, 0, false, bare);
+                    bool peeking = p.Peeking;
+                    p.EndPeek();
+                    KnobPanelService.Sync(p, w);
+                    bool after = KnobPanelService.PeekEats(Space);
+                    check.Expect(owned && down && peeking && !kbDuring && !hit && !game && repeat && !after
+                                 && !p.Peeking && w.WantsKeyboard && p.Open && !p.Collapsed && p.Category == cat && p.X == x && p.Y == y,
+                        $"hold-to-peek hides the panel and hands keys and pointer to the game: owned={owned} down={down} peeking={peeking} kb={kbDuring} hit={hit} game={game} repeat={repeat} after={after} back={!p.Peeking}/{w.WantsKeyboard}");
+                });
+            }
+            finally
+            {
+                UiKnobs.PeekKey.SetTransient(peek);
+                GameGate.InGame = inGame; GameGate.AtMainMenu = atMenu; GameGate.OptionsOpen = opts;
+            }
+        }
+
+        // Given a vanilla engine radial menu active (sceneGUI_Overlay, drawn over every CX band)
+        // over CX Chat (both BelowNui and AboveNui), a pointer-capturing window, and a Popup window
+        // When the player left-clicks, moves, releases, scrolls, or hover-focuses where they overlap
+        // Then every pointer event yields to the engine (even when GuiObjectHitCheck is false) and none of the CX windows consume it
+        {
+            bool inGame = GameGate.InGame, hover = UiHost.HoverToFocus;
+            ChatWindow main = ChatExamplesKit.Window(100, 100);
+            ChatLayout? was = ChatService.UseLayout(new ChatLayout(main));
+            try
+            {
+                GameGate.InGame = true;
+                UiHost.HoverToFocus = true;
+                var radial = new UiInputService.PointerUnder(Nui: false, Gui: false, MenuOurs: false, EngineRadial: true);
+                var bare = new UiInputService.PointerUnder(Nui: false, Gui: false, MenuOurs: false);
+
+                // First: CX Chat alone (BelowNui default and AboveNui), reproducing the chat left-click eat bug directly.
+                UiHost.Alone(() =>
+                {
+                    _ = ChatService.NewSurfaces();
+                    var leftOverChat = UiInputService.RoutePress(UiInputService.SdlButtonLeft, 200, 200, radial);
+                    var relOverChat = UiInputService.RouteRelease(UiInputService.SdlButtonLeft, 200, 200, radial);
+                    var wheelOverChat = UiInputService.RouteWheel(1, 200, 200, radial);
+                    main.AboveNui = true;
+                    var leftOverAboveChat = UiInputService.RoutePress(UiInputService.SdlButtonLeft, 200, 200, radial);
+                    var relOverAboveChat = UiInputService.RouteRelease(UiInputService.SdlButtonLeft, 200, 200, radial);
+                    main.AboveNui = false;
+                    var normalChatClick = UiInputService.RoutePress(UiInputService.SdlButtonLeft, 200, 200, bare);
+                    _ = UiInputService.RouteRelease(UiInputService.SdlButtonLeft, 200, 200, bare);
+                    check.Expect(leftOverChat == UiInputService.PointerOutcome.Engine
+                        && relOverChat == UiInputService.PointerOutcome.Engine
+                        && wheelOverChat == UiInputService.PointerOutcome.Engine
+                        && leftOverAboveChat == UiInputService.PointerOutcome.Engine
+                        && relOverAboveChat == UiInputService.PointerOutcome.Engine
+                        && normalChatClick == UiInputService.PointerOutcome.Taken,
+                        $"vanilla radial yields clicks and wheel over CX Chat (below & above NUI), while normal chat clicks still work: below={leftOverChat}/{relOverChat}/{wheelOverChat} above={leftOverAboveChat}/{relOverAboveChat} normal={normalChatClick}");
+                });
+
+                // Second: AboveNui focusable + modal Popup windows + hover-to-focus + right-click open grab handoff.
+                UiHost.Alone(() =>
+                {
+                    int aboveHits = 0, popupHits = 0, wheelHits = 0, motionHits = 0;
+                    Window focusable = new(100, 100, 300, 300)
+                    {
+                        Focusable = true,
+                        Layer = UiLayer.AboveNui,
+                        CapturesPointer = true,
+                        OnMouseButton = (_, _, _, _) => { aboveHits++; return true; },
+                        OnMouseMotion = (_, _) => { motionHits++; return true; },
+                        OnMouseWheel = _ => { wheelHits++; return true; },
+                    };
+                    _ = new Window(100, 100, 300, 300)
+                    {
+                        Layer = UiLayer.Popup,
+                        CapturesPointer = true,
+                        SuppressChords = true,
+                        OnMouseButton = (_, _, _, _) => { popupHits++; return true; },
+                        OnMouseMotion = (_, _) => { motionHits++; return true; },
+                        OnMouseWheel = _ => { wheelHits++; return true; },
+                    };
+                    UiHost.Focus(focusable);
+                    var press = UiInputService.RoutePress(UiInputService.SdlButtonLeft, 200, 200, radial);
+                    bool blurred = UiHost.Focused == null;
+                    UiInputService.HoverMoved(200, 200, radial);
+                    bool stayedBlurred = UiHost.Focused == null;
+                    var move = UiInputService.RouteMotion(210, 210, radial);
+                    var release = UiInputService.RouteRelease(UiInputService.SdlButtonLeft, 210, 210, radial);
+                    var wheel = UiInputService.RouteWheel(1, 210, 210, radial);
+                    check.Expect(press == UiInputService.PointerOutcome.Engine
+                        && move == UiInputService.PointerOutcome.Engine
+                        && release == UiInputService.PointerOutcome.Engine
+                        && wheel == UiInputService.PointerOutcome.Engine
+                        && blurred && stayedBlurred
+                        && aboveHits == 0 && popupHits == 0 && wheelHits == 0 && motionHits == 0,
+                        $"vanilla radial yields press/motion/release/wheel over overlays and suppresses hover-focus: p={press} m={move} r={release} w={wheel} blur={blurred}/{stayedBlurred} hits={aboveHits}/{popupHits}/{wheelHits}/{motionHits}");
+                });
+
+                // Third: right-click on a CX window that synchronously opens a vanilla radial must not trap the matching right-release or hover motion.
+                UiHost.Alone(() =>
+                {
+                    const byte Right = 3;
+                    int invRelease = 0, motionHits = 0, afterHits = 0;
+                    _ = new Window(500, 100, 200, 200)
+                    {
+                        CapturesPointer = true,
+                        OnMouseButton = (down, btn, _, _) =>
+                        {
+                            if (btn == Right) { if (!down) invRelease++; return true; }
+                            if (down) afterHits++;
+                            return true;
+                        },
+                        OnMouseMotion = (_, _) => { motionHits++; return true; },
+                    };
+                    var openPress = UiInputService.RoutePress(Right, 550, 150, bare);
+                    bool grabbedAtOpen = UiHost.HasPointerGrab;
+                    var dragMotion = UiInputService.RouteMotion(560, 160, radial);
+                    var openRelease = UiInputService.RouteRelease(Right, 560, 160, radial);
+                    bool grabCleared = !UiHost.HasPointerGrab;
+                    var afterClose = UiInputService.RoutePress(UiInputService.SdlButtonLeft, 550, 150, bare);
+                    _ = UiInputService.RouteRelease(UiInputService.SdlButtonLeft, 550, 150, bare);
+                    check.Expect(openPress == UiInputService.PointerOutcome.Taken
+                        && grabbedAtOpen
+                        && dragMotion == UiInputService.PointerOutcome.Engine
+                        && openRelease == UiInputService.PointerOutcome.Engine
+                        && grabCleared && invRelease == 0 && motionHits == 0
+                        && afterClose == UiInputService.PointerOutcome.Taken && afterHits == 1,
+                        $"vanilla radial opened from CX right-click yields motion/release and clears grab: open={openPress}/{grabbedAtOpen} drag={dragMotion} rel={openRelease}/{grabCleared} invRel={invRelease} after={afterClose}/{afterHits}");
+                });
+            }
+            finally
+            {
+                GameGate.InGame = inGame;
+                UiHost.HoverToFocus = hover;
+                ChatService.UseLayout(was);
+            }
+        }
+
+        // Given an UnderGui window behind a native engine GUI panel and a BelowNui window drawn over it
+        // When pointer motion arrives (idle or during a left-mouse engine drag) or the cursor probe runs
+        // Then the UnderGui window is skipped under the native panel while the BelowNui window still gets motion and cursor
+        UiHost.Alone(() =>
+        {
+            int underMotion = 0, belowMotion = 0;
+            _ = new Window(0, 0, 100, 100)
+            {
+                Layer = UiLayer.UnderGui,
+                CapturesPointer = true,
+                OnMouseMotion = (x, y) => { if (x < 0 || x > 100 || y < 0 || y > 100) return false; underMotion++; return true; },
+            };
+            _ = new Window(200, 0, 100, 100)
+            {
+                Layer = UiLayer.BelowNui,
+                CapturesPointer = true,
+                OnMouseMotion = (x, y) => { if (x < 200 || x > 300 || y < 0 || y > 100) return false; belowMotion++; return true; },
+            };
+            var overGui = new UiInputService.PointerUnder(Nui: false, Gui: true, MenuOurs: false);
+            var bare = new UiInputService.PointerUnder(Nui: false, Gui: false, MenuOurs: false);
+
+            var mUnderIdle = UiInputService.RouteMotion(50, 50, overGui);
+            var mBelowIdle = UiInputService.RouteMotion(250, 50, overGui);
+            bool curUnderGui = UiInputService.CursorOverUi(50, 50, vanillaGui: true);
+            bool curUnderBare = UiInputService.CursorOverUi(50, 50, vanillaGui: false);
+            bool curBelowGui = UiInputService.CursorOverUi(250, 50, vanillaGui: true);
+
+            uint prevEngine = UiInputService.SwapEngineHeld(1u << UiInputService.SdlButtonLeft);
+            UiInputService.PointerOutcome mUnderDrag, mBelowDrag;
+            try
+            {
+                mUnderDrag = UiInputService.RouteMotion(50, 50, overGui);
+                mBelowDrag = UiInputService.RouteMotion(250, 50, overGui);
+            }
+            finally
+            {
+                UiInputService.SwapEngineHeld(prevEngine);
+            }
+
+            var mUnderBare = UiInputService.RouteMotion(50, 50, bare);
+            check.Expect(mUnderIdle == UiInputService.PointerOutcome.Engine
+                         && mBelowIdle == UiInputService.PointerOutcome.Taken
+                         && mUnderDrag == UiInputService.PointerOutcome.Engine
+                         && mBelowDrag == UiInputService.PointerOutcome.Engine
+                         && mUnderBare == UiInputService.PointerOutcome.Taken
+                         && underMotion == 1 && belowMotion == 2
+                         && !curUnderGui && curUnderBare && curBelowGui,
+                $"UnderGui yields motion and cursor under native GUI while BelowNui keeps them: idle={mUnderIdle}/{mBelowIdle} drag={mUnderDrag}/{mBelowDrag} bare={mUnderBare} counts={underMotion}/{belowMotion} cur={curUnderGui}/{curUnderBare}/{curBelowGui}");
+        });
+
         if (check.Ok) log.Info("UiInput.Guards.SelfCheck: passed");
     }
 }

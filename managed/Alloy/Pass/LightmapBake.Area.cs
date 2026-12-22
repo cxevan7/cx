@@ -125,7 +125,7 @@ internal sealed class LightmapAreaPlan
             for (int i = 0; i < un; i++)
             {
                 var u = new BakeCache.Union { File = b.ReadString(), Page = b.ReadInt32(), X0 = b.ReadInt32(), Y0 = b.ReadInt32(), W = b.ReadInt32(), H = b.ReadInt32() };
-                if (!IsBlobName(u.File) || (uint)u.Page >= p.Layers) { why = "truncation"; return null; }
+                if (!IsBlobName(u.File) || !RustHost.P18PassLightLmValidateAreaUnion(u.Page, p.Layers, u.X0, u.Y0, u.W, u.H)) { why = "truncation"; return null; }
                 p.Unions[i] = u;
             }
             int rn = b.ReadInt32();
@@ -160,12 +160,7 @@ internal sealed class LightmapAreaPlan
     /// <summary>True for exactly the name <see cref="BakeCache.Save"/> mints (16 lowercase hex digits and
     /// <see cref="BakeCache.Ext"/>), so a plan can never name <c>..</c> or a path the cache folder does not hold.</summary>
     internal static bool IsBlobName(string file)
-    {
-        if (file.Length != BlobNameDigits + BakeCache.Ext.Length || !file.EndsWith(BakeCache.Ext, StringComparison.Ordinal)) return false;
-        for (int i = 0; i < BlobNameDigits; i++)
-            if (!char.IsAsciiHexDigitLower(file[i])) return false;
-        return true;
-    }
+        => RustHost.P18PassLightLmIsBlobName(file);
 }
 
 internal static unsafe partial class LightmapBake
@@ -202,7 +197,7 @@ internal static unsafe partial class LightmapBake
     /// <summary>Pure: rows of a <paramref name="w"/>-wide union the band starting at <paramref name="row"/>
     /// uploads -- whole block rows, at least one, never past <paramref name="h"/>.</summary>
     internal static int BandRows(int w, int h, int row)
-        => (int)Math.Min(h - row, Math.Max(Block, AreaBandBytes / ((long)w * TexelBytes) & ~(long)(Block - 1)));
+        => RustHost.P18PassLightLmBandRows(w, h, row);
 
     /// <summary>The read-aheads have folded this area at <c>LoadArea</c>'s return: post the plan read to
     /// <c>cx-lmcache</c> now, so the inflate runs in the seconds before the AreaLoaded send rather than
@@ -301,7 +296,7 @@ internal static unsafe partial class LightmapBake
     /// <summary>The silent hold's ceiling: a plan naming parts this visit never spawns must not stall the entry.</summary>
     private const float SilentCapSeconds = 3f;
     /// <summary>Half the plan claimed; <see cref="BaselineIn"/> adds the quiet window past the last claim.</summary>
-    private static bool ClaimsIn => !_silentHold || _areaClaimed * 2 >= _areaBase;
+    private static bool ClaimsIn => RustHost.P18PassLightLmClaimsIn(_silentHold, _areaClaimed, _areaBase);
 
     private static void Claimed(int ri)
     {
@@ -321,7 +316,7 @@ internal static unsafe partial class LightmapBake
         string? no = (SetHash != 0 || _closed) && !confirmed ? $"the live walk closed on another static set first ({SetHash:x16}, the plan has {plan.SetHash:x16}: {SetDiff(plan.SetPosR, plan.SetCol, plan.SetPosR.Length)})"
                    : _rectN != 0 ? $"{_rectN} rects were already minted"
                    : plan.Settings != AreaSettingsHash() ? "the bake settings moved between the load and the edge"
-                   : plan.Layers > Layers ? $"{plan.Layers} pages, past the {Layers}-page pool lightmap.vram allows"
+                   : plan.Layers > PoolLimit ? $"{plan.Layers} pages, past the {PoolLimit}-page pool lightmap.vram allows"
                    : null;
         _answerIn = false; _answerPlan = null; _areaWant = false; _areaAsked = false;
         if (no != null)
@@ -334,6 +329,13 @@ internal static unsafe partial class LightmapBake
         {
             _areaLate++;
             _log?.Always($"LightmapBake: the area bake cache for {key:x16} is REFUSED at the edge -- invalid packer state; the area packs and probes its rects as on a first visit");
+            return;
+        }
+        if (plan.Layers > 0 && !VkEnsurePages(plan.Layers, exact: true))
+        {
+            cxrs_lm_packer_clear(_packer);
+            _areaLate++;
+            _log?.Always($"LightmapBake: the area bake cache for {key:x16} is REFUSED at the edge -- could not allocate {plan.Layers} resident pages");
             return;
         }
         AdoptPlan(plan);
@@ -378,7 +380,7 @@ internal static unsafe partial class LightmapBake
     {
         LightmapAreaPlan? plan = _areaPlan;
         AreaUploadState up = _areaUp;
-        if (plan == null || up.Done) return;
+        if (plan == null || up.Done || _vkb.PagesClearFrame) return;
         long t0 = Stopwatch.GetTimestamp(), wall = (long)((Hold ? HoldAreaUploadMs : AreaUploadMs) * Stopwatch.Frequency / 1000);
         while (up.Next < plan.Unions.Length && Stopwatch.GetTimestamp() - t0 < wall)
         {
@@ -473,7 +475,7 @@ internal static unsafe partial class LightmapBake
     /// <summary>Whether a union's table entry names the rect the plan placed there: same page, same size, and
     /// the entry's union-relative origin IS the rect's page origin. Pure.</summary>
     internal static bool UnionPlaces(in BakeCache.Union u, in BakeCache.Entry e, int page, int x, int y, int w, int h)
-        => page == u.Page && w == e.W && h == e.H && x == u.X0 + e.X && y == u.Y0 + e.Y;
+        => RustHost.P18PassLightLmUnionPlaces(u.Page, u.X0, u.Y0, e.X, e.Y, e.W, e.H, page, x, y, w, h);
 
     /// <summary>The plan built and waiting for the pages a snapshot still has to read back.</summary>
     private static LightmapAreaPlan? _areaPlanOut;
@@ -498,10 +500,12 @@ internal static unsafe partial class LightmapBake
     private static int _areaCalmFrom;
 
     /// <summary>Everything <see cref="AreaWrite"/> would refuse a plan for, as a silent predicate: the frame
-    /// driver asks it every frame, so a refusal here must not log.</summary>
+    /// driver asks it every frame, so a refusal here must not log. An adopted plan whose static set drifted on load
+    /// is allowed to overwrite the stale disk cache once all re-keyed rects have finished baking and the area has
+    /// been calm for <see cref="AreaCalmFrames"/>.</summary>
     private static bool AreaWriteReady
         => _areaKey != 0 && !_areaWritten && Enabled && SetHash != 0 && _closed && !_edgePending
-        && (!_areaAdopted || _areaSetOk) && _rectN > 0 && _pending == 0 && _toPack.Count == 0 && _bakePage < 0
+        && (!_areaAdopted || _areaSetOk || _areaDrift > 0) && _rectN > 0 && _pending == 0 && _toPack.Count == 0 && _bakePage < 0
         && _refused + _pastCap == 0 && _bakeSkips == 0 && MeshChart.InFlight == 0;
 
     /// <summary>Once a frame: drive the page readbacks a pending plan is waiting on, or -- for a visit no hold
@@ -632,10 +636,10 @@ internal static unsafe partial class LightmapBake
         if (_areaKey == 0 || _areaWritten || !Enabled || SetHash == 0) return;
         string? no = !complete ? "the hold released before the bake was in"
                    : !_closed ? "the static set never closed on a walk"
-                   : _areaAdopted && !_areaSetOk ? "the adopted set drifted, so the area is still re-keying"
+                   : _areaAdopted && !_areaSetOk && _areaDrift == 0 ? "the adopted set has not been confirmed yet"
                    : _rectN == 0 ? "the area placed no rect"
                    : _refused + _pastCap > 0 ? $"{_refused + _pastCap} rect(s) were refused or past the page cap"
-                   : _pending > 0 || _toPack.Count > 0 ? "rects are still pending"
+                   : _pending > 0 || _toPack.Count > 0 || _bakePage >= 0 ? (_areaAdopted && !_areaSetOk ? "the adopted set drifted, so the area is still re-keying" : "rects are still pending")
                    : _bakeSkips > 0 ? $"{_bakeSkips} bake step(s) were skipped" : null;
         if (no != null) { _log?.Info($"LightmapBake: the area bake cache for {_areaKey:x16} is NOT written -- {no}"); return; }
         ExportPacker(out byte[] pageClass, out int[] shelfX, out int[] shelfY, out int[] shelfH, out int packPage, out int finePage);

@@ -184,6 +184,25 @@ internal static class TextureSlots
     /// <summary>Baked 128x128 2D Laplace channel-flow velocity field (<c>uFlFlowField</c>, RGBA16F),
     /// read by <c>cx_flwater_fs</c> and <c>cx_flrip_cs</c> so rivers bend smoothly around banks with zero tile seams.</summary>
     internal const uint FluidFlowField = 20;
+    /// <summary>Live 128x128 2D incompressible Navier-Stokes + vorticity-confinement velocity clipmap
+    /// (<c>uFlVel</c>, RGBA16F: <c>RG = vel (m/s)</c>, <c>B = vorticity omega (1/s)</c>, <c>A = wet</c>),
+    /// aligned to <c>uFlOrigin</c> and read by <c>cx_flrip_cs</c> and <c>cx_flwater_fs</c>.</summary>
+    internal const uint FluidVel = 23;
+    /// <summary>Compute-only 128x128 Red-Black SOR pressure buffer (<c>uFlNsPres</c>, RG32F) for the Navier-Stokes solver.</summary>
+    internal const uint FluidNsPres = 24;
+    /// <summary>The dry interiors of boats and ships (<c>uFlHull</c>, RG8), read by <c>cx_flwater_fs</c>,
+    /// <c>cx_flwet_cs</c> and <c>cx_flpart_cs</c>. <see cref="FluidNsPres"/>'s unit: only the Navier-Stokes stages read that one.</summary>
+    internal const uint FluidHull = FluidNsPres;
+    /// <summary>Compute-only 128x128 divergence RHS + symmetric open-neighbor bitmask (<c>uFlNsDiv</c>, RG32F) for the Navier-Stokes solver.</summary>
+    internal const uint FluidNsDiv = 25;
+    /// <summary>The baked tile lights' volume (<c>uLightVol</c>) in the deferred walk.
+    /// <see cref="FluidGroundWet"/>'s unit on <see cref="Gbuf0"/>'s argument: no fluid stage runs in that dispatch.</summary>
+    internal const uint LightVol = FluidGroundWet;
+    /// <summary>The same volume in the blended lit stage (<c>uLightVol</c> under <c>CX_BLENDED_LIT</c>, declared in
+    /// <c>cx_ownlit_head.glsl</c>), which reads <see cref="FluidGroundWet"/> itself. A program's bindings are planned from
+    /// its text, whatever a define leaves out, and every unit up to <see cref="ContentFbDepth"/> is claimed in the lit
+    /// stage or a content stage spliced from it: so it takes the next one, and <see cref="ResourceBase"/> starts past it.</summary>
+    internal const uint LightVolBlended = ContentFbDepth + 1;
     /// <summary>Fluid water wave-spillage and overflow ground-wetness clipmap (<c>uFlGroundWet</c>, RG16F:
     /// <c>R = wetness [0..1]</c>, <c>G = wetness * wetTopZ</c>), read by the lit stage alongside <see cref="WetMap"/>
     /// so wave-washed shores, splashed quays, and overtopping puddles darken and shine while drying over 60 s.</summary>
@@ -203,7 +222,7 @@ internal static class TextureSlots
     /// <summary>The images native stages declare (<see cref="StageResources"/>): every half on a unit of its own from
     /// here, past the per-stage budget of 32 every driver Alloy has met reports. A sampler's unit may run up to the
     /// driver's combined count; only the samplers one stage ACTIVELY reads count against its own 32.</summary>
-    internal const uint ResourceBase = ContentFbDepth + 1;
+    internal const uint ResourceBase = LightVolBlended + 1;
 
     /// <summary>The sky-visibility map (<see cref="SkyView"/>), read by the lit stage: the highest unit under the
     /// per-stage budget (<see cref="VFog"/> sits past it). Declared behind <c>CX_SKY_VIEW</c>, which <see cref="Programs.WithoutSkyView"/> takes
@@ -215,10 +234,6 @@ internal static class TextureSlots
     /// blended draws. Past the 0..15 budget for <see cref="LocalShadowRaw"/>'s reason and declared with
     /// <c>layout(binding)</c> in <c>cx_ownlit_head.glsl</c>; bound for the blended class by <see cref="Issue"/>.</summary>
     internal const uint LightRec = 26;
-
-    /// <summary>The moving water surface's map (<see cref="WaterSurface"/>), read by the water stages: the lightmap
-    /// bake's first unit, which no water stage declares (they take no chart buffer).</summary>
-    internal const uint WaterSurf = 20;
 
     /// <summary>The map samplers, in unit order from <see cref="MapBase"/>. This array IS the order
     /// <see cref="VkPrograms.Units"/> gives them their bindings in -- there is no second copy of it.</summary>
@@ -297,6 +312,7 @@ internal static class TextureSlots
         // (the sun's raw views were first written onto the weather shelter's and noise's units, which the
         // consts above said nothing about, and two sampler types on one unit is a draw that vanishes).
         string litDecls = ShaderSource.Get(AlloyRenderer.ShdLitFs + ".glsl");
+        check.Expect(AlloyRenderer.OwnedLitFsHead.Contains($"layout(binding = {LightVolBlended}) uniform sampler3D uLightVol;"), $"{LightVolBlended} uLightVol (blended lit program)");
         check.Expect(DoubleClaimed(litDecls) is null, $"two samplers claim one unit in {AlloyRenderer.ShdLitFs}: {DoubleClaimed(litDecls)}");
         const string CommentedClaim = "/* layout(binding = 5) uniform sampler2D uA; */\nlayout(binding = 5) uniform sampler2D uB;\n";
         check.Expect(DoubleClaimed(CommentedClaim) is null, $"a declaration inside a comment claims no unit: {DoubleClaimed(CommentedClaim)}");
@@ -308,7 +324,7 @@ internal static class TextureSlots
         // the plain program's need or one of the soft sun's two on top.
         foreach (uint u in Claimed(litDecls))
             check.Expect(u < Programs.LitUnitsNeed || u == SunShadowRaw || u == SunShadowDynRaw
-                      || u == SkyMap || u == VFog,
+                      || u == SkyMap || u == VFog || u == LightVolBlended,
               $"unit {u} is claimed in {AlloyRenderer.ShdLitFs} but sits above Programs.LitUnitsNeed ({Programs.LitUnitsNeed})");
         // ...and every one of them under the units native stages' images stay bound on, for the whole frame.
         foreach (uint u in Claimed(litDecls))
@@ -400,6 +416,8 @@ internal static class TextureSlots
           && deferred.Contains($"layout(binding = {ShadowKey}) uniform usampler2D uShKey;")
           && deferred.Contains($"layout(binding = {MoverOcc}) uniform sampler2D uMoverOcc;"),
           $"{ShadowVis}/{ShadowKey}/{MoverOcc} uShVis + uShKey + uMoverOcc (deferred program)");
+        check.Expect(deferred.Contains($"layout(binding = {LightVol}) uniform sampler3D uLightVol;") && DoubleClaimed(deferred) is null,
+          $"{LightVol} uLightVol (deferred program), and no two samplers on one unit: {DoubleClaimed(deferred)}");
         string defshadow = ShaderStages.Source(DeferredShadows.ShdCs);
         check.Expect(defshadow.Contains($"layout(binding = {Gbuf0}) uniform usampler2D uGb0;")
           && defshadow.Contains($"layout(binding = {GbufDepth}) uniform sampler2D uGbDepth;")
@@ -421,6 +439,7 @@ internal static class TextureSlots
 
         // ...and the units themselves. MapSamplers is what VkPrograms.Units walks, so a name added there
         // without a unit to put it on would silently land on the probe's.
+        check.Expect(RustHost.P19TailsTexSlotsCheckContract(), "TextureSlots disjointness contract (Rust/Verus verified)");
         check.Expect(MapSamplers.Length == MapCount, $"MapSamplers has {MapSamplers.Length} names for {MapCount} units");
         check.Expect(MapBase > LocalShadow && MapBase + MapCount <= PostHdr, $"{MapBase}..{MapBase + MapCount - 1} map block overlaps its neighbours");
         check.Expect(PostHdr < PostBloom && PostBloom < Probe && Probe < SnapshotColor
@@ -445,6 +464,16 @@ internal static class TextureSlots
           && PltPalette != LightmapBake.UnitA && PltPalette != LightmapBake.UnitB && PltPalette != LightmapBake.UnitC,
           $"{PltPalette} uPltPal collides with a unit above the 0..15 budget (16/17 local shadow, 18 wetness, "
           + $"{LightmapBake.UnitA}..{LightmapBake.UnitC} the lightmap bake)");
+        check.Expect(FluidVel != FluidFlowField && FluidNsPres != FluidFlowField && FluidNsDiv != FluidFlowField
+          && FluidVel != LightmapBake.UnitA && FluidVel != LightmapBake.UnitB && FluidVel != LightmapBake.UnitC
+          && FluidNsPres != LightmapBake.UnitA && FluidNsPres != LightmapBake.UnitB && FluidNsPres != LightmapBake.UnitC
+          && FluidNsDiv != LightmapBake.UnitA && FluidNsDiv != LightmapBake.UnitB && FluidNsDiv != LightmapBake.UnitC
+          && FluidVel != LightRec && FluidNsPres != LightRec && FluidNsDiv != LightRec
+          && FluidVel != FluidGroundWet && FluidNsPres != FluidGroundWet && FluidNsDiv != FluidGroundWet,
+          $"NS fluid slots {FluidVel}/{FluidNsPres}/{FluidNsDiv} collide with neighbouring units");
+        check.Expect(ShaderSource.Get(FluidWater.ShdWaterFs + ".glsl").Contains("uniform sampler2D uFlVel;")
+          && ShaderSource.Get(FluidWater.ShdRipCs + ".glsl").Contains("uniform sampler2D uFlVel;"),
+          $"{FluidVel} uFlVel (fluid water surface & ripple compute)");
         return check.Ok;
     }
 }

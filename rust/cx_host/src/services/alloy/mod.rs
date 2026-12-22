@@ -1,4 +1,15 @@
 pub mod assets;
+pub mod caster_pass;
 pub mod db;
+pub mod hit_test;
+pub mod light_volume;
+pub mod misc_services;
+pub mod model_compile;
+pub mod owned_textures;
+pub mod photo_saved;
+pub mod renderer;
+pub mod scene_inputs;
 pub mod seam;
 pub mod sims;
+pub mod sky_engine;
+pub mod wave_async;

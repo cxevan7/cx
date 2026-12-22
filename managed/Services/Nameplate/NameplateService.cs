@@ -141,7 +141,7 @@ public sealed unsafe class NameplateService : IExtenderService
     private static readonly int[] _boxOrder = new int[PlateTable.MaxEntries];
 
     /// <summary>One clickable plate, published for the input thread.</summary>
-    private struct Hit { public float X, Y, W, H; public string Name; }
+    private struct Hit { public float X, Y, W, H; public string Name; public uint Id; }
 
     /// <summary>Double-buffered so the render thread can publish without allocating and the input thread
     /// never reads a half-written array. A torn read across the flip costs one stale rect, nothing worse.</summary>
@@ -229,7 +229,7 @@ public sealed unsafe class NameplateService : IExtenderService
 
     /// <summary>Whether world-anchored plates and bubbles may draw this frame. Vanilla <c>CGuiInGame::ToggleOff</c>
     /// (<c>H</c>) hides HUD panels without suppressing per-object hover tooltips, so plates stay visible while in-world
-    /// with the HUD hidden, while still yielding to menus, free camera, and cutscenes.</summary>
+    /// with the HUD hidden, while still yielding to menus, photo mode, and cutscenes.</summary>
     internal static bool ShouldDraw(bool inGame, bool inWorld, bool optionsOpen, bool freeCam, bool cutscene)
         => RustHost.NameplateShouldDraw(inGame, inWorld, optionsOpen, freeCam, cutscene);
 
@@ -245,7 +245,7 @@ public sealed unsafe class NameplateService : IExtenderService
         check.Expect(!ShouldDraw(inGame: false, inWorld: true, optionsOpen: true, freeCam: false, cutscene: false),
             "hidden while ESC/options panel is open");
         check.Expect(!ShouldDraw(inGame: false, inWorld: true, optionsOpen: false, freeCam: true, cutscene: false),
-            "hidden while free camera is active");
+            "hidden while photo mode is active");
         check.Expect(!ShouldDraw(inGame: false, inWorld: true, optionsOpen: false, freeCam: false, cutscene: true),
             "hidden during cutscenes");
 
@@ -280,7 +280,7 @@ public sealed unsafe class NameplateService : IExtenderService
 
         _hitCount[_hitCur ^ 1] = 0;
         if (!ShouldDraw(GameGate.InGame, GameGate.InWorld, GameGate.OptionsOpen,
-                        FreeCameraService.Active, RustHost.UiCutsceneMode()))
+                        PhotoModeService.Active, RustHost.UiCutsceneMode()))
         { Publish(0); return; }
         GlyphAtlas? atlas = TextRig.Atlas;
         if (atlas == null || !want) { Publish(0); return; }
@@ -1118,7 +1118,7 @@ public sealed unsafe class NameplateService : IExtenderService
         // the text column, so the column IS the rect: a narrower one would miss the name it just moved.
         if (NameplateKnobs.ClickToTell.V && ov.ShowName && e.Name.Length != 0 && nameW > 0f && hitN < hits.Length)
             hits[hitN++] = new Hit { X = colX, Y = y + m.NameY, W = m.TextW,
-                                     H = lineH * nameLines, Name = e.Name };
+                                     H = lineH * nameLines, Name = e.Name, Id = e.Id };
 
         if (band)
         {
@@ -1407,7 +1407,7 @@ public sealed unsafe class NameplateService : IExtenderService
         int n = _hitCount[cur];
         for (int i = 0; i < n && i < h.Length; i++)
             if (x >= h[i].X && x < h[i].X + h[i].W && y >= h[i].Y && y < h[i].Y + h[i].H)
-            { ChatService.StartTell(Flatten(h[i].Name)); _plateGrab = true; return true; }
+            { ChatService.StartTell(Flatten(h[i].Name), h[i].Id); _plateGrab = true; return true; }
         return false;
     }
 

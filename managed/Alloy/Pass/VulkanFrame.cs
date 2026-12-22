@@ -19,6 +19,7 @@ internal static class VulkanFrame
     internal struct RecordPhaseTicks
     {
         public long Uploads, Shadow, Lightmap, Scene, Grass, Rest, Screen, Post, Probe;
+        public long Reflections, Blend, Water, Add, Air, Particles, Weather, Mask;
     }
 
     private sealed class FrameState
@@ -31,7 +32,7 @@ internal static class VulkanFrame
     }
 
     /// <summary>Frames between pipeline-cache writes: each is a no-op unless a pipeline was made since the last.</summary>
-    private const int CacheSavePeriod = 600;
+    private const int CacheSavePeriod = 3600;
     /// <summary>Wall-clock threshold (ms) for logging a per-phase breakdown of a single slow <see cref="Run"/> frame
     /// outside the loading hold, and minimum interval (ms) between breakdown lines so area edges cannot flood the log.</summary>
     private const double SlowFrameLogMs = 30.0;
@@ -60,8 +61,13 @@ internal static class VulkanFrame
             return;
         }
         long tFrame0 = Stopwatch.GetTimestamp();
+        ulong tracyFrame = RustHost.TracyZoneBegin("Alloy.Frame"u8);
+        bool frameSent = false;
+        try
+        {
         CommandList cl = _s.Cmds ??= new CommandList("vulkan frame", FrameArenaBytes, log);
         cl.Reset();
+        vk.BeginFrameRecording(cl);
         vk.TimeFrame = true;
         vk.TimeOps = (_s.Frames & 63) == 0;
         vk.UnderHold = LightmapBake.Held;
@@ -83,6 +89,8 @@ internal static class VulkanFrame
         }
         long tSubmit0 = Stopwatch.GetTimestamp();
         bool submitted = FrameTap.Armed ? vk.Submit(cl) : vk.HoldForPresent(cl);
+        frameSent = submitted;
+        vk.EndFrameRecording(submitted);
         long tSubmit1 = Stopwatch.GetTimestamp();
         vk.TimeOps = false;
         if (!submitted)
@@ -121,6 +129,8 @@ internal static class VulkanFrame
         if (_s.Frames % GpuPeriod == 0) log.Always($"VulkanFrame: {vk.PipelinePeriod()}");
         PostChain.Painted();
         long tEnd = Stopwatch.GetTimestamp();
+        if (tracyFrame != 0)
+            RustHost.TracyPlot("Alloy CPU ms\0"u8, (tEnd - tFrame0) * (1000.0 / Stopwatch.Frequency));
         if (!vk.UnderHold)
         {
             double toMs = 1000.0 / Stopwatch.Frequency;
@@ -130,6 +140,12 @@ internal static class VulkanFrame
                 _s.LastSlowLogTick = tEnd;
                 ref readonly RecordPhaseTicks r = ref _s.Rec;
                 VkBackend.SubmitPhaseTicks h = vk.LastSubmitTicks;
+                string restCpu = r.Rest * toMs >= 5.0
+                    ? string.Create(CultureInfo.InvariantCulture,
+                        $" [restcpu] reflections={r.Reflections * toMs:F2} blend={r.Blend * toMs:F2} water={r.Water * toMs:F2} "
+                        + $"add={r.Add * toMs:F2} air={r.Air * toMs:F2} particles={r.Particles * toMs:F2} "
+                        + $"weather={r.Weather * toMs:F2} mask={r.Mask * toMs:F2}")
+                    : "";
                 log.Always(string.Create(CultureInfo.InvariantCulture,
                     $"VulkanFrame: [slow] {totalMs:F1} ms = cull {(tCull1 - tFrame0) * toMs:F1} "
                     + $"up {r.Uploads * toMs:F1} shd {r.Shadow * toMs:F1} lm {r.Lightmap * toMs:F1} "
@@ -138,7 +154,7 @@ internal static class VulkanFrame
                     + $"hold {(tSubmit1 - tSubmit0) * toMs:F1} (prev {h.SubmitHeld * toMs:F1} slot {h.Slot * toMs:F1} "
                     + $"opt {h.SwapOpt * toMs:F1} flush {h.Flush * toMs:F1} beg {h.BeginOther * toMs:F1} "
                     + $"body {h.Body * toMs:F1} trim {h.Trim * toMs:F1} fin {h.Finish * toMs:F1}) "
-                    + $"tail {(tEnd - tSubmit1) * toMs:F1}"));
+                    + $"tail {(tEnd - tSubmit1) * toMs:F1}{restCpu}"));
             }
         }
         if (!_s.Live)
@@ -147,6 +163,13 @@ internal static class VulkanFrame
             log.Always("VulkanFrame: LIVE -- Vulkan bakes the shadow maps, culls, draws the prepass with its vis-ID "
                      + "target, the AO estimate, the decal layer, the G-buffer, the sky and the opaque, cutout and blended "
                      + "batches, and shades the deferred point lights; Vulkan presents the screen itself");
+        }
+        }
+        finally
+        {
+            // a frame that returned before its submit: the hold must not outlive the recording
+            if (!frameSent) vk.EndFrameRecording(false);
+            RustHost.TracyZoneEnd(tracyFrame);
         }
     }
 
@@ -158,19 +181,64 @@ internal static class VulkanFrame
     private const int TopUploadCount = 4;
 
     private static string? TopPasses(VkBackend vk, int frames)
+        => FormatTopPasses(vk.TakePassMs(), frames);
+
+    internal static string? FormatTopPasses(IReadOnlyList<VkBackend.PassCost> passes, int frames)
     {
-        List<VkBackend.PassCost> passes = vk.TakePassMs();
-        if (passes.Count == 0) return null;
+        if (passes.Count == 0 || frames <= 0) return null;
         var sb = new StringBuilder();
         double rest = 0;
         for (int k = 0; k < passes.Count; k++)
         {
-            if (k >= TopPassCount) { rest += passes[k].Ms; continue; }
+            // Split shadow targets and deferred lighting sub-passes are always shown so small
+            // breakdowns (e.g. def debt, def film) are never hidden inside "other".
+            string label = passes[k].Label;
+            bool alwaysShow = (label.StartsWith("shadow ", StringComparison.Ordinal) && label != "shadow bake")
+                || label.StartsWith("def ", StringComparison.Ordinal);
+            if (k >= TopPassCount && !alwaysShow) { rest += passes[k].Ms; continue; }
             if (sb.Length > 0) sb.Append(", ");
-            sb.Append(CultureInfo.InvariantCulture, $"{passes[k].Label} {passes[k].Ms / frames:F2}");
+            sb.Append(CultureInfo.InvariantCulture, $"{label} {passes[k].Ms / frames:F2}");
         }
         if (rest > 0) sb.Append(CultureInfo.InvariantCulture, $", other {rest / frames:F2}");
         return sb.ToString();
+    }
+
+    /// <summary>Off-device check that <c>[vkpass]</c> keeps deferred sub-pass labels visible even beyond
+    /// <see cref="TopPassCount"/> while folding unrelated small passes into <c>other</c>.</summary>
+    [SelfCheckSuite(SuitePhase.BeforeServices)]
+    internal static void TopPassesSelfCheck(ExtenderLog log)
+    {
+        var check = new Checker(log, "VulkanFrame.TopPassesSelfCheck");
+        var passes = new List<VkBackend.PassCost>
+        {
+            new("G-buffer", 200),
+            new("def walk", 180),
+            new("water", 150),
+            new("def shadow", 120),
+            new("post", 100),
+            new("prepass", 90),
+            new("blended", 80),
+            new("AO", 70),
+            new("grass", 60),
+            new("reflections", 50),
+            new("sky", 40),
+            new("air", 30),
+            new("def debt", 20),
+            new("def film", 10),
+            new("beams", 5),
+            new("halos", 5),
+        };
+        string? line = FormatTopPasses(passes, 100);
+        check.Expect(line != null
+                     && line.Contains("def walk 1.80", StringComparison.Ordinal)
+                     && line.Contains("def shadow 1.20", StringComparison.Ordinal)
+                     && line.Contains("def debt 0.20", StringComparison.Ordinal)
+                     && line.Contains("def film 0.10", StringComparison.Ordinal)
+                     && line.Contains("other 0.10", StringComparison.Ordinal)
+                     && !line.Contains("beams", StringComparison.Ordinal)
+                     && !line.Contains("halos", StringComparison.Ordinal),
+            $"deferred sub-passes stay visible past TopPassCount while unrelated small passes fold into other (got: {line})");
+        log.Info(check.Ok ? "VulkanFrame.TopPassesSelfCheck: passed" : "VulkanFrame.TopPassesSelfCheck: FAILED");
     }
 
     /// <summary>The ops that cost the most translation time over the last <paramref name="frames"/>, each with its

@@ -42,3 +42,4 @@ DirectML.dll
 .grepai/
 wiki/site/
 wiki/.cache/
+.direnv/

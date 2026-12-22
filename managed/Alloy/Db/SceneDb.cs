@@ -4,6 +4,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using CX.Alloy.Mdl;
+using CX.Framework;
 
 namespace CX.Alloy.Db;
 
@@ -89,6 +90,10 @@ public enum SeamFlag : uint
     /// range and so needed no such mark; CX makes each piece its own record, and the walks that have to see
     /// the composition as one tree read this.</summary>
     Composed = 1 << 17,
+    /// <summary>The object's colour shift is the highlight's own tint, written by <c>CNWCAnimBase::RefreshHilite</c>.</summary>
+    HighlightShift = 1 << 18,
+    /// <summary>The object's illumination is the highlight's own, written by <c>CNWCAnimBase::RefreshHilite</c>.</summary>
+    HighlightIllum = 1 << 19,
 }
 
 /// <summary>The generation/free-list core every <see cref="SceneDb"/> table shares (backed by Verus-verified
@@ -131,21 +136,55 @@ public sealed unsafe class DbTable : IDisposable
     [DllImport("cxrs"), SuppressGCTransition]
     private static extern void cxrs_db_table_take_dirty(IntPtr t);
 
+    public enum StaticTrackKind : byte { None = 0, Objects = 1, Parts = 2 }
+
+    /// <summary>Ring capacity for recent static-object / static-part marks; overflow falls back to a full watch scan.</summary>
+    public const int StaticDirtyRingCap = 256;
+    private const int StaticDirtyRingMask = StaticDirtyRingCap - 1;
+
     private readonly uint[] _gen;
     private readonly long[] _markAt;
     private readonly long[]? _poseClock;
+    private readonly StaticTrackKind _staticKind;
+    private readonly int[]? _staticDirtyRing;
     private long _markClock;
+    private long _staticMarkClock;
     private long _reMarkClock;
     private long _takeMarkClock;
     private long _poseSeq;
     private IntPtr _tbl;
 
-    public DbTable(int capacity, long[]? poseClock = null)
+    public DbTable(int capacity, long[]? poseClock = null, StaticTrackKind staticKind = StaticTrackKind.None)
     {
         _gen = new uint[capacity];
         _markAt = new long[capacity];
         _poseClock = poseClock;
+        _staticKind = staticKind;
+        _staticDirtyRing = staticKind != StaticTrackKind.None ? new int[StaticDirtyRingCap] : null;
         _tbl = cxrs_db_table_new(capacity);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void RecordStaticTouch(int i)
+    {
+        if (_staticDirtyRing == null) return;
+        if (_staticKind == StaticTrackKind.Objects)
+        {
+            if ((uint)i < (uint)SceneDb.ObjFlags.Length && (SceneDb.ObjFlags[i] & ObjFlag.Static) != 0)
+            {
+                long seq = unchecked(++_staticMarkClock);
+                _staticDirtyRing[(int)(seq & StaticDirtyRingMask)] = i;
+            }
+        }
+        else if ((uint)i < (uint)SceneDb.PartObj.Length)
+        {
+            int oi = SceneDb.PartObj[i].Index;
+            if ((uint)oi < (uint)SceneDb.ObjFlags.Length && (SceneDb.ObjFlags[oi] & ObjFlag.Static) != 0)
+            {
+                long seq = unchecked(++_staticMarkClock);
+                _staticDirtyRing[(int)(seq & StaticDirtyRingMask)] = i;
+            }
+        }
     }
 
     ~DbTable() => Dispose();
@@ -188,6 +227,7 @@ public sealed unsafe class DbTable : IDisposable
             _gen[idx] = g;
             _markAt[idx] = unchecked(++_markClock);
             _reMarkClock = unchecked(_reMarkClock + 1);
+            RecordStaticTouch(idx);
             if (_poseClock != null) _poseClock[idx] = 0;
         }
     }
@@ -226,7 +266,11 @@ public sealed unsafe class DbTable : IDisposable
         if (cap <= 0) return;
         for (int i = first; i < first + cap; i++)
         {
-            if (LiveAt(i)) _markAt[i] = unchecked(++_markClock);
+            if (LiveAt(i))
+            {
+                _markAt[i] = unchecked(++_markClock);
+                RecordStaticTouch(i);
+            }
             _gen[i] = cxrs_db_table_gen_at(_tbl, i);
             if (_poseClock != null) _poseClock[i] = 0;
         }
@@ -255,6 +299,7 @@ public sealed unsafe class DbTable : IDisposable
         {
             if (_markAt[i] > _takeMarkClock) _reMarkClock = unchecked(_reMarkClock + 1);
             _markAt[i] = unchecked(++_markClock);
+            RecordStaticTouch(i);
         }
         if (_poseClock != null && (d & (Dirty.Anim | Dirty.Xform | Dirty.Tree)) != 0 && (uint)i < (uint)_poseClock.Length)
             _poseClock[i] = unchecked(++_poseSeq);
@@ -269,6 +314,11 @@ public sealed unsafe class DbTable : IDisposable
 
     /// <summary>A monotonic stamp per mark on the game thread so readers can test change with one compare.</summary>
     public long MarkClock => _markClock;
+    /// <summary>Monotonic stamp bumped only when a static (<see cref="ObjFlag.Static"/>) record is marked or freed.</summary>
+    public long StaticMarkClock => _staticMarkClock;
+    /// <summary>Record index recorded at static-mark sequence <paramref name="seq"/> inside the 256-entry dirty ring.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int StaticDirtyAt(long seq) => _staticDirtyRing![(int)(seq & StaticDirtyRingMask)];
     /// <inheritdoc cref="MarkClock"/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public long MarkAt(int i) => (uint)i < (uint)_markAt.Length ? _markAt[i] : 0;
@@ -305,8 +355,8 @@ public static partial class SceneDb
     internal static long PartPoseSeq => Parts.PoseSeq;
 
     public static readonly DbTable Scenes = new(MaxScenes);
-    public static readonly DbTable Objects = new(MaxObjects);
-    public static readonly DbTable Parts = new(MaxParts, PartPoseClock);
+    public static readonly DbTable Objects = new(MaxObjects, staticKind: DbTable.StaticTrackKind.Objects);
+    public static readonly DbTable Parts = new(MaxParts, PartPoseClock, DbTable.StaticTrackKind.Parts);
     public static readonly DbTable Cameras = new(MaxCameras);
 
     // ---- objects (the CAurObject records) ----
@@ -809,7 +859,7 @@ public static partial class SceneDb
     /// <see cref="TileFadeBoxStride"/>. <c>CheckFadePlane</c> @0x47bf30 tests the parts one at a time and
     /// fades the tile when ANY is not entirely beyond the plane -- not the union's question, whose empty
     /// corners straddle planes every real part is clear of (the stock inn: 3 roof tiles faded, not 1).</summary>
-    public const int TileFadeBoxStride = 16;
+    public const int TileFadeBoxStride = 32;
     public static readonly Vector3[] TileFadeBoxLo = new Vector3[MaxTiles * TileFadeBoxStride];
     /// <inheritdoc cref="TileFadeBoxLo"/>
     public static readonly Vector3[] TileFadeBoxHi = new Vector3[MaxTiles * TileFadeBoxStride];
@@ -900,7 +950,7 @@ public static partial class SceneDb
     /// level-0 tree of an object that HAS alternates is 1, so it can hide). Read through <see cref="LodHidden"/>.</summary>
     public static readonly byte[] PartLodTree = new byte[MaxParts];
     /// <summary>A part of tree <paramref name="tree"/> is skipped while its object shows LOD level <paramref name="shown"/>.</summary>
-    public static bool LodHidden(byte tree, byte shown) => tree != 0 && tree != shown + 1;
+    public static bool LodHidden(byte tree, byte shown) => RustHost.P18DbScenePartLodHidden(tree, shown);
     /// <summary>The fade multiplier the tile this part stands on, or the door it belongs to, currently applies
     /// (1 = no fade). Written by the tiles stream's tile-fade ramp and by the hit stream's door fade; the feed
     /// only multiplies it in, so neither costs the draw a tile dereference.</summary>
@@ -1036,6 +1086,7 @@ public sealed class DbList
 
     public void RemoveAt(int at)
     {
+        if (!RustHost.P18DbSceneDbListRemoveInBounds(at, Count)) return;
         for (int i = at; i < Count - 1; i++)
         {
             _a[i] = _a[i + 1];
@@ -1052,11 +1103,11 @@ public sealed class DbList
     {
         int at = IndexOf(id);
         if (at < 0) return;
-        if (to > at) to--;
+        RustDbListMovePlan plan = RustHost.P18DbSceneDbListMovePlan(at, to, Count);
+        if (plan.Valid == 0) return;
+        to = plan.To;
         Vector4 aux = _aux != null ? _aux[at] : default;
         RemoveAt(at);
-        if (to > Count) to = Count;
-        if (to < 0) to = 0;
         if (Count == _a.Length)
         {
             Array.Resize(ref _a, _a.Length * 2);
@@ -1089,6 +1140,8 @@ public sealed unsafe class DbLines
 
     public void Set(Vector3* pts, uint* cols, int* strips, int nPts, int nStrips)
     {
+        if (pts == null || nPts < 0) nPts = 0;
+        if (strips == null || nStrips < 0) nStrips = 0;
         if (Points.Length < nPts) { Points = new Vector3[nPts]; Colors = new uint[nPts]; }
         if (Strips.Length < nStrips) Strips = new int[nStrips];
         for (int i = 0; i < nPts; i++) { Points[i] = pts[i]; Colors[i] = cols != null ? cols[i] : 0xFFFFFFFFu; }
@@ -1155,7 +1208,7 @@ public enum ObjFlag : ushort
     /// <c>_Edge.2da</c> or replayed outward by <see cref="AreaBorder"/>). Playable tiles and static placeables
     /// leave this clear.</summary>
     Border = 1 << 9,
-    /// <summary>A placeable's object (<see cref="CX.Framework.EngineLayout.GobKindPlaceable"/>), set where the game
-    /// names the kind, as <see cref="Creature"/> is: its emitters are a waterfall's splash.</summary>
+    /// <summary>A placeable object (static placement from <c>TileBuild.PlaceStatic</c> or a dynamic gob whose
+    /// <c>SetExternalDataType</c> is <c>GobKindPlaceable</c>). Used by fluid wave buoyancy so tilesets never bob.</summary>
     Placeable = 1 << 10,
 }

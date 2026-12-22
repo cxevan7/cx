@@ -2,7 +2,7 @@
 # Runs every self-check from the managed sources compiled to IL (no NativeAOT publish),
 # booted in a JIT host that carries a known client build-id, as ./run-demo.sh's stub does. It ends on the verdict
 # run-demo.sh ends on (tools/selfcheck/verdict.sh). CI runs both ./run-demo.sh (NativeAOT) and
-# tools/selfcheck/run.sh on every ready PR. Auto-enters `nix develop` when IN_NIX_SHELL is unset and nix is
+# tools/selfcheck/run.sh on every ready PR. Auto-enters the dev shell (`nix develop -f shell.nix`) when IN_NIX_SHELL is unset and nix is
 # available; run under a memory cap on a shared machine.
 #
 #   tools/selfcheck/run.sh [--out DIR] [--no-build | --build-only]
@@ -31,14 +31,16 @@ while [ $# -gt 0 ]; do
 done
 [ "$build" = 1 ] || [ "$boot" = 1 ] || { echo ">> --no-build and --build-only cannot be combined" >&2; exit 2; }
 if [ -z "${IN_NIX_SHELL:-}" ] && command -v nix >/dev/null 2>&1; then
-  echo ">> entering the flake's dev shell (nix develop)..."
-  exec nix --extra-experimental-features 'nix-command flakes' develop --command "$repo/tools/selfcheck/run.sh" ${orig_args[@]+"${orig_args[@]}"}
+  echo ">> entering the dev shell (nix develop -f shell.nix)..."
+  exec nix --extra-experimental-features nix-command develop -f "$repo/shell.nix" --command "$repo/tools/selfcheck/run.sh" ${orig_args[@]+"${orig_args[@]}"}
 fi
-command -v dotnet >/dev/null || { echo ">> no dotnet on PATH: run this inside nix develop" >&2; exit 2; }
+command -v dotnet >/dev/null || { echo ">> no dotnet on PATH: run this inside the dev shell (nix-shell)" >&2; exit 2; }
 bin=$out/bin/Release/net10.0/linux-x64
 mkdir -p "$out"
 # shellcheck source=tools/build-cache.sh
 . "$repo/tools/build-cache.sh"
+# shellcheck source=tools/cargo-src.sh
+. "$repo/tools/cargo-src.sh"
 
 if [ "$build" = 1 ]; then
   python3 tools/engine/views.py || { echo ">> FAIL: tools/engine/views.py failed" >&2; exit 1; }
@@ -69,7 +71,7 @@ fi
 dotnet_root=$(dirname "$(readlink -f "$(command -v dotnet)")")
 fxr=$(printf '%s\n' "$dotnet_root"/host/fxr/*/libhostfxr.so | sort -V | tail -1)
 [ -f "$fxr" ] || { echo ">> no libhostfxr.so under $dotnet_root/host/fxr" >&2; exit 2; }
-# Shared by every --out, so separate output folders do not rebuild funchook and FSR each time.
+# Shared by every --out, so separate output folders do not relink the shared copies of the static archives each time.
 native=$repo/build/selfcheck-native
 mkdir -p "$native"
 
@@ -100,15 +102,18 @@ if [ ! -f "$native/libfunchook.so" ]; then
     || { echo ">> could not build funchook shared" >&2; exit 2; }
 fi
 shim cxatlas libcxatlas.a
+shim cxmeshopt libcxmeshopt.a
 shim cxthunk libcxthunk.a
 shim cxsig libcxsig.a
-shim cxaudio libcxaudio.a
 if [ "$build" = 1 ]; then
   rust_key=$(bash tools/rust-key.sh) || { echo ">> FAIL: could not hash Rust inputs" >&2; exit 1; }
   if [ ! -f "$repo/build/libcxrs.so" ] || [ "$(cat "$repo/build/libcxrs.so.key" 2>/dev/null)" != "$rust_key" ]; then
     if ! cx_cache_restore rust-linux "$rust_key" build/libcxrs.so build/libcxrs.so.key; then
       _build_cxrs_so() {
-        cargo rustc --manifest-path rust/Cargo.toml --target-dir build/rust-target --release --offline --quiet -p cx_ffi --lib --crate-type cdylib \
+        # The cdylib holds the FidelityFX leaf (tools/cargo-src.sh), which ./build.sh makes.
+        [ -f build/libcxfsr.a ] || { echo ">> no build/libcxfsr.a: run ./build.sh once in this checkout" >&2; return 1; }
+        cx_cargo_fetch || return 1
+        cargo rustc --manifest-path rust/Cargo.toml --target-dir build/rust-target "${CX_CARGO_SRC[@]}" --release --offline --quiet -p cx_ffi "${CX_CARGO_SHIP[@]}" --lib --crate-type cdylib "${CX_CDYLIB_LINK[@]}" \
           || return 1
         if ! cmp -s build/rust-target/release/libcx_rs.so "$repo/build/libcxrs.so" 2>/dev/null; then
           cp build/rust-target/release/libcx_rs.so "$repo/build/libcxrs.so"
@@ -124,27 +129,6 @@ fi
 if ! cmp -s "$repo/build/libcxrs.so" "$native/libcxrs.so" 2>/dev/null; then
   cp "$repo/build/libcxrs.so" "$native/libcxrs.so"
 fi
-# FSR's objects are compiled with their symbols hidden, its C API too: that one file is rebuilt visible and linked
-# beside the rest, whose symbols only it calls.
-if [ ! -f "$native/libcxfsr.so" ] || [ "$repo/build/libcxfsr.a" -nt "$native/libcxfsr.so" ]; then
-  [ -f build/libcxfsr.a ] || { echo ">> no build/libcxfsr.a: run ./build.sh once in this checkout" >&2; exit 2; }
-  fsr_so_key=""
-  if [ -f build/libcxfsr.a.key ]; then
-    fsr_so_key=$( { cat build/libcxfsr.a.key; c++ --version | sed -n '1p'; } | sha256sum | cut -d' ' -f1 )
-  fi
-  _build_cxfsr_so() {
-    # shellcheck source=tools/ffx/cxxflags.sh disable=SC1091 # the flags file is linted on its own
-    . tools/ffx/cxxflags.sh
-    local objs=() o
-    for o in build/ffx/obj/*.o; do [ "${o##*/}" = cxfsr.o ] || objs+=("$o"); done
-    c++ "${FFX_CXXFLAGS[@]}" -c native/ffx/cxfsr.cpp -o "$native/cxfsr.o" \
-      && c++ -shared -o "$native/libcxfsr.so" "$native/cxfsr.o" "${objs[@]}"
-  }
-  cx_cache_fetch_or_build ffx-shared-linux "$fsr_so_key" _build_cxfsr_so build/selfcheck-native/libcxfsr.so \
-    || { echo ">> could not link libcxfsr.so" >&2; exit 2; }
-  touch "$native/libcxfsr.so"
-fi
-
 # The demo's stub host (tools/stub-host.sh), hosting the runtime itself: the rot gate reads this executable's build-id.
 host=$out/nwmain-selfcheck
 bash tools/stub-host.sh "$host" native/selfcheck_host.c || exit 2

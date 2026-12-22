@@ -49,6 +49,8 @@ public sealed unsafe class MapService : IExtenderService
         public bool LayoutDirty = true;
         public bool Ready, Hooked;
         public bool PendingMasterSync;
+        /// <summary>The server opened the full map itself (<c>PopUpGUIPanel</c>) while it had the map disabled, which
+        /// it may: the map stays up until it is closed.</summary>
         public bool FullOpenedByPopup;
         public bool WasInModule;
         public double LastSnapSec = -1.0;
@@ -59,17 +61,14 @@ public sealed unsafe class MapService : IExtenderService
 
     internal static bool IsCapabilityLive => _s.Hooked && MapKnobs.Enabled.V;
 
-    /// <summary>True while the full map or minimap is being dragged or resized (for grid-snap overlay).</summary>
-    internal static bool Placing => _s.Full.Placing || _s.Minimap.Placing;
-
-    /// <summary>Live minimap outer visual bounding rect for window-to-window snapping (<see cref="Chat.ChatService.GatherSnapRects"/>).</summary>
+    /// <summary>Live minimap outer visual bounding rect, rim buttons and badges included: its <see cref="WindowSnap"/> slot.</summary>
     internal static bool MinimapSnapRectOut(out (float X, float Y, float W, float H) r)
     {
         r = _s.Minimap.OuterRect;
         return CanShowMinimap() && _s.Minimap.Size > 0f;
     }
 
-    /// <summary>Live full-map bounding rect for window-to-window snapping (<see cref="Chat.ChatService.GatherSnapRects"/>).</summary>
+    /// <summary>Live full-map bounding rect: its <see cref="WindowSnap"/> slot.</summary>
     internal static bool FullSnapRectOut(out (float X, float Y, float W, float H) r)
     {
         r = (_s.Full.X, _s.Full.Y, _s.Full.W, _s.Full.H);
@@ -124,6 +123,12 @@ public sealed unsafe class MapService : IExtenderService
 
     internal static void Relayout() => _s.LayoutDirty = true;
 
+    internal static void ReanchorMinimap()
+    {
+        MapKnobs.MinimapPlacement.Reanchor(_s.Minimap.X, _s.Minimap.Y, _s.Minimap.Size, _s.Minimap.TotalH, _s.Vw, _s.Vh);
+        Relayout();
+    }
+
     internal static void RefreshKeys()
     {
         KeyNames.ParseChord(MapKnobs.MinimapKey.V, out _s.MinimapKeyCode, out _s.MinimapKeyMods);
@@ -140,11 +145,7 @@ public sealed unsafe class MapService : IExtenderService
             CloseFullMap(notify: true);
             return;
         }
-        if (_s.Model.IsMapDisabled(_s.Model.Snap.AreaId))
-        {
-            MapNative.NotifyDisabledOpenAttempt(_s.Model.Snap.GuiPtr);
-            return;
-        }
+        if (GuiPanels.RefuseOpen(GuiPanel.Minimap, MapModel.MapPanelTarget(_s.Model.Snap.AreaId))) return;
         OpenFullMap(notify: true);
     }
 
@@ -155,22 +156,25 @@ public sealed unsafe class MapService : IExtenderService
     {
         if (!_s.Ready || !MapKnobs.Enabled.V) return;
         EnsureFreshSnapshot(NowSec());
-        _s.FullOpenedByPopup = true;
+        _s.FullOpenedByPopup = _s.Model.IsMapDisabled(_s.Model.Snap.AreaId);
         if (!_s.Full.Open)
             OpenFullMap(notify: true);
     }
 
-    internal static void OnEnginePanelDisabled(nint gui, uint target, bool disabled)
+    /// <summary>The server disabled the area map while a map window was up (<see cref="Window.OnPanelDisabled"/>):
+    /// close the full map, the pin editor and the context menu, as the stock map closes.</summary>
+    private static void OnMapPanelDisabled()
     {
-        _s.Model.SetPanelDisabled(gui, target, disabled);
-        if (disabled && _s.Model.IsMapDisabled(_s.Model.Snap.AreaId))
-        {
-            _s.FullOpenedByPopup = false;
-            if (_s.Full.Open) CloseFullMap(notify: false);
-            if (_s.Editor.Open) _s.Editor.Close(playSound: false);
-            CloseCtxMenu();
-        }
+        _s.FullOpenedByPopup = false;
+        if (_s.Full.Open) CloseFullMap(notify: false);
+        if (_s.Editor.Open) _s.Editor.Close(playSound: false);
+        CloseCtxMenu();
     }
+
+    /// <summary>The area a map window is showing, read live: a blocked window draws nothing, so its snapshot is stale.</summary>
+    private static uint MapPanelTarget() => MapModel.MapPanelTarget(MapNative.LiveAreaId());
+
+    private static bool FullOpenedByServer() => _s.FullOpenedByPopup;
 
     internal static void OnCloseModals()
     {
@@ -278,10 +282,9 @@ public sealed unsafe class MapService : IExtenderService
         _s.Full.OnWalkTo = (wx, wy, wz) => MapNative.WalkTo(wx, wy, wz);
         _s.Full.OnPingAt = (wx, wy) => MapPolicy.EmitPing(_s.Model.Snap.AreaResRef, wx, wy);
         _s.Full.OnContextMenu = (sx, sy, wx, wy, hit) => OpenContextMenu(sx, sy, wx, wy, hit, fromMinimap: false);
-        _s.Full.OnMoved = MapKnobs.FullPlacement.SavePosition;
-        _s.Full.OnResized = (w, h) => MapKnobs.FullPlacement.SaveBounds(_s.Full.X, _s.Full.Y, w, h);
+        _s.Full.OnMoved = (x, y) => MapKnobs.FullPlacement.SavePosition(x, y, _s.Full.W, _s.Full.H, _s.Vw, _s.Vh);
+        _s.Full.OnResized = (w, h) => MapKnobs.FullPlacement.SaveBounds(_s.Full.X, _s.Full.Y, w, h, _s.Vw, _s.Vh);
         _s.Full.OnKeyboardFocusChanged = SyncKeyboard;
-        _s.Full.GatherSnapRects = static () => Chat.ChatService.GatherSnapRects(null, includeDialog: true, includeQuickbar: true, includeMinimap: true, includeFullMap: false);
 
         _s.Minimap.OnOpenFullMap = OnEngineToggleMap;
         _s.Minimap.OnRequestQuickPin = (_, _, _) =>
@@ -296,13 +299,12 @@ public sealed unsafe class MapService : IExtenderService
         _s.Minimap.OnWalkTo = (wx, wy, wz) => MapNative.WalkTo(wx, wy, wz);
         _s.Minimap.OnPingAt = (wx, wy) => MapPolicy.EmitPing(_s.Model.Snap.AreaResRef, wx, wy);
         _s.Minimap.OnContextMenu = (sx, sy, wx, wy, hit) => OpenContextMenu(sx, sy, wx, wy, hit, fromMinimap: true);
-        _s.Minimap.OnMoved = MapKnobs.MinimapPlacement.SavePosition;
+        _s.Minimap.OnMoved = (x, y) => MapKnobs.MinimapPlacement.SavePosition(x, y, _s.Minimap.Size, _s.Minimap.TotalH, _s.Vw, _s.Vh);
         _s.Minimap.OnResized = designSize =>
         {
-            MapKnobs.MinimapPlacement.SavePosition(_s.Minimap.X, _s.Minimap.Y);
+            MapKnobs.MinimapPlacement.SavePosition(_s.Minimap.X, _s.Minimap.Y, _s.Minimap.Size, _s.Minimap.TotalH, _s.Vw, _s.Vh);
             MapKnobs.MinimapSize.Set(designSize);
         };
-        _s.Minimap.GatherSnapRects = static () => Chat.ChatService.GatherSnapRects(null, includeDialog: true, includeQuickbar: true, includeMinimap: false, includeFullMap: true);
 
         _s.Editor.OnSave = (isEdit, id, wx, wy, wz, text) =>
         {
@@ -323,27 +325,88 @@ public sealed unsafe class MapService : IExtenderService
         };
     }
 
-    private static void CreateWindows()
+    /// <summary>Creates the persistent minimap window, permanently placed in <see cref="UiLayer.UnderGui"/>
+    /// above world-anchored overlays (<see cref="UiHost.SendToHudBack"/>) so native GUI panels, CX panels,
+    /// and server NUI windows always draw over it. Presses require the minimap to be topmost at the pointer
+    /// so declining overlapping panels cannot fall through to it; releases finish active gestures.</summary>
+    internal static Window NewMinimapWindow(
+        Func<bool> canInteract,
+        Action? drawContent = null,
+        Action? drawOver = null,
+        Func<bool, int, int, int, bool>? onMouseButton = null,
+        Func<int, int, bool>? onMouseMotion = null,
+        Func<int, bool>? onMouseWheel = null,
+        Func<float, float, bool>? hitTest = null,
+        Action? onFocusLost = null)
     {
-        _s.MinimapWin = new Window(0, 0, 0, 0)
+        Window? win = null;
+        win = new Window(0, 0, 0, 0)
         {
+            StandsFor = GuiPanel.Minimap,
+            PanelTarget = MapPanelTarget,
+            OnPanelDisabled = static () => _s.Minimap.CancelDrags(),
+            Layer = UiLayer.UnderGui,
             Focusable = false,
             CapturesPointer = true,
-            DropUnderGui = Native.ModalPanelUp,
-            RaiseAboveNui = static () => MapKnobs.AboveNui.V,
-            DrawContent = DrawMinimap,
-            DrawOver = DrawMinimapTip,
-            OnMouseButton = (down, btn, x, y) => CanInteractMinimap() && _s.Minimap.MouseButton(_s.Model, down, btn, x, y, GetModState(), UiHost.Clicks),
-            OnMouseMotion = (x, y) => CanInteractMinimap() && _s.Minimap.MouseMove(_s.Model, x, y, _s.Vw, _s.Vh, GetModState(), NowSec()),
-            OnMouseWheel = dy => CanInteractMinimap() && _s.Minimap.MouseWheel(_s.Model, dy),
-            HitTestOverride = (px, py) => CanInteractMinimap() && _s.Minimap.Contains(px, py, GetModState()),
+            DrawContent = drawContent,
+            DrawOver = drawOver,
+            OnMouseButton = (down, btn, x, y) =>
+            {
+                if (!canInteract()) return false;
+                if (down && UiHost.HitTest(x, y) != win) return false;
+                return onMouseButton != null && onMouseButton(down, btn, x, y);
+            },
+            OnMouseMotion = onMouseMotion,
+            OnMouseWheel = onMouseWheel,
+            HitTestOverride = hitTest,
+            OnFocusLost = onFocusLost,
         };
-        UiHost.SendToBack(_s.MinimapWin);
+        UiHost.SendToHudBack(win);
+        return win;
+    }
+
+    internal static bool IsMinimapTopAt(Window? minimapWin, int mx, int my, bool nuiCovers, bool vanillaGui, bool vanillaRadial)
+        => minimapWin != null && !vanillaRadial && !nuiCovers && !vanillaGui && UiHost.HitTest(mx, my) == minimapWin;
+
+    private static bool IsMinimapTopAtPointer()
+        => _s.MinimapWin != null
+           && RustHost.UiMouseState(out int mx, out int my)
+           && IsMinimapTopAt(
+               _s.MinimapWin, mx, my,
+               UiInputService.NuiCovers(mx, my),
+               RustHost.UiVanillaGuiAt(1) != IntPtr.Zero,
+               RustHost.UiVanillaRadialOpen());
+
+    private static void CreateWindows()
+    {
+        _s.MinimapWin = NewMinimapWindow(
+            CanInteractMinimap,
+            drawContent: DrawMinimap,
+            drawOver: DrawMinimapTip,
+            onMouseButton: (down, btn, x, y) => _s.Minimap.MouseButton(_s.Model, down, btn, x, y, GetModState(), UiHost.Clicks),
+            onMouseMotion: (x, y) =>
+            {
+                if (!CanInteractMinimap()) return false;
+                if (!_s.Minimap.Grabbing && UiHost.HitTest(x, y) is var top && top != _s.MinimapWin)
+                {
+                    if (_s.Minimap.Hovered) _s.Minimap.ClearHover(immediate: top != null);
+                    return false;
+                }
+                return _s.Minimap.MouseMove(_s.Model, x, y, _s.Vw, _s.Vh, GetModState(), NowSec());
+            },
+            onMouseWheel: dy => CanInteractMinimap() && IsMinimapTopAtPointer() && _s.Minimap.MouseWheel(_s.Model, dy),
+            hitTest: (px, py) => CanInteractMinimap() && _s.Minimap.Contains(px, py, GetModState()),
+            onFocusLost: () => _s.Minimap.CancelDrags());
 
         _s.FullWin = new Window(0, 0, 0, 0)
         {
+            StandsFor = GuiPanel.Minimap,
+            PanelTarget = MapPanelTarget,
+            ServerOpened = FullOpenedByServer,
+            OnPanelDisabled = OnMapPanelDisabled,
             Focusable = false,
             CapturesPointer = true,
+            RaiseOnPress = true,
             DropUnderGui = Native.ModalPanelUp,
             RaiseAboveNui = static () => MapKnobs.AboveNui.V,
             DrawContent = DrawFullMap,
@@ -352,6 +415,8 @@ public sealed unsafe class MapService : IExtenderService
             OnMouseMotion = (x, y) => _s.Full.Open && !Native.ModalPanelUp() && _s.Full.MouseMove(_s.Model, x, y, _s.Vw, _s.Vh, _s.FullSmall ?? _s.Small),
             OnMouseWheel = dy => _s.Full.Open && !Native.ModalPanelUp() && _s.Full.MouseWheel(_s.Model, dy),
             OnKey = (k, m) => _s.Full.Open && !Native.ModalPanelUp() && _s.Full.Key(_s.Model, k, m),
+            OnEscape = () => _s.Full.Open && !Native.ModalPanelUp() && _s.Full.Escape(),
+            OnFocusLost = () => _s.Full.CancelDrags(),
             OnText = p => { _s.Full.Type(Marshal.PtrToStringUTF8(p) ?? ""); },
             HitTestOverride = (px, py) => _s.Full.Contains(px, py) && !Native.ModalPanelUp(),
             EscArea = () => _s.Full.Open ? (_s.Full.X, _s.Full.Y, _s.Full.W, _s.Full.H) : null,
@@ -359,6 +424,10 @@ public sealed unsafe class MapService : IExtenderService
 
         _s.CtxWin = new Window(0, 0, 0, 0)
         {
+            StandsFor = GuiPanel.Minimap,
+            PanelTarget = MapPanelTarget,
+            ServerOpened = FullOpenedByServer,
+            OnPanelDisabled = OnMapPanelDisabled,
             Layer = UiLayer.Popup,
             Focusable = false,
             CapturesPointer = true,
@@ -367,12 +436,16 @@ public sealed unsafe class MapService : IExtenderService
             OnMouseButton = (down, btn, x, y) => !Native.ModalPanelUp() && _s.CtxMenu.MouseButton(down, btn, x, y),
             OnMouseMotion = (x, y) => !Native.ModalPanelUp() && _s.CtxMenu.MouseMove(x, y),
             OnMouseWheel = dy => !Native.ModalPanelUp() && _s.CtxMenu.MouseWheel(dy),
-            OnKey = (k, m) => !Native.ModalPanelUp() && _s.CtxMenu.Key(k),
+            OnKey = (k, m) => !Native.ModalPanelUp() && _s.CtxMenu.Key(k, m),
             HitTestOverride = (px, py) => _s.CtxMenu.Open && !Native.ModalPanelUp(),
         };
 
         _s.EditorWin = new Window(0, 0, 0, 0)
         {
+            StandsFor = GuiPanel.Minimap,
+            PanelTarget = MapPanelTarget,
+            ServerOpened = FullOpenedByServer,
+            OnPanelDisabled = OnMapPanelDisabled,
             Layer = UiLayer.Popup,
             Focusable = true,
             CapturesPointer = true,
@@ -382,16 +455,23 @@ public sealed unsafe class MapService : IExtenderService
             OnMouseMotion = (x, y) => _s.Editor.Open && !Native.ModalPanelUp() && _s.Editor.MouseMove(x, y, _s.FullSmall ?? _s.Small),
             OnMouseWheel = dy => _s.Editor.Open && !Native.ModalPanelUp() && _s.Editor.MouseWheel(dy, _s.FullSmall ?? _s.Small),
             OnKey = (k, m) => _s.Editor.Open && !Native.ModalPanelUp() && _s.Editor.Key(k, m, _s.FullSmall ?? _s.Small),
+            OnEscape = () => _s.Editor.Open && !Native.ModalPanelUp() && _s.Editor.Escape(),
+            OnFocusLost = () => _s.Editor.CancelPointer(),
             OnText = p => { _s.Editor.Type(Marshal.PtrToStringUTF8(p) ?? ""); },
             HitTestOverride = (px, py) => _s.Editor.Contains(px, py) && !Native.ModalPanelUp(),
         };
+
+        // The map's own snap slots, which every other window's drag pulls against.
+        WindowSnap.Register(WindowSnap.Order.Minimap, MinimapSnapRectOut);
+        WindowSnap.Register(WindowSnap.Order.FullMap, FullSnapRectOut);
     }
 
     // ---- Draw passes ----
 
     /// <summary>True when the persistent HUD minimap should paint. Intentionally omits
-    /// <see cref="Native.ModalPanelUp"/>: <see cref="Window.DropUnderGui"/> moves <c>MinimapWin</c>
-    /// to <see cref="UiLayer.UnderGui"/> so vanilla radials and modals draw over it without hiding it.</summary>
+    /// <see cref="Native.ModalPanelUp"/>: <c>MinimapWin</c> permanently lives in
+    /// <see cref="UiLayer.UnderGui"/> so native GUI panels, CX panels, NUI windows, and vanilla radials
+    /// always draw over it without hiding it.</summary>
     internal static bool ShouldShowMinimap(bool ready, bool enabled, bool minimapOn, bool inGame, bool hudToggledOff)
         => RustHost.MapShouldShowMinimap(ready, enabled, minimapOn, inGame, hudToggledOff);
 
@@ -447,7 +527,8 @@ public sealed unsafe class MapService : IExtenderService
         double nowSec = NowSec();
         EnsureFreshSnapshot(nowSec);
         if (!CanShowMinimap()) return;
-        if (Native.ModalPanelUp()) _s.Minimap.CancelDrags();
+        if (Native.ModalPanelUp() || RustHost.UiVanillaRadialOpen()) _s.Minimap.CancelDrags();
+        else if (_s.Minimap.Hovered && !_s.Minimap.Grabbing && !IsMinimapTopAtPointer()) _s.Minimap.ClearHover(immediate: true);
         if (!EnsureFacesAndLayout()) return;
 
         Skin? skin = _s.MinimapSkin.Begin(_s.Log);
@@ -478,11 +559,6 @@ public sealed unsafe class MapService : IExtenderService
         if (Native.ModalPanelUp()) _s.Full.CancelDrags();
         double nowSec = NowSec();
         EnsureFreshSnapshot(nowSec);
-        if (!_s.FullOpenedByPopup && _s.Model.IsMapDisabled(_s.Model.Snap.AreaId))
-        {
-            CloseFullMap(notify: false);
-            return;
-        }
         if (_s.Full.SearchFocused && UiHost.Focused != null && UiHost.Focused != _s.FullWin)
             _s.Full.ClearSearchFocus();
         if (!EnsureFacesAndLayout()) return;
@@ -766,11 +842,8 @@ public sealed unsafe class MapService : IExtenderService
             if (!MapKnobs.Enabled.V) return "Enable map.enabled first (/map enabled on).";
             EnsureFreshSnapshot(NowSec());
             if (!_s.Model.Snap.Valid) return "Not in an area.";
-            if (_s.Model.IsMapDisabled(_s.Model.Snap.AreaId))
-            {
-                MapNative.NotifyDisabledOpenAttempt(_s.Model.Snap.GuiPtr);
+            if (GuiPanels.RefuseOpen(GuiPanel.Minimap, MapModel.MapPanelTarget(_s.Model.Snap.AreaId)))
                 return "Area map is disabled here by the server.";
-            }
             string text = args.Trim();
             if (text.Length == 0)
             {
@@ -806,7 +879,7 @@ public sealed unsafe class MapService : IExtenderService
     {
         if (_s.LastSnapSec >= 0.0 && nowSec - _s.LastSnapSec < 0.001) return;
         _s.LastSnapSec = nowSec;
-        MapNative.FillSnapshot(_s.Model.Snap, nowSec, scanTransitions: MapKnobs.Transitions.V);
+        MapNative.FillSnapshot(_s.Model.Snap, nowSec);
         _s.Model.Tick(nowSec);
     }
 

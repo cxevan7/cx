@@ -11,7 +11,9 @@ use cx_host::services::camera::service as camera;
 use cx_host::services::camera::service::{CameraPeriodStats, CameraReportStats};
 use cx_host::services::camera::bridge as camera_bridge;
 use cx_host::services::camera::bridge::{CameraUiBridgeConfig};
-use cx_host::services::camera::free_cam::{self, FreeCamStats, FreeCamToggleResult, NoticeCb};
+use cx_host::services::camera::free_cam::{
+    self, FreeCamStats, FreeCamToggleResult, NoticeCb, ToggleCb,
+};
 use cx_host::services::camera::head_track::{self, DbAimCb, DbApplyAimCb, HeadRigLookupCb, HeadTrackStats};
 use cx_host::services::hotkeys::input as hotkey_input;
 use cx_host::services::world::interact::{self, AreaLoadedCb, InteractInitResult, KeyDownCb, KeyUpCb};
@@ -287,15 +289,17 @@ pub unsafe extern "C" fn cxrs_camera_take_period(offset_on: u8, out: *mut Camera
     }
 }
 
-// ---- FreeCameraService ----
+// ---- PhotoModeService (photo mode's camera, formerly the free camera) ----
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cxrs_free_cam_init(
     hooks: *mut HookManager,
     frames: *mut FrameHost,
     notice_cb: usize,
+    toggle_cb: usize,
 ) -> u8 {
     free_cam::set_notice_cb(unsafe { opt_fn::<NoticeCb>(notice_cb) });
+    free_cam::set_toggle_cb(unsafe { opt_fn::<ToggleCb>(toggle_cb) });
     u8::from(unsafe { with_ffi_host_ctx(hooks, frames, free_cam::init) }.unwrap_or(false))
 }
 
@@ -310,6 +314,40 @@ pub unsafe extern "C" fn cxrs_free_cam_toggle(out: *mut FreeCamToggleResult) {
     if !out.is_null() {
         unsafe { *out = r };
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_free_cam_set_toggle_key(code: i32) {
+    free_cam::set_toggle_key(code);
+}
+
+/// Binds `photo.panelkey`, the key that hides the photo mode toolset; 0 unbinds it.
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_free_cam_set_panel_key(code: i32) {
+    free_cam::set_panel_key(code);
+}
+
+/// Binds `photo.playkey`, the key that plays and pauses the sky animation; 0 unbinds it.
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_free_cam_set_play_key(code: i32) {
+    free_cam::set_play_key(code);
+}
+
+/// 1 while photo mode is on and its toolset is not hidden.
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_free_cam_panel_shown() -> u8 {
+    u8::from(free_cam::panel_shown())
+}
+
+/// Hides (1) or shows (0) the photo mode toolset; the next entry shows it again.
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_free_cam_set_panel_hidden(hidden: u8) {
+    free_cam::set_panel_hidden(hidden != 0);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_free_cam_set_flight_keys(up: i32, down: i32, roll_l: i32, roll_r: i32) {
+    free_cam::set_flight_keys(up, down, roll_l, roll_r);
 }
 
 #[unsafe(no_mangle)]
@@ -890,6 +928,8 @@ mod tests {
             let mut fc_tog = FreeCamToggleResult::default();
             cxrs_free_cam_toggle(&mut fc_tog);
             assert_eq!(fc_tog.outcome, 2);
+            cxrs_free_cam_set_flight_keys(b' ' as i32, b'c' as i32, b'z' as i32, b'x' as i32);
+            free_cam::reset_for_test();
             cxrs_free_cam_enabled_changed();
             assert_eq!(cxrs_free_cam_wrap(370.0), 10.0);
 

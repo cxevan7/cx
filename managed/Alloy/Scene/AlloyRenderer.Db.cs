@@ -21,9 +21,142 @@ public sealed unsafe partial class AlloyRenderer
     /// <summary>The slot's interned <see cref="DrawRecipe"/> -- the stable half the engine path re-read off
     /// <c>Part</c>/<c>MdlNode</c>/<c>Material</c>/<c>VertexPrimitive</c> every frame.</summary>
     internal static readonly int[] _oDbRecipe = Minus1(new int[MaxOwned]);
+    private sealed class PlayerLodState { public int PlayerRoot; }
+    private static readonly PlayerLodState _playerLod = new();
+
+    /// <summary>Reset cached player root object index on area transitions.</summary>
+    internal static void ResetPlayerRoot() => _playerLod.PlayerRoot = 0;
+
+    /// <summary>Override cached player root object index for off-device self-checks.</summary>
+    internal static void SetPlayerRootForCheck(int rootObj) => _playerLod.PlayerRoot = rootObj;
+
+    private static int ResolvePlayerRoot()
+    {
+        if (!SceneDb.Scenes.Valid(_dbPassScene) || !SceneDb.SceneIsWorld[_dbPassScene.Index])
+            return 0;
+        uint sceneVal = _dbPassScene.Value;
+        IntPtr me = CX.Services.Camera.CameraService.PlayerCreature();
+        if (me != IntPtr.Zero)
+        {
+            IntPtr body = new CNWCCreature(me).GetModel(0xff, 1);
+            if (body != IntPtr.Zero)
+            {
+                DbId id = Seam.Facade.ObjectId(body);
+                if (SceneDb.Objects.Valid(id))
+                {
+                    DbId root = SceneDb.ObjRunRoot[id.Index];
+                    int idx = SceneDb.Objects.Valid(root) ? root.Index : id.Index;
+                    if (SceneDb.ObjScene[idx].Value == sceneVal || SceneDb.ObjScene[id.Index].Value == sceneVal)
+                        return idx;
+                }
+            }
+        }
+        DbId cam = SceneInputs.DbWorldCamera;
+        if (SceneDb.Cameras.Valid(cam))
+        {
+            DbId follow = SceneDb.CamFollow[cam.Index];
+            if (SceneDb.Objects.Valid(follow))
+            {
+                DbId root = SceneDb.ObjRunRoot[follow.Index];
+                int idx = SceneDb.Objects.Valid(root) ? root.Index : follow.Index;
+                if (SceneDb.ObjScene[idx].Value == sceneVal || SceneDb.ObjScene[follow.Index].Value == sceneVal)
+                    return idx;
+            }
+        }
+        int rateRoot = DbAnim.RatePlayerRoot;
+        if (rateRoot > 0 && SceneDb.Objects.LiveAt(rateRoot))
+        {
+            DbId root = SceneDb.ObjRunRoot[rateRoot];
+            int idx = SceneDb.Objects.Valid(root) ? root.Index : rateRoot;
+            if (SceneDb.ObjScene[idx].Value == sceneVal || SceneDb.ObjScene[rateRoot].Value == sceneVal)
+                return idx;
+        }
+        return 0;
+    }
+
+    private static void RefreshPlayerRoot()
+    {
+        int cur = ResolvePlayerRoot();
+        int prev = _playerLod.PlayerRoot;
+        _playerLod.PlayerRoot = cur;
+        if (cur == prev) return;
+        bool changed = false;
+        for (int i = 0; i < _ownCount; i++)
+        {
+            if (!DbSlot(i) || _dSph[i].Radius >= NeverCull) continue;
+            float want = CullBoxFlags(i, _dSph[i].Radius);
+            if (_dBox[i].Max.W == want) continue;
+            _dBox[i].Max.W = want;
+            MarkSphereDirty(i);
+            changed = true;
+        }
+        if (changed)
+        {
+            CasterPass.ListChanged();
+            CasterPass.ShadowInvalidate();
+        }
+    }
+
+    /// <summary>Classify whether DB slot <paramref name="i"/> belongs to a character (creature or attached gear)
+    /// and/or to the local player character.</summary>
+    internal static void ClassifySlotCharacter(int i, out bool isChar, out bool isPlayer)
+    {
+        isChar = false;
+        isPlayer = false;
+        if (!DbSlot(i)) return;
+        int part = _oDbPart[i];
+        if ((uint)part >= (uint)SceneDb.MaxParts) return;
+        DbId o = SceneDb.PartObj[part];
+        if (!SceneDb.Objects.Valid(o)) return;
+        int playerRoot = _playerLod.PlayerRoot;
+        DbId runRoot = SceneDb.ObjRunRoot[o.Index];
+        if (SceneDb.Objects.Valid(runRoot))
+        {
+            int ri = runRoot.Index;
+            if (playerRoot > 0 && ri == playerRoot)
+            {
+                isChar = true;
+                isPlayer = true;
+                return;
+            }
+            if ((SceneDb.ObjFlags[ri] & ObjFlag.Creature) != 0
+                || (SceneDb.ObjSeamFlags[ri] & (uint)SeamFlag.Character) != 0)
+                isChar = true;
+        }
+        for (int hop = 0; hop < 8 && SceneDb.Objects.Valid(o); hop++)
+        {
+            int oi = o.Index;
+            if (playerRoot > 0 && oi == playerRoot)
+            {
+                isChar = true;
+                isPlayer = true;
+                return;
+            }
+            if ((SceneDb.ObjFlags[oi] & ObjFlag.Creature) != 0
+                || (SceneDb.ObjSeamFlags[oi] & (uint)SeamFlag.Character) != 0)
+                isChar = true;
+            o = SceneDb.ObjAttachTo[oi];
+        }
+    }
+
+    /// <summary>Encoded <see cref="CullBox.Max"/> W tag bits for DB slot <paramref name="i"/>.</summary>
+    internal static float CullBoxFlags(int i, float rad)
+    {
+        ClassifySlotCharacter(i, out bool isChar, out bool isPlayer);
+        bool isSmall = !isChar && SmallPropFlag(i, rad) > 0.5f;
+        return RustHost.P19AsyncLodBoxFlags(isChar, isPlayer, isSmall);
+    }
+
+    private static bool DbCharacterFullDetail(int slot)
+    {
+        ClassifySlotCharacter(slot, out bool isChar, out bool isPlayer);
+        return isChar && (!Lod.Chars.V || (Lod.PlayerFull.V && isPlayer));
+    }
+
     /// <summary>Per-record tight world AABBs and cull tags (<c>CxCullBox</c>, binding 15), parallel to
     /// <see cref="_dSph"/>: <c>Min.xyz..Max.xyz</c> is the tight world box, <c>Min.W</c> is the encoded HLOD
-    /// chunk-switch tag (<see cref="CullPass.EncodeHlod"/>), and <c>Max.W</c> is <c>1f</c> for small clutter props.</summary>
+    /// chunk-switch tag (<see cref="CullPass.EncodeHlod"/>), and <c>Max.W</c> carries cull tag bits
+    /// (<see cref="CullPass.BoxFlagSmallProp"/>, <see cref="CullPass.BoxFlagCharacter"/>, <see cref="CullPass.BoxFlagPlayer"/>).</summary>
     private static readonly CullBox[] _dBox = new CullBox[MaxRecords];
 
     /// <summary>Stamp slot <paramref name="slot"/>'s HLOD chunk-switch tag (<see cref="CullPass.EncodeHlod"/>)
@@ -122,6 +255,7 @@ public sealed unsafe partial class AlloyRenderer
     /// (refreshing only radix order and visible-set class ranges).</summary>
     private sealed class GridOrderState
     {
+        public long Enclosed;
         public int GridGen = 1;
         public int OrderGridGen;
         public int DynGen = 1;
@@ -146,6 +280,35 @@ public sealed unsafe partial class AlloyRenderer
         DbId o = SceneDb.PartObj[_oDbPart[i]];
         return SceneDb.Objects.Valid(o) && SceneDb.ObjSeamLodModel1[o.Index] != null;
     }
+
+    /// <summary>Triangles past which a tile part that is not itself a flat sheet keeps its generated levels beside a
+    /// ground sheet: the ground a road lies on measured 50 to 300 triangles in the tilesets surveyed, and a tree or a
+    /// building standing in the same tile is far past it and is no surface a sheet lies on.</summary>
+    internal const int DecalGroundMaxTris = 512;
+
+    /// <summary>Is this DB slot ground a tileset's road or splotch sheet may lie on? A part of a tile whose model
+    /// carries a ground sheet (<see cref="DrawRecipe.CarriesGroundSheet"/>), flat itself or small enough to be the
+    /// ground (<see cref="DecalGroundMaxTris"/>). Such a part draws its authored triangles at every distance and joins
+    /// no <see cref="TileHlod"/> proxy: a simplified run lifts the ground centimetres over a sheet authored 1 cm above
+    /// it (35 mm at level 1 and 68 mm at level 2 on a measured road tile), and the buried sheet reads as holes in the
+    /// road that open as the camera pulls back. Asked of the model, not of the slots seated so far, so a ground part
+    /// staged before its sheet answers the same.</summary>
+    internal static bool DbDecalGround(int i)
+    {
+        if (!DbSlot(i)) return false;
+        int part = _oDbPart[i], recipe = _oDbRecipe[i];
+        DbId o = SceneDb.PartObj[part];
+        if (recipe < 0 || !SceneDb.Objects.Valid(o) || (SceneDb.ObjFlags[o.Index] & ObjFlag.Tile) == 0) return false;
+        Mdl.ModelDef? model = SceneDb.PartModel[part] ?? SceneDb.ObjModel[o.Index];
+        if (model == null || !DrawRecipe.CarriesGroundSheet(model)) return false;
+        if ((DrawRecipe.Flags(recipe) & RecipeFlag.Wash) != 0) return true;
+        Mdl.MeshDef? mesh = DrawRecipe.Mesh(recipe);
+        return mesh == null || mesh.Indices.Length / 3 <= DecalGroundMaxTris;
+    }
+
+    /// <summary>Does this DB slot draw its base run at every distance in the colour passes? A model that ships its own
+    /// <c>.lod</c> (<see cref="DbAuthoredLod"/>), or ground a decal sheet lies on (<see cref="DbDecalGround"/>).</summary>
+    internal static bool DbBaseRunOnly(int i) => DbAuthoredLod(i) || DbDecalGround(i);
 
     /// <summary>May the lightmap bake take this DB slot? Lit, still geometry of a Static object (a tile or a
     /// Static placeable) and nothing else -- a baked mover would keep the light of wherever it stood when it
@@ -208,11 +371,38 @@ public sealed unsafe partial class AlloyRenderer
     /// interior, blended rest -- but kept at its depth and under its test.</summary>
     internal const byte WashBody = 3;
 
+    /// <summary>Not a wash: a stock-shader, bare-matte soft-alpha blended body (tree crowns, bushes) whose OIT
+    /// accumulation writes weighted material inputs per layer and lights the average surface once per pixel
+    /// (<c>light.oitfoliage</c>); its solid interior (&gt;= 0.99) splits like <see cref="WashBody"/>.</summary>
+    internal const byte WashFoliage = 4;
+
     /// <summary>Is an <c>_oWash</c> value a wash, pulled toward the eye and maybe drawn without the depth test?</summary>
     internal static bool WashPulls(byte wash) => wash is WashWhole or WashSplit;
 
     /// <summary>Does an <c>_oWash</c> value draw its fully covered texels solid ahead of a blended rest?</summary>
-    internal static bool WashSplits(byte wash) => wash is WashSplit or WashBody;
+    internal static bool WashSplits(byte wash) => wash is WashSplit or WashBody or WashFoliage;
+
+    /// <summary>Slot-mask bits that keep a soft-alpha blended body on the forward <c>LitBlended</c> path instead of
+    /// <see cref="WashFoliage"/>: spec, rough, height, illum, env, AO, no-shadow, and rain-wetness opt-out. Normal
+    /// maps (<c>1 &lt;&lt; 0</c>) stay eligible.</summary>
+    private const int FoliageDisallowBits = (1 << 1) | (1 << 2) | (1 << 3) | IllumBit | (1 << 6) | AoBit | NoShadowBit | NoWetBit;
+
+    /// <summary>May a split blended body accumulate material inputs in OIT and light once per pixel? Stock-shader,
+    /// lit, textured, non-PLT, non-env, non-emissive, bare-matte soft-alpha bodies with matching ambient/diffuse and
+    /// standard SrcAlpha/OneMinusSrcAlpha blending.</summary>
+    internal static bool FoliageOitEligible(bool lit, bool hasTex, bool plt, bool softAlpha, bool env, int feat,
+                                            int src, int dst, int slots, in ParamRow p,
+                                            in Vector3 amb, in Vector3 dif, in Vector3 emi)
+        => lit && hasTex && !plt && softAlpha && !env
+           && !ShaderFeatures.IsContent(feat)
+           && src == DrawRecipe.BlendSrcAlpha && dst == DrawRecipe.BlendInvSrcAlpha
+           && ((slots | p.SlotFlags) & FoliageDisallowBits) == 0
+           && p.Specularity <= 0f && p.Roughness <= 0f && p.Metallicness <= 0f && p.CustomDeclared <= 0f
+           && p.Ext.Ext0.X < 0f && p.Ext.Ext0.Y < 0f && p.Ext.Ext0.Z <= 0f
+           && p.Ext.Ext1.X <= 0f && p.Ext.Ext1.Y <= 0f && p.Ext.Ext1.Z <= 0f
+           && !p.Orm
+           && emi == Vector3.Zero
+           && Vector3.DistanceSquared(amb, dif) <= 1e-4f;
 
     /// <summary>Does a blended body that is no wash or decal draw its fully covered texels solid, deferred-lit and writing
     /// depth? A palette part wearing a graded colour does, and so does a texture whose own alpha blends it (vanilla's
@@ -228,16 +418,27 @@ public sealed unsafe partial class AlloyRenderer
         => cls == (byte)AlloyClass.Blended && !altersAlpha && !WashPulls(wash)
            && Issue.SplitsSolid(wash, twin, decal: false, src, dst);
 
-    /// <summary>The <c>_oWash</c> a slot takes: <see cref="DbWashMode"/>'s, or <see cref="WashBody"/> where
-    /// <see cref="BodySplits"/> says so.</summary>
+    /// <summary>The <c>_oWash</c> a slot takes: <see cref="DbWashMode"/>'s, <see cref="WashFoliage"/> for
+    /// deferred-OIT-eligible matte soft-alpha bodies, or <see cref="WashBody"/> where <see cref="BodySplits"/> says so.</summary>
     private static byte DbWashOf(int part, int recipe, bool washes, byte cls, bool decal)
     {
         byte w = DbWashMode(washes, cls, decal);
         if (w != 0 || decal || cls != (byte)AlloyClass.Blended) return w;
         TexId diffuse = DbTexOf(part, recipe, 0);
-        bool soft = (DrawRecipe.Flags(recipe) & RecipeFlag.SoftAlpha) != 0;
-        return BodySplits(TexRegistry.KindOf(diffuse) == TexKind.Plt, soft, DbEnvMapped(part, diffuse),
-                          ContentPrograms.MayAlterAlpha(DrawRecipe.Feat(recipe))) ? WashBody : w;
+        bool plt = TexRegistry.KindOf(diffuse) == TexKind.Plt;
+        RecipeFlag rf = DrawRecipe.Flags(recipe);
+        bool soft = (rf & RecipeFlag.SoftAlpha) != 0;
+        bool env = DbEnvMapped(part, diffuse);
+        int feat = DrawRecipe.Feat(recipe);
+        if (!BodySplits(plt, soft, env, ContentPrograms.MayAlterAlpha(feat))) return w;
+        ParamRow p = DrawRecipe.Params(recipe);
+        Vector4 a4 = DrawRecipe.Ambient(recipe), d4 = DrawRecipe.Diffuse(recipe);
+        DbId po = SceneDb.PartObj[part];
+        Vector3 emi = SceneDb.PartSelfIllum[part] + (SceneDb.Objects.Valid(po) ? Highlight.DrawEmissive(po.Index) : Vector3.Zero);
+        return FoliageOitEligible((rf & RecipeFlag.Lit) != 0, !diffuse.IsNull, plt, soft, env, feat,
+                                  DrawRecipe.Src(recipe), DrawRecipe.Dst(recipe), DrawRecipe.Slots(recipe),
+                                  in p, new Vector3(a4.X, a4.Y, a4.Z), new Vector3(d4.X, d4.Y, d4.Z), in emi)
+             ? WashFoliage : WashBody;
     }
 
     /// <summary>Derive the decal, class and wash routing for a DB part from its recipe and effective material flags.</summary>
@@ -493,10 +694,10 @@ public sealed unsafe partial class AlloyRenderer
             DbRouteOf(part, recipe, rf, of, _oLit[i], slotFlags, footprints, out byte decal, out byte cls, out byte wash, out bool env);
             if (_oDecal[i] != decal || _oCls[i] != cls || _oWash[i] != wash)
             {
-                bool clsMoved = _oCls[i] != cls;
+                bool castMoved = _oCls[i] != cls || _oDecal[i] != decal;
                 _oDecal[i] = decal; _oCls[i] = cls; _oWash[i] = wash;
                 if (wash != 0) DbNoteWash(recipe, rf, of, _oLit[i], cls, decal, wash, env, slotFlags, footprints);
-                if (clsMoved) { DbSyncCastOk(i); CasterGen++; CasterPass.ListChanged(); }
+                if (castMoved) { DbSyncCastOk(i); CasterGen++; CasterPass.ListChanged(); }
                 if (!IsMover(i)) InvalidateStaticOrder();
                 DbSetGen++;
                 routeMoved = true;
@@ -700,10 +901,11 @@ public sealed unsafe partial class AlloyRenderer
             return false;
         }
         byte oldCls = _oCls[i];
+        byte oldDecal = _oDecal[i];
         bool oldA2c = _oA2c[i];
         bool oldLit = _oLit[i];
         bool isContent = ShaderFeatures.IsContent(DrawRecipe.Feat(recipe));
-        bool casterFactsMoved = oldCls != cls || oldA2c != a2c || oldLit != lit || isContent;
+        bool casterFactsMoved = oldCls != cls || oldDecal != decal || oldA2c != a2c || oldLit != lit || isContent;
         bool oldCastOk = _castOk[i], oldCastFaded = _castFaded[i];
         bool oldCover = oldCls == (byte)AlloyClass.Cutout && oldA2c;
         bool newCover = cls == (byte)AlloyClass.Cutout && a2c;
@@ -892,11 +1094,11 @@ public sealed unsafe partial class AlloyRenderer
     }
 
     /// <summary>A DB caster's two coarse runs, for the staging the per-view dispatch picks a level out of.
-    /// False (and zeros) = not a DB part, or one whose model ships a <c>.lod</c>: it bakes its one range in every view.</summary>
+    /// False (and zeros) = not a DB part, one whose model ships a <c>.lod</c>, or a character held at full detail.</summary>
     internal static bool DbCasterLevels(int slot, out uint cnt1, out uint first1, out uint cnt2, out uint first2)
     {
         cnt1 = 0; first1 = 0; cnt2 = 0; first2 = 0;
-        return DbSlot(slot) && !DbAuthoredLod(slot)
+        return DbSlot(slot) && !DbAuthoredLod(slot) && !DbCharacterFullDetail(slot)
                && ArenaLevels(DrawRecipe.Range(_oDbRecipe[slot]), out cnt1, out first1, out cnt2, out first2);
     }
 
@@ -966,11 +1168,12 @@ public sealed unsafe partial class AlloyRenderer
         var f = default(RecordFrameState);
         f.HasModel = true;
         f.Model = SceneDb.PartWorld[part];
+        if (FluidWater.HasAnyBob) FluidWater.ApplyBuoyancyModel(WetRootObj(o), ref f.Model);
         // The keyhole lane is the stage's (1 = dissolving, gated on lit and feature); PartDissolve is the
         // inverse sense, and writing it here flipped every folded solid part to dissolving until the stage
         // flipped it back -- two record rewrites a fold, enough to push the frame into a whole-table upload.
         f.Dissolve = fresh ? 0f : r.Dissolve;
-        Vector4 tint = SceneDb.ObjTint[o];
+        Vector4 tint = Highlight.DrawTint(o);
         f.Lit = _oLit[i];
         float partAlpha = SceneDb.PartAlpha[part], partFade = SceneDb.PartFade[part];
         float unseenAlpha = Unseen.Alpha(o, tint.W, f.Lit);
@@ -983,7 +1186,7 @@ public sealed unsafe partial class AlloyRenderer
             Vector4 amb = DrawRecipe.Ambient(recipe), dif = DrawRecipe.Diffuse(recipe);
             f.AmbR = amb.X * tint.X; f.AmbG = amb.Y * tint.Y; f.AmbB = amb.Z * tint.Z;
             f.DifR = dif.X * tint.X; f.DifG = dif.Y * tint.Y; f.DifB = dif.Z * tint.Z;
-            Vector3 emi = SceneDb.PartSelfIllum[part] + SceneDb.ObjEmissive[o];
+            Vector3 emi = SceneDb.PartSelfIllum[part] + Highlight.DrawEmissive(o);
             f.EmiR = emi.X; f.EmiG = emi.Y; f.EmiB = emi.Z;
             int baseSlots;
             if (!fresh && _recTexStamp[i] != 0)
@@ -1004,19 +1207,20 @@ public sealed unsafe partial class AlloyRenderer
         DbId sc = SceneDb.ObjScene[o];
         bool world = SceneDb.Scenes.Valid(sc) && SceneDb.SceneIsWorld[sc.Index];
         float castAlpha = partAlpha * unseenAlpha;
-        ushort castKey = (ushort)((1 << 14)
-            | (world ? (1 << 0) : 0)
-            | ((SceneDb.ObjFlags[o] & (ObjFlag.NoShadow | ObjFlag.Sky)) == 0 ? (1 << 1) : 0)
-            | (SceneDb.ObjVisible[o] ? (1 << 2) : 0)
-            | (SceneDb.PartEnabled[part] ? (1 << 3) : 0)
-            | (!SceneDb.PartMerged[part] ? (1 << 4) : 0)
-            | (partFade < 1f ? (1 << 5) : 0)
-            | (tint.W <= 0f ? (1 << 6) : 0)
-            | ((castAlpha <= 0f ? 0 : castAlpha < 1f ? 1 : 2) << 7)
-            | (!SceneDb.LodHidden(SceneDb.PartLodTree[part], SceneDb.ObjLodShown[o]) ? (1 << 9) : 0)
-            | ((_oCls[i] & 7) << 10)
-            | (_oBone[i] >= 0 ? (1 << 13) : 0)
-            | (_oCls[i] == (byte)AlloyClass.Blended && _oBone[i] >= 0 && CasterContentFeature(i, blended: true) != 0 ? (1 << 15) : 0));
+        uint castKey = (1u << 14)
+            | (world ? (1u << 0) : 0u)
+            | ((SceneDb.ObjFlags[o] & (ObjFlag.NoShadow | ObjFlag.Sky)) == 0 ? (1u << 1) : 0u)
+            | (SceneDb.ObjVisible[o] ? (1u << 2) : 0u)
+            | (SceneDb.PartEnabled[part] ? (1u << 3) : 0u)
+            | (!SceneDb.PartMerged[part] ? (1u << 4) : 0u)
+            | (partFade < 1f ? (1u << 5) : 0u)
+            | (tint.W <= 0f ? (1u << 6) : 0u)
+            | ((uint)(castAlpha <= 0f ? 0 : castAlpha < 1f ? 1 : 2) << 7)
+            | (!SceneDb.LodHidden(SceneDb.PartLodTree[part], SceneDb.ObjLodShown[o]) ? (1u << 9) : 0u)
+            | ((uint)(_oCls[i] & 7) << 10)
+            | (_oBone[i] >= 0 ? (1u << 13) : 0u)
+            | (_oCls[i] == (byte)AlloyClass.Blended && _oBone[i] >= 0 && CasterContentFeature(i, blended: true) != 0 ? (1u << 15) : 0u)
+            | (_oDecal[i] != 0 ? (1u << 16) : 0u);
         bool castChanged = fresh || _sphDirty.CastKey[i] != castKey;
 
         float prevExt2Y = r.Ext.Ext2.Y;
@@ -1040,7 +1244,7 @@ public sealed unsafe partial class AlloyRenderer
         bool roll = _gate[i].RecFrame != _frameSeq;
         bool moved = WritePerFrame(ref r, in f, roll: roll, fresh: fresh);
         if (fresh || moved || revealMoved || wetMoved || leafMoved) MarkRecordDirty(i);
-        if (casterMoved || enrolledNew) _recMovedAt[i] = _frameSeq;
+        StampCasterMove(i, in f.Model, casterMoved, moverMoved, enrolledNew);
         if (moverMoved) _mvMovedAt[i] = _frameSeq;
         _gate[i].RecGen = _recEpoch; _gate[i].RecEnroll = _gate[i].EnrollGen; _gate[i].RecFrame = _frameSeq;
         if (fresh || casterMoved || moverMoved) DbWriteSphere(i, in f);
@@ -1076,6 +1280,10 @@ public sealed unsafe partial class AlloyRenderer
         faded = castAlpha < 1f && _oCls[i] <= (byte)AlloyClass.Cutout;
         if (fading || tint.W <= 0f || castAlpha <= 0f) return false;
         if (SceneDb.LodHidden(SceneDb.PartLodTree[part], SceneDb.ObjLodShown[o])) return false;
+        // Ground decals (roads, splotches, dirt/shadow overlays) decorate opaque terrain that already casts; on
+        // sloped tiles opposite quad diagonals lift the sheet centimetres above the ground, so admitting it casts a
+        // shadow onto the very terrain it sits on.
+        if (_oDecal[i] != 0) return false;
         return _oCls[i] <= (byte)AlloyClass.Cutout
             || (_oCls[i] == (byte)AlloyClass.Blended && (_oBone[i] < 0 || CasterContentFeature(i, blended: true) != 0));
     }
@@ -1169,16 +1377,16 @@ public sealed unsafe partial class AlloyRenderer
         }
         else
         {
-            float smallFlag = SmallPropFlag(i, rad);
+            float boxFlags = CullBoxFlags(i, rad);
             if (cb.Min.X > cb.Max.X && HasBox(in _oBox[i]))
             {
                 ref Box ob = ref _oBox[i];
                 cb.Min = new Vector4(ob.Min, hlodW);
-                cb.Max = new Vector4(ob.Max, smallFlag);
+                cb.Max = new Vector4(ob.Max, boxFlags);
             }
             else
             {
-                cb.Max.W = smallFlag;
+                cb.Max.W = boxFlags;
             }
         }
         // The caster sphere is the same bound, GEOMETRIC even for the exempted kinds, with a skinned part's
@@ -1229,7 +1437,7 @@ public sealed unsafe partial class AlloyRenderer
         public readonly int[] Cast = new int[Cap];
         public int CastN;
         public bool CastFull = true;
-        public readonly ushort[] CastKey = new ushort[MaxOwned];
+        public readonly uint[] CastKey = new uint[MaxOwned];
     }
 
     private static readonly SphereDirtyState _sphDirty = new();

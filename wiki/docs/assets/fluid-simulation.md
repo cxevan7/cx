@@ -3,9 +3,11 @@
 !!! info "Good to know first"
     Requires **Alloy** (Vulkan renderer). Fluid simulation is **off by default** and replaces NWN:EE's stock water pass cleanly when toggled on — leaving custom `sample_framebuffer 2` content shaders untouched.
 
+    **A material cannot switch it on.** `cx_fluid_*` lines in an `.mtr` and rows in `cx_water.2da` only say *how* a surface is simulated; nothing is simulated until `water.fluid` is on — set by the player, by an area variable (`cx.water.fluid`), or by a server. See [Controlling fluid water per area or server](#controlling-fluid-water-per-area-or-server).
+
 **Fluid Simulation** brings GPU-driven fluid physics and modern water optics to existing NWN:EE areas under Alloy.
 
-Currently, **Water** is the first simulated fluid type. Additional opt-in fluid types (such as ground blood splatters and viscous pools) are planned on top of the same GPU simulation architecture.
+Currently, **Water** is the first simulated fluid type. A water material can be made viscous, thick, or murky on its own (blood, tar, mud, oil) with the `cx_fluid_viscosity`, `cx_fluid_thickness`, and `cx_fluid_clarity` [`.mtr` parameters](#opt-in-river-and-flow-materials-mtr-fallback), and `cx_fluid_texture` makes the liquid's body the material's own diffuse texture (lava, slime, anything painted). Dedicated fluid types such as ground blood splatters are planned on top of the same GPU simulation architecture.
 
 ---
 
@@ -15,12 +17,15 @@ When **Fluid water simulation** (`water.fluid`) is enabled, Alloy replaces stock
 
 - **Wind-driven 3D ocean swells:** A dual-cascade 256×256 JONSWAP GPU FFT ocean spectrum drives real 3D wave displacement, grazing Fresnel reflections, sunlit subsurface emerald crests, and breaking whitecaps with wind-stretched foam trails. Swell height and direction follow the area's live wind automatically.
 - **Automatic basin depth & fetch detection:** A 512×512 top-down solid-and-water heightmap measures both horizontal fetch and water depth. Tight fountains, reflecting pools, and ankle-deep creeks stay flat and calm so wave troughs never expose shallow floors, while harbors and coastal seas heave freely.
-- **Interactive ripple, wake & foam clipmap:** A local 256×256 damped 2D wave simulation follows the player and reacts to wading creatures (smoothly scaling from gentle swishing when walking, to lacy wake foam and droplets when running, to surging wakes when sprinting), wall/column backwash, rain impacts, and spell shockwaves.
+- **Coupled 2D Navier-Stokes, ripple & foam clipmap:** A live 256×256 2D incompressible Navier-Stokes velocity and vorticity-confinement solver (clipped MacCormack advection + Red-Black SOR pressure projection) drives a local damped 2D ripple and advected-foam clipmap (64 m span on Low/Medium, 128 m on High, with smooth radial edge fade). Wading creatures disturb the surface rather than the current: bow ripples at a walk, a V-wake that narrows as they speed up, a thin foam collar only where a runner breaks the water (gone about a second after they pass), and arcing spray. The clipmap also reacts to wave-surge collisions against walls, quays, and pilings, waterfall plunge jets, rain impacts, and spell shockwaves — rendering multi-layered cellular sea foam that fades naturally in and out without persistent static corner buildup.
+- **Wave buoyancy & bobbing:** Swimming creatures and waterline-touching placeables (static or dynamic — never tileset geometry, doors, or VFX) ride simulated waves via a 5-point GPU wave-height and slope probe and critically damped spring-damper, configured via per-instance `CxBuoyancy` (dynamic objects), `placeables.2da` `CxBuoyancy` (`ModelName` + `LowGore`), and `cx_water.2da` `Buoyancy` zone defaults.
+- **Dry boats & ships:** A placeable whose walls close around it at the waterline stays dry inside: the sea is neither simulated nor drawn there, and spray does not pool on its deck. It needs a floor below the water or a deck no more than 2.5 m above it, and no gap in the hull at the waterline. Boats built into tiles are not covered.
+- **Waterfalls:** Automatic and opt-in (`cx_fluid_mode 4`) waterfall cascades integrate with the simulation for downward curtain flow, plunge-pool boil and radiating ripples, rock-ledge bounce spray, and spray-zone rock/creature soaking.
 - **Ballistic splashes & quay spill-over:** Breaking waves hitting quays, piers, hulls, and columns — as well as fast wading and spell impacts — launch GPU ballistic droplets and spray plumes that leave brief wet puddles when they land on decks and stone.
 - **Wave-washed ground wetness:** A persistent GPU ground-wetness clipmap tracks stone quays, riverbanks, beaches, pillars, and ship decks soaked by live wave run-up, overflow, splash droplets, foam wash, and standing puddles — visibly darkening and glossing wet ground before drying organically over 60 seconds (respecting `CX_SLOT_NOWET` opt-outs).
 - **Submersion wetness & dripping:** Creatures and objects entering water visibly darken and gloss up to their waterline, drip water droplets after stepping out (leaving subtle damp spots where drips land), and dry smoothly over 60 seconds.
 - **Underwater camera & audio:** Submerging the camera switches to volumetric underwater absorption, caustic light shafts, Snell's window refraction, a physically curved waterline when half-submerged, optional wet-lens runoff streaks (`water.wet_lens`), and smoothly muffled non-music audio.
-- **Opt-in rivers & flowing water (`.mtr`):** Module and server authors can turn any water material into a flowing river, rapids, calm pool, or forced ocean using `.mtr` parameters, with an automatic GPU 2D Laplace channel-flow solver that bends currents cleanly around river bends and obstacles.
+- **Opt-in rivers & flowing water (`cx_water.2da` and `.mtr`):** Module and server authors can configure each connected water body independently using `cx_water.2da` (preferred — works per river/pool even when tiles share one `.mtr` or texture), with `.mtr` parameters as a material-wide fallback and an automatic GPU 2D Laplace channel-flow solver that bends currents cleanly around river bends and obstacles.
 
 ### Settings (`cx.cfg` and `/settings`)
 
@@ -35,31 +40,117 @@ All fluid water settings live under **`/settings` → Graphics → Environment �
 | `water.caustics` | Underwater caustics | Slider | `1.0` (`0`–`2`, step `0.1`) | Advanced | Brightness of animated refracted light patterns on submerged riverbeds and shores (`0` = off). |
 | `water.foam` | Shore & crest foam | Slider | `1.0` (`0`–`2`, step `0.1`) | Advanced | Intensity of shoreline, obstacle, wake, river, and breaking-wave foam (`0` = off). |
 | `water.clarity` | Water clarity | Slider | `1.0` (`0.2`–`3`, step `0.1`) | Advanced | Controls Beer-Lambert absorption distance. Lower = murky swamp or river; higher = crystal-clear coastal sea. |
+| `water.area` | Water area alias | Text | `""` | ChatOnly | Optional template area resref for instanced areas (`CreateArea`/`CopyArea`, which get synthetic `nw_<n>` resrefs) so they inherit `cx_water.2da` rows. Empty uses the live area resref. |
 
 #### Quality tiers (`water.fluid_quality`)
 
-| Tier | Ripple grid | World span | Max substeps | Max splash particles | Target mesh edge |
-| --- | --- | --- | --- | --- | --- |
-| `Low` | 128×128 | 32 m | 1 | 2,048 | 0.75 m |
-| `Medium` | 256×256 | 32 m | 2 | 4,096 | 0.50 m |
-| `High` | 256×256 | 64 m | 2 | 8,192 | 0.38 m |
+| Tier | Ripple & foam grid | NS velocity grid (SOR sweeps) | World span | Max substeps | Max splash particles | Target mesh edge |
+| --- | --- | --- | --- | --- | --- | --- |
+| `Low` | 128×128 | 256×256 (6) | 64 m | 1 | 2,048 | 0.75 m |
+| `Medium` | 256×256 | 256×256 (8) | 64 m | 2 | 4,096 | 0.50 m |
+| `High` | 512×512 | 256×256 (10) | 128 m | 2 | 8,192 | 0.38 m |
 
 *(Large coastal areas automatically solve for the finest uniform mesh edge length across all water tiles within the vertex budget so adjacent tiles stay crack-free.)*
 
-### Opt-in river and flow materials (`.mtr`)
+### Per-body water overrides (`cx_water.2da`, preferred)
 
-NWN tilesets do not store river flow vectors in tile geometry, so river currents are **opt-in via `.mtr` material parameters**. CX does not ship `.mtr` overrides of its own — authors add `cx_fluid_*` parameters directly to their module, hak, or NWSync `.mtr` files. Vanilla NWN:EE ignores unknown `parameter` lines, so the same `.mtr` works cleanly on both vanilla and CX clients.
+Most NWN tilesets reuse one water material across multiple rivers, ponds, and seas in the same area, so `.mtr` files cannot tune individual rivers separately. Ship an optional **`cx_water.2da`** in your module, hak, or NWSync to override each connected body of water by area and world coordinate — with zero scripting required and no effect on vanilla clients.
+
+CX merges touching horizontal water tiles (`|ΔZ| ≤ 0.35 m`, XY gap `≤ 0.25 m`) into connected water bodies. Rows are applied in file order (later rows win).
+
+| Column | Required | Range / Values | What it does |
+| --- | --- | --- | --- |
+| `Area` | Yes | Area resref (≤ 16 chars, case-insensitive) | Area the row applies to. For instanced areas (`CreateArea`/`CopyArea`, which receive synthetic `nw_<n>` resrefs), hold `water.area=<template_resref>` via server policy. |
+| `X`, `Y` | Yes | World XY meters | Seed coordinate inside (or within 2 m of) the target water body. Use **`/alloy water`** in-game to log every body's `body`, `z`, `seed=(x,y)`, `bounds`, and claimed `row`. |
+| `Z` | No | World Z meters | Optional elevation filter (`±1.25 m`) to distinguish stacked water bodies (e.g., upper cliff pond above a lower river). |
+| `Radius` | No | `0` or meters `> 0` | `0` / `****` (default): claims the **entire connected water body** containing `(X, Y)`. `> 0`: splits locally, overriding only water tiles within `Radius` meters of `(X, Y)` (useful for a harbor mouth or fountain). |
+| `Mode` | No | `-1` (`optout`/`off`/`stock`), `0` (`auto`), `1` (`calm`), `2` (`river`), `3` (`ocean`), `4` (`waterfall`) | Overrides the body's simulation mode. `optout` / `-1` keeps stock NWN water rendering on that body. Setting `calm` or `ocean` without `FlowDeg`/`Speed` also clears any `.mtr` river flow. |
+| `FlowDeg` | No | Degrees (`0` = +X east, `90` = +Y north) | World-space flow direction (`cx_fluid_flow_space 2`). Defaults speed to `1.0` m/s if `Speed` is omitted and the tile wasn't already flowing. |
+| `Speed` | No | `0`–`8` m/s | Flow speed in m/s (overrides direction speed if paired with `FlowDeg`, or rescales existing flow if used alone). |
+| `Turbulence` | No | `0`–`2` | River surface riffle amplitude and rapids agitation. |
+| `Viscosity` | No | `0`–`1` | Overrides `cx_fluid_viscosity` for this body. |
+| `Thickness` | No | `0`–`1` | Overrides `cx_fluid_thickness` for this body. |
+| `Clarity` | No | `0.05`–`3` | Overrides `cx_fluid_clarity` for this body (a multiplier on `water.clarity`). |
+| `Texture` | No | `0`–`1` | Overrides `cx_fluid_texture` for this body. |
+| `Foam` | No | `0`–`2` | Shore, rock-collar, and rapids foam multiplier. |
+| `Buoyancy` | No | `0`–`2` (float or int) | Zone default buoyancy multiplier for placeables touching this water body (`0` pins them completely). |
+
+**Precedence:** `cx_water.2da` > `.mtr` (`cx_fluid_*`) > automatic basin detection (`auto`).
+
+#### Example `cx_water.2da`
+
+```text
+2DA V2.0
+DEFAULT: ****
+
+    Area        X      Y      Z      Radius  Mode    FlowDeg  Speed  Turbulence  Foam  Buoyancy
+0   ar_harbor   18.5   42.0   0.0    0       river   90       2.2    0.6         1.2   1.0
+1   ar_harbor   55.0   88.0   0.0    12.0    calm    ****     ****   ****        ****  0
+2   ar_harbor   18.5   42.0   6.5    ****    ocean   ****     ****   ****        ****  ****
+3   ar_harbor   90.0   15.0   0.0    0       optout  ****     ****   ****        ****  ****
+```
+
+#### Inspecting water bodies (`/alloy water`)
+
+Run **`/alloy water`** in chat (or press **water** in the `/alloy` panel) to write every connected water body in the current area to `cx.log`, including its tile count, elevation, guaranteed on-water seed `(X, Y)`, XY bounds, active `cx_water.2da` row index, mode, and zone buoyancy.
+
+### Opt-in river and flow materials (`.mtr` fallback)
+
+NWN tilesets do not store river flow vectors in tile geometry, so river currents can also be set material-wide via `.mtr` parameters as a fallback beneath `cx_water.2da`. CX does not ship `.mtr` overrides of its own — authors add `cx_fluid_*` parameters directly to their module, hak, or NWSync `.mtr` files. Vanilla NWN:EE ignores unknown `parameter` lines, so the same `.mtr` works cleanly on both vanilla and CX clients.
 
 | Parameter | Syntax / Range | Default | What it does |
 | --- | --- | --- | --- |
 | `cx_fluid_flow` | `parameter float cx_fluid_flow <dx> <dy>` or `<dx> <dy> <speed>` | `0 0 0` | Flow vector in m/s (`0`–`8` m/s). With 2 floats, vector length is speed; with 3 floats, `<dx> <dy>` is normalized and `<speed>` sets m/s. |
 | `cx_fluid_flow_space` | `parameter int cx_fluid_flow_space <0..3>` | `0` (`channel`) | `0` = automatic GPU 2D Laplace channel streamlines using `<dx> <dy>` as the global downstream bias (bends around corners with zero tile-rotation seams); `1` = mesh-local XY; `2` = fixed world XY; `3` = UV ribbon space (`dP/du`, `dP/dv`). |
-| `cx_fluid_mode` | `parameter int cx_fluid_mode <0..3>` | `0` (`auto`) | `0` = `auto` (basin-openness gated: narrow channels run river flow, river mouths blend smoothly into harbor swells, and open harbors/seas stop reading river-specific data and heave with 3D ocean waves); `1` = `calm` (flat mirror-calm pool/fountain); `2` = `river` (forces glassy flowing river everywhere regardless of basin width); `3` = `ocean` (forces full FFT ocean swells regardless of basin width). |
+| `cx_fluid_mode` | `parameter int cx_fluid_mode <-1..4>` | `0` (`auto`) | `-1` = `opt-out` (skips fluid simulation and keeps stock rendering); `0` = `auto` (basin-openness gated: narrow channels run river flow, river mouths blend smoothly into harbor swells, and open harbors/seas stop reading river-specific data and heave with 3D ocean waves); `1` = `calm` (flat mirror-calm pool/fountain); `2` = `river` (forces glassy flowing river everywhere regardless of basin width); `3` = `ocean` (forces full FFT ocean swells regardless of basin width); `4` = `waterfall` (forces waterfall curtain and plunge-pool integration). |
 | `cx_fluid_turbulence` | `parameter float cx_fluid_turbulence <0..2>` | `0.65` (with flow) / `1.0` | Scales river surface riffle amplitude and rapids agitation. |
 | `cx_fluid_foam` | `parameter float cx_fluid_foam <0..2>` | `1.0` | Multiplier on river rock-collar froth, shallow rapids foam, and waterfall cascade foam. |
+| `cx_fluid_surface` | `parameter int cx_fluid_surface <0\|1>` | `0` | `1` makes CX draw this material as a fluid surface even if it is not water in vanilla, including a material with its own `customshaderVS`/`customshaderFS`. See [Fluid surfaces that are not water in vanilla](#fluid-surfaces-that-are-not-water-in-vanilla). |
+| `cx_fluid_viscosity` | `parameter float cx_fluid_viscosity <0..1>` | `0` (water) | How syrupy this material is. Flattens swells, riffles, wakes, and fine surface chop, and removes flow foam; `1` leaves a slow, glossy, almost still surface. |
+| `cx_fluid_thickness` | `parameter float cx_fluid_thickness <0..1>` | `0` (see-through) | How much body the liquid has regardless of depth. `1` hides the bed completely and keeps a shallow pool solid right up to its edge. Unless `cx_fluid_texture` says otherwise, the body also shows the material's diffuse texture as far as it is thick. |
+| `cx_fluid_texture` | `parameter float cx_fluid_texture <0..1>` | follows `cx_fluid_thickness` | How much of the liquid's body is the material's own diffuse texture, drawn through its UVs and lit like the plain surface it is in vanilla. `0` keeps only the texture's average hue as a tint (the look of plain water); `1` draws the texture itself, leaning with the waves and drifting down the current. See [Drawing the material's own texture](#drawing-the-materials-own-texture). |
+| `cx_fluid_clarity` | `parameter float cx_fluid_clarity <0.05..3>` | `1.0` | Per-material multiplier on `water.clarity`. Lower = murkier with depth; applies on top of the player/area setting. |
 | `texture12` | `texture12 <resref>` | omitted | Optional RG flowmap texture: **R/G** = flow direction (`0.5` = zero), **B** = speed multiplier (`0.5` = 1×, `1.0` = 2×), **A** = authored extra foam mask. |
 
+#### Fluid surfaces that are not water in vanilla
+
+A material does not have to look like water in vanilla NWN:EE to be a fluid surface on CX. Vanilla ignores every `cx_fluid_*` line, so the vanilla look stays whatever the material already is:
+
+- **Stock-shader material** (no `customshaderVS`/`customshaderFS`): any `cx_fluid_*` parameter is enough. A plain textured mesh with `parameter int cx_fluid_mode 1` draws as an ordinary mesh in vanilla and as a simulated surface on CX.
+- **Material with its own shader pair**: add `parameter int cx_fluid_surface 1`. Vanilla keeps running the custom shader; CX draws the fluid surface in its place.
+
+```text
+customshaderVS vs_my_pool
+customshaderFS fs_my_pool
+parameter int cx_fluid_surface 1
+parameter int cx_fluid_mode 1
+parameter float cx_fluid_viscosity 0.9
+parameter float cx_fluid_thickness 1.0
+```
+
+The fluid surface takes its colour from the material's diffuse texture: its average hue by default, the texture itself with `cx_fluid_texture` or `cx_fluid_thickness` (see [Drawing the material's own texture](#drawing-the-materials-own-texture)). When the player has `water.fluid` off, CX draws such a material as its regular (non-simulated) water, not with the custom shader. `cx_fluid_mode -1` still opts a material out entirely. A shader pair that another material uses with `sample_framebuffer 2` keeps drawing as that hosted shader, so give a fluid surface a pair of its own or none.
+
+#### Drawing the material's own texture
+
+Plain water only borrows the average hue of its diffuse texture, the way stock NWN:EE water does. `cx_fluid_texture` makes the liquid's body the texture itself, so anything painted can be a fluid — lava, slime, a blood pool with its clots, a mosaic of oil:
+
+- The texture is drawn through the mesh's own UVs, so it sits where it sits in vanilla.
+- The liquid carries it: it leans with every wave and ripple, and on a flowing material (`cx_fluid_flow`, a `cx_water.2da` `FlowDeg`/`Speed`, a `texture12` flowmap) it drifts down the current. Upright faces such as a waterfall curtain keep it still.
+- It is lit by the sun, local lights, and ambient like an ordinary surface, with the fluid's waves, reflections, highlights, and foam on top. The material's own emissive (self-illumination) map is not applied.
+- It is the liquid's *body*, so how much of it you see is still up to `cx_fluid_thickness` and depth: on a see-through liquid the bed shows through the shallows and the texture fills in with depth; with `cx_fluid_thickness 1` it is the texture edge to edge.
+- Left out, it follows `cx_fluid_thickness`. Write `cx_fluid_texture 0` to keep a thick liquid as a flat tint.
+
 #### Example `.mtr` recipes
+
+**Lava or slime: the material's own texture, flowing, opaque, slow to heave:**
+
+```text
+parameter int cx_fluid_surface 1
+parameter float cx_fluid_flow 1.0 0.0 0.4
+parameter float cx_fluid_viscosity 0.8
+parameter float cx_fluid_thickness 1.0
+parameter float cx_fluid_texture 1.0
+```
 
 **Gentle rural or snowy stream (automatic curved channel flow):**
 
@@ -84,6 +175,20 @@ parameter float cx_fluid_foam 1.45
 parameter int cx_fluid_mode 1
 ```
 
+**Thick blood, tar, or mud pool (still, glossy, opaque, drawn with its own texture):**
+
+```text
+parameter int cx_fluid_mode 1
+parameter float cx_fluid_viscosity 0.9
+parameter float cx_fluid_thickness 1.0
+```
+
+**Murky swamp water that still ripples normally:**
+
+```text
+parameter float cx_fluid_clarity 0.35
+```
+
 **Custom river ribbon mesh with UV-aligned flow and flowmap:**
 
 ```text
@@ -96,9 +201,46 @@ parameter int cx_fluid_mode 2
 !!! tip "Shared water materials on stock and custom tilesets"
     Many stock NWN tilesets reuse one water material (such as `ttr01_water01` or `tcm02_water01`) for both narrow streams and open coastal seas. Leaving `cx_fluid_mode` at its default `0` (`auto`) lets a single `.mtr` flow as a river in narrow channels while open harbors and seas automatically ignore river-specific data and run 3D ocean swells — with a seamless estuary blend at river mouths. Use explicit `cx_fluid_mode 2` only on dedicated river materials when you want even very wide open rivers to keep flowing.
 
+### Wave buoyancy and floating placeables (`CxBuoyancy`, `placeables.2da`, `cx_water.2da`)
+
+When `water.fluid` is enabled, simulated waves gently lift and rock supported objects without altering their gameplay coordinates or walkmeshes:
+
+- **Creatures:** When baseline water elevation (`WaterZ`, independent of momentary wave height) exceeds **75%** of a creature's high-water standing height, vertical bobbing ramps smoothly from `0` to full strength at **95%**. Creatures bob strictly vertically (no pitch or roll) and are hard-clamped against the ground so wave troughs never push feet beneath the terrain (dipping below zero only by whatever clearance a swim animation lifts the mesh above ground).
+- **Placeables:** Waterline-touching static and dynamic placeables (never tileset geometry, doors, or VFX) sample a 5-point wave height and chord slope across their footprint, bobbing vertically and gently pitching/rolling (up to `±0.26 rad`) around their waterline pivot. Up to 128 objects are tracked simultaneously, prioritizing creatures over placeables.
+- **Who decides:** The server does. There is no player setting: swimming creatures bob automatically, and a placeable bobs only when the server opts it in through per-instance `CxBuoyancy`, `placeables.2da`, or `cx_water.2da` `Buoyancy`. A placeable that none of them names stays still.
+
+Buoyancy is authored in three layered places (never in `.mtr` files, so objects sharing a texture behave independently):
+
+1. **Dynamic per-instance override (NWScript, highest priority):** On dynamic placeables and creatures, call `SetMaterialShaderUniformInt(oObj, "cx", "CxBuoyancy", n)` or `SetMaterialShaderUniformVec4(oObj, "cx", "CxBuoyancy", ...)` (e.g., `Json` / `Vector(1.2, 0.0, 0.0, 0.0)`). Pass `0` to pin an instance still, `0`–`2` to scale bobbing, or `""` / reset to clear.
+    !!! warning "NWN:EE parameter-name rules"
+        NWN:EE strips underscores, lowercases names, and **silently drops** calls whose material string is empty (`""`) on the server. Always pass a non-empty dummy material name (such as `"cx"`) and the exact alphanumeric parameter name `"CxBuoyancy"` (never `"cx_fluid_buoyancy"`). Static placeables are not replicated by the server and never receive live uniform calls — configure static models via `placeables.2da` or `cx_water.2da`.
+2. **Model default (`placeables.2da`, static & dynamic):** Add an optional **`CxBuoyancy`** column to **`placeables.2da`**. CX matches rows case-insensitively by both **`ModelName`** and distinct **`LowGore`** entries, and vanilla NWN:EE ignores the extra column.
+3. **Zone default (`cx_water.2da` `Buoyancy`):** Sets a default or pin (`0`) for all placeables touching that water body.
+
+**Precedence:** per-instance `CxBuoyancy` > explicit `0` pin (`placeables.2da` or `cx_water.2da`) > `placeables.2da` non-zero > `cx_water.2da` non-zero > creature `1.0` > `0` (an unnamed placeable).
+
+| Column | Range | Default | What it does |
+| --- | --- | --- | --- |
+| `CxBuoyancy` | `0`–`2` (float or int) | `****` (omitted) | `0` pins the placeable completely (it never bobs, whatever its water body says); `1.0` opts it in with natural wave bobbing; values up to `2.0` increase liveliness for light flotsam; `****` leaves the placeable on the zone default. If multiple rows share a `ModelName` or `LowGore`, `****` and malformed cells are skipped and the last explicit value wins. |
+
+#### Example `placeables.2da` rows
+
+```text
+2DA V2.0
+DEFAULT: ****
+
+    Label                  ModelName      LowGore        CxBuoyancy
+0   "Rowboat"              plc_rowboat01  ****           1.0
+1   "Light Flotsam"        plc_flotsam01  plc_flotsam_lg 1.4
+2   "Pier Piling"          plc_pier01     ****           0
+3   "Shore Crate"          plc_crate01    ****           ****
+```
+
 ### Controlling fluid water per area or server
 
-- **Single-player / local modules:** Set area local variables such as `cx.water.fluid` (`int`: `0`/`1`), `cx.water.clarity` (`float`), `cx.water.foam` (`float`), or `cx.water.caustics` (`float`).
-- **Multiplayer servers:** Send `water.*` policy keys via `cx_policy` (NWScript) or `PolicySet` (C# / Anvil) — for example `water.clarity=0.45` in a murky swamp or `water.clarity=1.8` in a clear tropical cove. Leave `water.fluid_quality` unlocked for the player's GPU. See [Holdable Settings Reference](../server/holdable-settings.md).
+`water.fluid` is off by default and no `.mtr` or `cx_water.2da` turns it on. To show fluid water without asking each player to tick **Fluid water simulation**:
+
+- **Single-player / local modules:** Set the area local variable `cx.water.fluid` (`int`) to `1` in the toolset — no script needed. Others: `cx.water.clarity` (`float`), `cx.water.foam` (`float`), `cx.water.caustics` (`float`), or `cx.water.area` (`string`: template resref for `cx_water.2da`).
+- **Multiplayer servers:** Send `water.*` policy keys via `cx_policy` (NWScript) or `PolicySet` (C# / Anvil) — `water.fluid=1` to switch it on, and for example `water.clarity=0.45` in a murky swamp, `water.clarity=1.8` in a clear tropical cove, or `water.area=ar_template` inside an instanced area created via `CreateArea`/`CopyArea`. Leave `water.fluid_quality` unlocked for the player's GPU. See [Holdable Settings Reference](../server/holdable-settings.md).
 
 Next: want to tune other `.mtr` material properties like PBR metalness/roughness or weather opt-outs? Read [MTR Additions](mtr-additions.md).

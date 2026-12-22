@@ -98,7 +98,7 @@ them. Ship GLSL for those; the log says which it is when a module turns up for o
 #### What the module has to match
 
 Compile the **translated** stage, not the dumped one. `VkGlsl` (`managed/Graphics/Vulkan/VkGlsl.cs`) rewrites
-GL GLSL into Vulkan GLSL before shaderc sees it, and `VulkanToolchain.CompileFresh` is the exact
+GL GLSL into Vulkan GLSL before shaderc sees it, and `compile_fresh` (`rust/cx_vk/src/toolchain/shaderc.rs`) is the exact
 invocation: target environment Vulkan 1.3, locations auto-mapped, and GL's binding spaces shifted apart into
 the one descriptor set — samplers from 0, uniform blocks from 48, storage blocks from 64, storage images from
 80. Set 1 is the bindless sampler array, and the per-draw handle table (`uTexH`) is one `uint` per material
@@ -142,11 +142,12 @@ These are the stage resrefs. The libraries they include are listed by the dump; 
 | `cx_grass_fs` | fragment | Grass shading. |
 | `cx_cluster_cs` | compute | Builds the light cluster grid the lit and water stages read. |
 | `cx_deferred_cs` | compute | CX-188 (ADR 0029): the deferred point-light pass. One invocation per render pixel: reads the G-buffer the lit stage's `CX_DEFERRED` twin wrote (`cx_gbuf`), reconstructs the pixel's world position from the frame depth, walks the lights through the SAME `cx_lightfrag` the forward loop is, and adds the result into the HDR target. 16x16 groups, and `light.deferredtiles` picks its light list: one list per group gathered off the froxels its pixels read and bounded by their depth (the default), or each pixel's own froxel list, the one every forward stage reads. An override written before the ambient class had its own weight still draws tile lights, through the diffuse weight `Wd` as before: the walk keeps them inside its result and reports them apart in `cxAmbWalk`. |
+| `cx_lightvol_c` | compute | The light volume's fill (`light.tilevolume`): every texel of a world-space grid holds the summed light of the tile lights that hold still, through `cx_lightfrag`'s own `CxPointLight`. `cx_deferred_cs` samples it as `uLightVol` and leaves those lights out of its walk; an override of that stage that declares no `uLightVolMap` is given every light in the walk instead. The blended lit stage's walk in `cx_lightfrag` samples it the same way (`light.blendvolume`); a `cx_lightfrag` override that declares no `uLightVolMap` adds every light itself. Runs only when the set, its grid or the light curve changes. Internal: not dumped, not a supported override. |
 | `cx_defshadow_cs` | compute | CX-188 step 3 (ADR 0029): the shadow record. Per pixel of the G-buffer (half resolution under `shadow.deferredres`), the four strongest shadowed lights' visibility, filtered once, which `cx_deferred_cs` reads back instead of tapping a cube per light. A record that fails to link stands `light.deferred` down for the session. |
 | `cx_moverdebt` | compute | CX-188 step 4 (ADR 0029): the mover debt, at half resolution. The deferred stage has the walk's hot branch compiled out, so this dispatch is where a creature's shadow comes back out of the baked term. Each 16x16 group culls the static lights' mover spheres (`uDynMovers`) against its own world-space bounding sphere; a pixel a kept sphere shadows reads the G-buffer, taps that light's dynamic cube page and writes what it owes -- `min(lmSub.x / lmLum + lmSub.y, 1)` -- with the view depth it was found at, as `rg16f`. `lightmap.movers 0` is its A/B. |
 | `cx_moverapply` | compute | CX-188 step 4 (ADR 0029): the debt subtracted, at full resolution. It upsamples `cx_moverdebt`'s four nearest texels, each weighted by how near its depth lies to the pixel's own so a shadow does not bleed onto a surface in front of it, takes `hdr.rgb -= lmShare * owe` on a baked pixel and adds `owe` into the pixel's light record for the blended fragments that read it. |
 | `cx_vfog_cs` | compute | The volumetric fog's lighting pass (`vfog.enabled`): one invocation per froxel of the main view's grid (`cx_vfogmed`). Writes the light the medium scatters toward the eye per unit of extinction (rgb, linear) and the haze's own extinction (a), at a point jittered inside the froxel and blended with last frame's answer re-projected onto it. The sun comes through `cx_sunshadow`, the lamps through `cx_lightfrag`'s cluster table: a lamp's curve sharpened toward an inverse square whose strength grows with its reach (`vfog.reach`), an ambient-class light (a tile's own) its surface curve with no direction or shadow. 8x8x1 groups. |
-| `cx_vfogsum_cs` | compute | The volumetric fog's integration: one invocation per froxel column, marching the slices from the eye, adding the area's fog wall to the haze and storing the in-scattered light and transmittance to each slice's far edge. The wall thins away across the fog bank's top (`vfog.top` above the eye), and the sky reads the last slice: the same air as the geometry in front of it. Every stage that fogs reads the result through `cx_vfog`. 8x8 groups. |
+| `cx_vfogsum_cs` | compute | The volumetric fog's integration: one invocation per froxel column, marching the slices from the eye, adding the area's fog wall to the haze and storing the in-scattered light and transmittance to each slice's far edge. The wall thins exponentially above the fog bank (`vfog.top` above the player's feet) under a thin aerial layer (`vfog.aerial`), and the sky reads the last slice: the same air as the geometry in front of it. Every stage that fogs reads the result through `cx_vfog`. 8x8 groups. |
 | `cx_cast_vs` | vertex | Shadow-map depth bake: projects casters into a cascade or cube face. |
 | `cx_cast_fs` | fragment | The caster pass's fragment stage. Depth-only, and deliberately inert. |
 | `cx_post_vs` | vertex | Fullscreen triangle shared by the whole post chain. |
@@ -281,6 +282,11 @@ forward one and a deferred twin, plus a depth twin and two caster twins when its
 below). They compile in the background from the first time a part on the pair draws, and are saved to the
 shader cache. Until then that part draws the plain lit path.
 
+**Arithmetic.** A content fragment half, a sky's included, compiles with exact float arithmetic: every float
+operation is marked `NoContraction`, so the driver evaluates an expression as you wrote it, which is what the stock
+renderer's GL compile does. A hash such as `fract(p.x * p.y)` then gives one value for one input wherever it is
+evaluated, and lattice noise built on it stays continuous across its cells. Alloy's own stages compile without it.
+
 **The vertex half** runs after Alloy's own vertex work. The stock outputs (`gl_Position`, `vPosView`,
 `vPosWorld`, `vVertexNormal`, `vVertexTangent`, `fTextureHandedness`, `vVertexTexCoords`) start out holding
 Alloy's own values, so a half that never touches one hands Alloy's back. Whatever it leaves is what Alloy draws
@@ -302,8 +308,12 @@ works out its own colour calls it after it has both. Where the engine would ligh
 - the statements before the call are the surface body;
 - the statements after it run on the **lit** colour, in display space, as the engine hands it back (a local
   they read is carried over);
-- a stage that never calls `ApplyStandardShader()` lights itself, so all of it runs on the lit colour and its
-  result is drawn as it leaves it.
+- a stage that calls `ComputeLighting()` itself, as an inlined or renamed copy of `ApplyStandardShader()` does, is lit
+  at that call. If all it does to the colour afterwards is add light while it is linear, convert it once with
+  `RevertColorSpace()` and set the alpha, the light it adds becomes its self-illumination and it stays deferred.
+  Any other edit runs its `main` a second time, with the call answering the lit colour, and draws forward only;
+- a stage that calls neither, or defines its own `ComputeLighting()`, lights itself, so all of it runs on the lit
+  colour and its result is drawn as it leaves it.
 
 A pair whose statements after the call change the colour, or one that reads the engine's per-light arrays, draws forward only:
 the deferred path has no lit colour to give it. Statements that only set the alpha and discard on it do not count, and
@@ -382,8 +392,9 @@ rules:
 
 **What differs from the engine.**
 
-- UV sets 1 to 3 (`vTcIn1`..`vTcIn3`) read UV set 0: the mesh arena carries one set, and no content in any
-  corpus reads another.
+- UV sets 1 to 3 (`vTcIn1`..`vTcIn3`): meshes with authored `tverts1`..`tverts3` upload them via
+  `MeshArena.Fmt.StaticUv`; meshes without extra UV sets read `(0, 0)`, matching vanilla GL's disabled-attribute
+  default (verified by `GpuGolden.ContentUvSets.SelfCheck.cs`).
 - A ground decal on a content pair draws in the decal layer off its texel, so its fragment half does not run
   there; one whose vertex half runs stays out of the layer.
 - The point sources are Alloy's own wind's (`view.wind`), so with Alloy's wind off they read none.
@@ -470,6 +481,7 @@ light, so the stage converts its display colour under `#ifdef CX_NATIVE`, `pow(c
 #pragma cx_pass    <once|frame> <resref> <image>
 #pragma cx_fog     <image> <x> <y>
 #pragma cx_overlay <image>
+#pragma cx_shade   <image>
 ```
 
 Every token is a **GLSL identifier or a decimal integer**, and nothing else: a GLSL preprocessor tokenises the
@@ -496,6 +508,8 @@ the stage.
   work-group size is declared once, in the GLSL, and read back off the program.
 - `cx_fog` names the texel that holds **the colour the area's fog converges to**, linear: one texel of a
   `tex2d` image, inside it. See "The fog colour" below.
+- `cx_shade` names the **clouds' shadow on the ground**: a `tex2d 32 33 r32f` image a `frame` pass writes. See "The
+  cloud shadow" below.
 - `cx_overlay` names an image the resolve adds **over the whole frame**, sky and scene alike: a lens flare,
   frost on the glass, a vignette. A `tex2d` or `view` image that a `frame` pass writes as an image. See "The
   overlay" below.
@@ -503,8 +517,8 @@ the stage.
 Budgets, refused loudly past the edge: 32 native stages a module; per stage, 32 images, 32 passes, 2d sides up to
 4096, 3d sides up to 256;
 512 MiB of image memory across every native stage, taken at build over the fixed-size images and again with the
-measured sizes whenever the view-sized ones are made. A module has **one** fog colour and **one** overlay: a stage
-naming either while another live stage holds it is refused. Passes run in **declaration order**.
+measured sizes whenever the view-sized ones are made. A module has **one** fog colour, **one** overlay and **one** cloud shadow: a stage
+naming any while another live stage holds it is refused. Passes run in **declaration order**.
 
 ### Binding, by name
 
@@ -595,6 +609,19 @@ colour arrives two frames late and is the colour total fog converges to from the
 mean. A frame pass should write it, since a sky changes over the day; any native stage may name it, a sky's being
 the usual one. The area's own colour still owns the near and middle of the ramp.
 
+### The cloud shadow
+
+A sky that grows clouds can shade the world under them. Its `cx_shade` image is a grid of 32 x 32 cells on the ground,
+each the share of the area's sunlight that reaches it (0 none, 1 all), and a 33rd row whose first five texels place it:
+the world x and y of cell (0, 0)'s centre, the cells per metre, and how many metres the light walks sideways (x, y) for
+each metre it climbs. A cell size of 0 casts nothing. Put the cells on whole multiples of their size in the world: a
+grid that moves with the eye by less than a cell makes the shadows' edges crawl.
+
+It is copied back as the fog's colour is, two frames late, and goes into the `CxPass` block (`uCloudMap`,
+`uCloudSlope`, `uCloudShade`), so it costs no texture. `CxSunShadow` (`cx_sunshadow`) multiplies it in, and with it
+every surface, blade, wave, particle and wisp of fog the area's sun lights; a stage that asks `CxSunCast` instead gets
+the scene's own shadows alone. Past the grid the nearest cell stands. Interiors take none.
+
 ### The volumetric fog
 
 With `vfog.enabled` on, the fog a stage takes through `CxFog`, `CxFogFactor` and `CxFogReveal` (`cx_fog`), and the
@@ -636,7 +663,7 @@ clause names each stage with what it runs, or `FELL BACK:` and the reason.
 The native stages, their images and their passes have a **module** lifetime — a module change drops them, and
 they die with the device.
 
-Offline, `./check-shaders.py` always compiles and driver-links the fixture under `tools/native/fixture/` — a
+Offline, `./check-shaders.py` always compiles the fixture under `tools/native/fixture/` — a
 native sky, its fallback stage and its three passes; a native material pair whose vertex half reads the image its
 fragment half declares, with its pass; a shim of a material half; and a native post chain with its pass — and does the
 same for every native stage it finds under `CX_CONTENT_SHD` and `CX_CONTENT_STAGES`, each the way its host
@@ -648,6 +675,33 @@ would refuse fails the gate instead of a player's first frame. A pass stage miss
 uniform whose `layout` format or 2D/3D-ness disagrees with its declaration, and a `history` image or an overlay
 no frame pass writes all fail there too. `tools/sky/preview.py` renders a native sky offline through that same
 parser.
+
+### The sky engine
+
+CX's own sky (`cx_skyengine`, with its libraries `cx_se_*`) is a native sky stage like any content one, with
+two differences. Its text is embedded in the extender: `VanillaShader.Owned` answers those names from
+`ShaderSource` whatever `alloy.vanillabridge` and `alloy.native` say and whether or not the module ships a sky,
+and a content `.shd` of the same name still wins (ADR-0024). And its stage is declared with `embedded`: its
+name is one of Alloy's own embedded files, which `StageResources.Reserved` refuses for a content stage.
+
+Its values arrive in one std140 block, `CxSky` at binding 7 (`vec4 cxSkyV[261]`, 4176 bytes), packed each frame by
+Rust (`cx_core::alloy::sky`) and uploaded through the colour pass's buffer table. The block is declared through the
+`CX_SKY_DECL` macro in `cx_se_block.glsl`, not written out: the content translator rewrites a `uniform` declaration
+it sees, and a macro it does not expand is the one form that reaches the compiler as written. Which field is which
+vec4 lane is generated from `tools/sky/schema.tsv` by `tools/sky/gen.py`, into the GLSL, the Rust table and the
+wiki's field reference; the `sky-schema` gate fails when any of the three is stale.
+
+It fails like any native stage (above): logged once, then the area's own sky draws. The latch is the session's
+(`cxrs_sky_failed`), cleared by a module change, a device loss or an `alloy.native` edit, and while it is held the
+client stops advertising `cx_cap_sky` at its next login. `tools/sky/preview.py --engine` renders the embedded
+engine offline, with `--profile` taking a `sky.profile` JSON object; the server side is in
+[the policy contract](ui-policy-contract.md#sky-engine).
+
+The engine's looks are data beside its shaders and fall back the same way: `cx_skylooks.2da` from the game's
+resources wins whole, and with none the copy embedded in the extender (`tools/sky/cx_skylooks.2da`) is held. A file
+that is there but will not read, or is not a 2DA, does not fall back to CX's copy: it leaves only the look `default`,
+so a broken module file shows as a plain sky and a logged reason rather than as CX's looks passing for the module's.
+`preview.py --engine --look <id>` draws a look from CX's copy, or from a file given with `--looks`.
 
 ## The guards
 

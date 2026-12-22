@@ -15,14 +15,14 @@ public sealed unsafe partial class QuickbarService
     /// <summary>The CX bar's state, one lifetime: the session.</summary>
     private sealed class QuickbarBarState
     {
-        public bool Armed, LayoutDirty = true, Moving, FacesMissing, Binding;
+        public bool Armed, LayoutDirty = true, FacesMissing, Binding;
         public int Vw, Vh, AtlasEpoch = -1, Held;
-        public float GrabDx, GrabDy, TextPx, AppliedScale = float.NaN;
+        public float TextPx, AppliedScale = float.NaN;
         public string Typeface = FontRegistry.DefaultName;
         public GlyphAtlas? Text;
         public Window? Window;
-        /// <summary>The other CX windows' rects, taken when a move starts: what the bar snaps flush to.</summary>
-        public (float X, float Y, float W, float H)[] SnapRects = Array.Empty<(float, float, float, float)>();
+        /// <summary>The bar's move, a framework frame over this state's layout; built where the window is. Null in a self-check's own state.</summary>
+        public WindowFrame? Mover;
         public VertexBatch? Under, Over, TipBatch, DragBatch;
         /// <summary>CX's tooltip over the bar, the button it was fetched for (-1 none) and that button's content then.</summary>
         public readonly Tooltip Tip = new();
@@ -37,6 +37,12 @@ public sealed unsafe partial class QuickbarService
         /// <summary>One stable key per engine button: <see cref="Tooltip"/> compares keys by reference.</summary>
         public readonly object[] TipKeys = NewKeys();
         public readonly QuickbarLayout Layout = new();
+        public bool LooseMode;
+        public int LooseCount = 1;
+        public readonly QuickbarLayout[] Loose = { new(), new(), new() };
+        public readonly WindowFrame?[] LooseMovers = new WindowFrame?[QuickbarLayout.Sets];
+        public readonly int[] LooseOrder = { 0, 1, 2 };
+        public WindowFrame? ActiveMover;
         public readonly QuickbarKeys Keys = new();
         public readonly ThemedSkin Skin = new(
             new SkinPart("slot", "gui_inv_bkgnd2", 4, 4, 4, 4),
@@ -89,14 +95,101 @@ public sealed unsafe partial class QuickbarService
 
     internal static void Relayout() => _cx.LayoutDirty = true;
 
-    /// <summary>True while the CX quickbar is being dragged by its grip, so the alignment grid shows.</summary>
-    internal static bool Placing => _cx.Moving;
+    internal static void Reanchor()
+    {
+        QuickbarKnobs.Placement.Reanchor(_cx.Layout.X, _cx.Layout.Y, _cx.Layout.W, _cx.Layout.H, _cx.Vw, _cx.Vh);
+        Relayout();
+    }
+
+    internal static void ReanchorLoose(int k)
+    {
+        if ((uint)k >= (uint)QuickbarLayout.Sets) return;
+        QuickbarLayout l = _cx.Loose[k];
+        QuickbarKnobs.LoosePlacements[k].Reanchor(l.X, l.Y, l.W, l.H, _cx.Vw, _cx.Vh);
+        Relayout();
+    }
+
+    /// <summary>True while the CX quickbar (or any loose row) is being dragged by its grip, so the alignment grid shows.</summary>
+    internal static bool Placing
+    {
+        get
+        {
+            if (_cx.Mover?.Placing == true) return true;
+            for (int k = 0; k < _cx.LooseMovers.Length; k++)
+                if (_cx.LooseMovers[k]?.Placing == true) return true;
+            return false;
+        }
+    }
 
     /// <summary>One slot is being dragged onto another: the engine hit-test gives the bar nothing meanwhile.</summary>
     internal static bool SlotDragging => _cx.SlotDrag;
 
-    /// <summary>SDL point (<paramref name="x"/>, <paramref name="y"/>) is on the bar.</summary>
-    internal static bool OverBar(int x, int y) => _cx.Layout.Contains(x, y);
+    /// <summary>SDL point (<paramref name="px"/>, <paramref name="py"/>) is on the bar (or any visible loose row).</summary>
+    internal static bool OverBar(float px, float py) => _cx.LooseMode ? HitLooseBar(px, py) >= 0 : _cx.Layout.Contains(px, py);
+
+    private static QuickbarLayout PrimaryLayout() => _cx.LooseMode ? _cx.Loose[0] : _cx.Layout;
+
+    private static QuickbarLayout SlotBarLayout(int button)
+    {
+        if (!_cx.LooseMode) return _cx.Layout;
+        int set = button / QuickbarLayout.Slots;
+        return _cx.Loose[set >= 0 && set < _cx.LooseCount ? set : 0];
+    }
+
+    private static void CancelMovers()
+    {
+        _cx.Mover?.Cancel();
+        for (int k = 0; k < _cx.LooseMovers.Length; k++) _cx.LooseMovers[k]?.Cancel();
+        _cx.ActiveMover = null;
+    }
+
+    internal static object SnapshotBarStateForCheck() => _cx;
+
+    internal static void RestoreBarStateForCheck(object state) => _cx = (QuickbarBarState)state;
+
+    internal static (QuickbarLayout Bar0, QuickbarLayout Bar1) SetTwoLooseBarsForCheck(
+        float x0, float y0, float w0, float h0, float x1, float y1, float w1, float h1)
+    {
+        _cx = new QuickbarBarState { Armed = true, LooseMode = true, LooseCount = 2 };
+        _cx.Loose[0].X = x0; _cx.Loose[0].Y = y0; _cx.Loose[0].W = w0; _cx.Loose[0].H = h0;
+        _cx.Loose[1].X = x1; _cx.Loose[1].Y = y1; _cx.Loose[1].W = w1; _cx.Loose[1].H = h1;
+        return (_cx.Loose[0], _cx.Loose[1]);
+    }
+
+    private static void FillLooseRust(Span<RustQuickbarLayoutState> dst)
+    {
+        for (int k = 0; k < QuickbarLayout.Sets; k++) dst[k] = _cx.Loose[k].ToRust();
+    }
+
+    private static int HitLooseBar(float px, float py)
+    {
+        Span<RustQuickbarLayoutState> bars = stackalloc RustQuickbarLayoutState[QuickbarLayout.Sets];
+        FillLooseRust(bars);
+        return RustHost.QuickbarLooseHitBar(bars, _cx.LooseOrder, _cx.LooseCount, px, py);
+    }
+
+    private static int SlotAtAnyBar(float px, float py, int held)
+    {
+        if (!_cx.LooseMode) return _cx.Layout.SlotAt(px, py, held);
+        Span<RustQuickbarLayoutState> bars = stackalloc RustQuickbarLayoutState[QuickbarLayout.Sets];
+        FillLooseRust(bars);
+        return RustHost.QuickbarLooseSlotAt(bars, _cx.LooseOrder, _cx.LooseCount, px, py, held);
+    }
+
+    private static void RaiseLooseBar(int k)
+        => RustHost.QuickbarLooseOrderRaise(_cx.LooseOrder[0], _cx.LooseOrder[1], _cx.LooseOrder[2], k,
+                                            out _cx.LooseOrder[0], out _cx.LooseOrder[1], out _cx.LooseOrder[2]);
+
+    /// <summary>The settings row's press: restore combined and loose quickbar placements to their defaults. Cold.</summary>
+    internal static void ResetPositions()
+    {
+        QuickbarKnobs.Placement.Reset();
+        for (int k = 0; k < QuickbarKnobs.LoosePlacements.Length; k++) QuickbarKnobs.LoosePlacements[k].Reset();
+        CancelMovers();
+        _cx.LooseOrder[0] = 0; _cx.LooseOrder[1] = 1; _cx.LooseOrder[2] = 2;
+        _cx.LayoutDirty = true;
+        UiSound.Play(UiSound.QuickErase);
+    }
 
     /// <summary>Is <paramref name="w"/> the CX bar's window (a drop over it is the bar's, not "another CX window").</summary>
     internal static bool IsBar(Window w) => w == _cx.Window;
@@ -135,7 +228,9 @@ public sealed unsafe partial class QuickbarService
             OnMouseButton = BarButton,
             OnMouseMotion = BarMotion,
             OnKey = BindKey,
-            HitTestOverride = (px, py) => CxShowing && _cx.Layout.Contains(px, py),
+            OnEscape = BarEscape,
+            OnFocusLost = BarFocusLost,
+            HitTestOverride = (px, py) => CxShowing && OverBar(px, py),
         };
         UiHost.SendToBack(w);   // a HUD element: every other CX window, and what it drags, paints over it
         return w;
@@ -148,6 +243,13 @@ public sealed unsafe partial class QuickbarService
         KeysChanged();
         UiHost.AddChordConsumer(new Chords());
         _cx.Window = NewWindow();
+        _cx.Mover = NewBarFrame(_cx.Layout, static (x, y) => QuickbarKnobs.Placement.SavePosition(x, y, _cx.Layout.W, _cx.Layout.H, _cx.Vw, _cx.Vh));
+        for (int k = 0; k < QuickbarLayout.Sets; k++)
+        {
+            int bar = k;
+            _cx.LooseMovers[k] = NewBarFrame(_cx.Loose[bar], (x, y) =>
+                QuickbarKnobs.LoosePlacements[bar].SavePosition(x, y, _cx.Loose[bar].W, _cx.Loose[bar].H, _cx.Vw, _cx.Vh));
+        }
         FrameRegistry.Global.Register(FramePhase.Start, 51, BuildModels, "Quickbar.models", log);
         _cx.Armed = true;
         RustHost.QuickbarSetCxArmed(true);
@@ -158,23 +260,50 @@ public sealed unsafe partial class QuickbarService
 
     /// <summary>The engine button under SDL point (<paramref name="x"/>, <paramref name="y"/>) when the CX bar is the topmost
     /// thing there, else -1: a NUI window, another CX window over the bar or an engine modal keeps the point.</summary>
-    internal static int SlotAt(int x, int y) => _cx.Layout.Contains(x, y) ? SlotAt(x, y, UiInputService.NuiCovers(x, y)) : -1;
+    internal static int SlotAt(int x, int y) => OverBar(x, y) ? SlotAt(x, y, UiInputService.NuiCovers(x, y)) : -1;
 
     /// <summary><see cref="SlotAt(int, int)"/> where <paramref name="nuiCovers"/> says whether a NUI window covers the point.</summary>
     internal static int SlotAt(int x, int y, bool nuiCovers)
     {
-        QuickbarLayout l = _cx.Layout;
-        if (_cx.Binding || !l.Contains(x, y) || _cx.Window == null || _cx.Window.CoveredByNui(nuiCovers) || Native.ModalPanelUp()) return -1;
-        if (l.GripAt(x, y) && !QuickbarNative.EngineDragging()) return -1;   // the grip's press is the bar's own, a drop on it a button's
+        if (_cx.Binding || _cx.Window == null || _cx.Window.CoveredByNui(nuiCovers) || Native.ModalPanelUp()) return -1;
+        if (!_cx.LooseMode)
+        {
+            QuickbarLayout l = _cx.Layout;
+            if (!l.Contains(x, y)) return -1;
+            if (l.GripAt(x, y) && !QuickbarNative.EngineDragging()) return -1;   // the grip's press is the bar's own, a drop on it a button's
+            if (UiHost.HitTest(x, y) != _cx.Window) return -1;
+            return l.SlotAt(x, y, _cx.Held);
+        }
+        int k = HitLooseBar(x, y);
+        if (k < 0) return -1;
+        QuickbarLayout bar = _cx.Loose[k];
+        if (bar.GripAt(x, y) && !QuickbarNative.EngineDragging()) return -1;
         if (UiHost.HitTest(x, y) != _cx.Window) return -1;
-        return l.SlotAt(x, y, _cx.Held);
+        return bar.SlotAt(x, y, RustHost.QuickbarLooseBarSet(k, _cx.LooseCount, _cx.Held));
     }
 
     private static bool CxRect(out (float X, float Y, float W, float H) r)
     {
-        QuickbarLayout l = _cx.Layout;
+        QuickbarLayout l = PrimaryLayout();
         r = (l.X, l.Y, l.W, l.H);
         return CxShowing && l.W > 0f;
+    }
+
+    private static void WriteCxSnapRects(ref SnapRectSink sink)
+    {
+        if (!CxShowing) return;
+        if (!_cx.LooseMode)
+        {
+            QuickbarLayout l = _cx.Layout;
+            if (l.W > 0f && !ReferenceEquals(l, sink.Exclude)) sink.Add(l.X, l.Y, l.W, l.H);
+            return;
+        }
+        int count = Math.Clamp(_cx.LooseCount, 1, QuickbarLayout.Sets);
+        for (int k = 0; k < count; k++)
+        {
+            QuickbarLayout l = _cx.Loose[k];
+            if (l.W > 0f && !ReferenceEquals(l, sink.Exclude)) sink.Add(l.X, l.Y, l.W, l.H);
+        }
     }
 
     // ---- input ----
@@ -183,37 +312,57 @@ public sealed unsafe partial class QuickbarService
     /// the press reaches here. In bind mode every press on the bar is eaten and one anywhere else finishes it.</summary>
     private static bool BarButton(bool down, int button, int x, int y)
     {
-        QuickbarLayout l = _cx.Layout;
         if (_cx.Binding)
         {
-            if (!down) return l.Contains(x, y);
-            if (l.Contains(x, y) && UiHost.HitTest(x, y) == _cx.Window) return true;
+            if (!down) return OverBar(x, y);
+            if (OverBar(x, y) && UiHost.HitTest(x, y) == _cx.Window) return true;
             StopBinding();
             return false;
         }
         if (!down)
         {
-            if (!_cx.Moving) return false;
-            _cx.Moving = false;
-            QuickbarKnobs.Placement.SavePosition(l.X, l.Y);
-            return true;
+            bool released = _cx.ActiveMover?.Release() ?? false;
+            _cx.ActiveMover = null;
+            return released;
         }
-        if (!CxShowing || button != 1 || !l.GripAt(x, y) || UiHost.HitTest(x, y) != _cx.Window) return false;
-        _cx.Moving = true; _cx.GrabDx = x - l.X; _cx.GrabDy = y - l.Y;
-        _cx.SnapRects = Chat.Core.ChatWindow.EdgeThresh > 0 ? ChatService.GatherSnapRects(null, true, includeQuickbar: false)
-                                                           : Array.Empty<(float, float, float, float)>();
-        return true;
+        if (!CxShowing || button != 1 || UiHost.HitTest(x, y) != _cx.Window) return false;
+        if (!_cx.LooseMode)
+        {
+            if (!_cx.Layout.GripAt(x, y)) return false;
+            _cx.ActiveMover = _cx.Mover;
+            return _cx.Mover?.Press(x, y) ?? false;
+        }
+        int k = HitLooseBar(x, y);
+        if (k < 0 || !_cx.Loose[k].GripAt(x, y)) return false;
+        RaiseLooseBar(k);
+        _cx.ActiveMover = _cx.LooseMovers[k];
+        return _cx.ActiveMover?.Press(x, y) ?? false;
     }
 
-    private static bool BarMotion(int x, int y)
+    /// <summary>The CX bar's move, on the framework's <see cref="WindowFrame"/> over the layout's rect (the bar's own window stays
+    /// zero-sized and hit-tested by the layout). The grip's hit test stays the owner's; from a press on it the bar follows the
+    /// pointer at once, snapped to the grid, the screen edges and the other windows, and kept on screen, and the release saves
+    /// where it landed.</summary>
+    internal static WindowFrame NewBarFrame(QuickbarLayout l, Action<float, float> save) => new(
+        () => (l.X, l.Y, l.W, l.H),
+        (x, y, _, _) => { l.X = x; l.Y = y; })
     {
-        if (!_cx.Moving) return false;
-        QuickbarLayout l = _cx.Layout;
-        float nx = x - _cx.GrabDx, ny = y - _cx.GrabDy;
-        Chat.Core.ChatWindow.SnapRect(ref nx, ref ny, l.W, l.H);
-        if (Chat.Core.ChatWindow.EdgeThresh > 0) Chat.Core.ChatWindow.SnapToRects(ref nx, ref ny, l.W, l.H, _cx.SnapRects);
-        l.X = Window.ClampAxis(nx, l.W, _cx.Vw);
-        l.Y = Window.ClampAxis(ny, l.H, _cx.Vh);
+        MoveAnywhere = true,
+        SnapExclude = l,
+        OnPlaced = _ => save(l.X, l.Y),
+    };
+
+    private static bool BarMotion(int x, int y) => _cx.ActiveMover?.Motion(x, y) ?? false;
+
+    /// <summary>The game lost focus: a drag in flight would never see its release, so drop it (the bar stays where the
+    /// last motion put it). The bind mode stays on: Esc or a press elsewhere ends it.</summary>
+    private static void BarFocusLost() => CancelMovers();
+
+    /// <summary>Esc ends the bind mode, as the keyboard owner and as a selective window alike; with no bind mode it is not the bar's.</summary>
+    private static bool BarEscape()
+    {
+        if (!_cx.Binding) return false;
+        StopBinding();
         return true;
     }
 
@@ -241,11 +390,11 @@ public sealed unsafe partial class QuickbarService
     private static bool BindKey(uint key, int sdlMods)
     {
         if (!_cx.Binding) return false;
-        if (key == SdlkEscape) { StopBinding(); return true; }
+        if (key == SdlkEscape) return BarEscape();
         if (KeyNames.IsModifier(key)) return true;
         int mx = -1, my = -1;
         if (EngineFn.SdlGetMouseState != null) EngineFn.SdlGetMouseState(&mx, &my);
-        int b = _cx.Layout.SlotAt(mx, my, 0);
+        int b = SlotAtAnyBar(mx, my, 0);
         if (b < 0) return true;
         if (key == SdlkBackspace || key == SdlkDelete)
         {
@@ -321,16 +470,52 @@ public sealed unsafe partial class QuickbarService
 
     private static void DrawBar()
     {
-        if (!CxShowing) { _cx.Moving = _cx.SlotDrag = false; _cx.SlotFrom = -1; _cx.Tip.Cut(); _cx.TipButton = -1; _cx.HoveredItem = Inventory.InventoryModel.Invalid; if (_cx.Binding) StopBinding(); return; }
+        if (!CxShowing) { CancelMovers(); _cx.SlotDrag = false; _cx.SlotFrom = -1; _cx.Tip.Cut(); _cx.TipButton = -1; _cx.HoveredItem = Inventory.InventoryModel.Invalid; if (_cx.Binding) StopBinding(); return; }
         int vw = TextRig.ViewportW, vh = TextRig.ViewportH;
         if (vw != _cx.Vw || vh != _cx.Vh || _cx.LayoutDirty || Metrics.Scale != _cx.AppliedScale) LayoutBar(vw, vh);
         if (!Faces()) return;
         _cx.Held = HeldSet();
 
-        QuickbarLayout l = _cx.Layout;
         GlyphAtlas text = _cx.Text!;
         Skin? skin = _cx.Skin.Begin(_log, "");
         VertexBatch under = _cx.Under ??= new VertexBatch(text.SolidU, text.SolidV), over = _cx.Over ??= new VertexBatch(text.SolidU, text.SolidV);
+
+        int mx = -1, my = -1;
+        uint mouse = EngineFn.SdlGetMouseState != null ? EngineFn.SdlGetMouseState(&mx, &my) : 0;
+        int hover = _cx.Binding ? SlotAtAnyBar(mx, my, _cx.Held) : SlotAt(mx, my);
+        TrackSlotDrag(mx, my, (mouse & SdlLeftMask) != 0, hover);
+        IntPtr panel = QuickbarNative.Panel();
+        float hx0 = 0f, hy0 = 0f, hx1 = 0f, hy1 = 0f;
+
+        if (!_cx.LooseMode)
+            DrawSingleBar(_cx.Layout, _cx.Held, panel, text, skin, under, over, hover, ref hx0, ref hy0, ref hx1, ref hy1);
+        else
+        {
+            for (int oi = 0; oi < QuickbarLayout.Sets; oi++)
+            {
+                int k = _cx.LooseOrder[oi];
+                if (k < 0 || k >= _cx.LooseCount) continue;
+                int set = RustHost.QuickbarLooseBarSet(k, _cx.LooseCount, _cx.Held);
+                DrawSingleBar(_cx.Loose[k], set, panel, text, skin, under, over, hover, ref hx0, ref hy0, ref hx1, ref hy1);
+            }
+        }
+
+        if (_cx.Binding)
+        {
+            over.Reset(text.SolidU, text.SolidV);
+            over.Outline = TextStyle.HaloOf(QuickbarKnobs.Text.Outline.V, _cx.TextPx);
+            DrawBindBanner(over, text);
+            TextRig.DrawBatch(over.AsSpan(), over.VertexCount);
+        }
+        HoverTip(hover, panel, hx0, hy0, hx1, hy1);
+        DrawEngineDrag(mx, my);
+    }
+
+    private static void DrawSingleBar(QuickbarLayout l, int heldOrSet, IntPtr panel, GlyphAtlas text, Skin? skin,
+                                      VertexBatch under, VertexBatch over, int hover,
+                                      ref float hx0, ref float hy0, ref float hx1, ref float hy1)
+    {
+        skin?.ClearBatches();
         under.Reset(text.SolidU, text.SolidV); over.Reset(text.SolidU, text.SolidV);
         under.Outline = over.Outline = TextStyle.HaloOf(QuickbarKnobs.Text.Outline.V, _cx.TextPx);
 
@@ -347,21 +532,26 @@ public sealed unsafe partial class QuickbarService
         }
         if (l.Grip > 0f)
         {
-            float gx1 = l.X + (QuickbarLayout.PadPx + l.Grip) * s, gcx = (l.X + gx1) / 2f;
-            skin?.Draw(KGrip, l.X + FrameInset, l.Y + FrameInset, gx1 - 1f * s, l.Y + l.H - FrameInset, bgTint);
-            for (float gy = l.Y + l.H / 2f - 6f * s; gy <= l.Y + l.H / 2f + 6f * s; gy += 4f * s) Fill(over, gcx - s, gy, gcx + s, gy + 2f * s, Tx2);
+            if (l.Vertical)
+            {
+                float gy1 = l.Y + (QuickbarLayout.PadPx + l.Grip) * s, gcy = (l.Y + gy1) / 2f;
+                skin?.Draw(KGrip, l.X + FrameInset, l.Y + FrameInset, l.X + l.W - FrameInset, gy1 - 1f * s, bgTint);
+                for (float gx = l.X + l.W / 2f - 6f * s; gx <= l.X + l.W / 2f + 6f * s; gx += 4f * s)
+                    Fill(over, gx, gcy - s, gx + 2f * s, gcy + s, Tx2);
+            }
+            else
+            {
+                float gx1 = l.X + (QuickbarLayout.PadPx + l.Grip) * s, gcx = (l.X + gx1) / 2f;
+                skin?.Draw(KGrip, l.X + FrameInset, l.Y + FrameInset, gx1 - 1f * s, l.Y + l.H - FrameInset, bgTint);
+                for (float gy = l.Y + l.H / 2f - 6f * s; gy <= l.Y + l.H / 2f + 6f * s; gy += 4f * s)
+                    Fill(over, gcx - s, gy, gcx + s, gy + 2f * s, Tx2);
+            }
         }
 
-        int mx = -1, my = -1;
-        uint mouse = EngineFn.SdlGetMouseState != null ? EngineFn.SdlGetMouseState(&mx, &my) : 0;
-        int hover = _cx.Binding ? l.SlotAt(mx, my, _cx.Held) : SlotAt(mx, my);
-        TrackSlotDrag(mx, my, (mouse & SdlLeftMask) != 0, hover);
         uint labelCol = Tx2, countCol = Hi;
-        IntPtr panel = QuickbarNative.Panel();
-        float hx0 = 0f, hy0 = 0f, hx1 = 0f, hy1 = 0f;
         for (int i = 0; i < l.Count; i++)
         {
-            int b = l.ButtonOf(i, _cx.Held);
+            int b = l.ButtonOf(i, heldOrSet);
             l.SlotRect(i, out float x0, out float y0, out float x1, out float y1);
             if (skin != null) skin.Draw(KSlot, x0, y0, x1, y1, bgTint);
             else
@@ -406,22 +596,20 @@ public sealed unsafe partial class QuickbarService
             if (b == hover) { FillRgba(over, x0, y0, x1, y1, Theme.Rgba(Role.Hi, HoverAlpha)); hx0 = x0; hy0 = y0; hx1 = x1; hy1 = y1; }
             if (_cx.Binding && b == hover) { Outline(over, x0, y0, x1, y1, Accent2); Outline(over, x0 + 1f, y0 + 1f, x1 - 1f, y1 - 1f, Accent2); }
         }
-        if (_cx.Binding) DrawBindBanner(over, text, l);
-        HoverTip(hover, panel, hx0, hy0, hx1, hy1);
 
         skin?.Flush();
         TextRig.DrawBatch(under.AsSpan(), under.VertexCount);
         for (int i = 0; i < l.Count; i++)
         {
-            QuickSlot q = QuickbarNative.Read(panel, l.ButtonOf(i, _cx.Held));
+            int b = l.ButtonOf(i, heldOrSet);
+            QuickSlot q = QuickbarNative.Read(panel, b);
             if (q.Type == 0) continue;
             l.SlotRect(i, out float x0, out float y0, out float x1, out float y1);
-            float alpha = q.Disabled || (_cx.SlotDrag && l.ButtonOf(i, _cx.Held) == _cx.SlotFrom) ? GhostAlpha : 1f, inset = 2f * s;
+            float alpha = q.Disabled || (_cx.SlotDrag && b == _cx.SlotFrom) ? GhostAlpha : 1f, inset = 2f * s;
             if (q.Type == QuickbarNative.TypeItem) DrawItemSlot(q, x0 + inset, y0 + inset, x1 - inset, y1 - inset, alpha);
             else DrawSquareIcon(q.Icon, x0 + inset, y0 + inset, x1 - inset, y1 - inset, alpha);
         }
         TextRig.DrawBatch(over.AsSpan(), over.VertexCount);
-        DrawEngineDrag(mx, my);
     }
 
     /// <summary>Point the tooltip at the hovered button; its text is fetched from the engine only when the button or its
@@ -430,7 +618,7 @@ public sealed unsafe partial class QuickbarService
     {
         _cx.HoveredItem = Inventory.InventoryModel.Invalid;
         QuickSlot q = hover < 0 ? default : QuickbarNative.Read(panel, hover);
-        if (q.Type == 0 || _cx.Binding || _cx.Moving || _cx.SlotDrag || QuickbarNative.EngineDragging()) { _cx.TipButton = -1; _cx.Tip.Leave(); return; }
+        if (q.Type == 0 || _cx.Binding || Placing || _cx.SlotDrag || QuickbarNative.EngineDragging()) { _cx.TipButton = -1; _cx.Tip.Leave(); return; }
         if (q.Type == QuickbarNative.TypeItem && QuickbarNative.HasItem(q.Item))
         {
             _cx.HoveredItem = q.Item;
@@ -455,7 +643,7 @@ public sealed unsafe partial class QuickbarService
         {
             if (_cx.SlotDrag)
             {
-                int to = _cx.Layout.Contains(mx, my) && UiHost.HitTest(mx, my) == _cx.Window ? _cx.Layout.SlotAt(mx, my, _cx.Held) : -1;
+                int to = OverBar(mx, my) && UiHost.HitTest(mx, my) == _cx.Window ? SlotAtAnyBar(mx, my, _cx.Held) : -1;
                 if (to >= 0 && to != _cx.SlotFrom)
                 {
                     if (QuickbarNative.Swap(_cx.SlotFrom, to, _log)) UiSound.Play(UiSound.QuickAdd);
@@ -499,7 +687,8 @@ public sealed unsafe partial class QuickbarService
         if (EngineFn.SdlGetMouseState != null) EngineFn.SdlGetMouseState(&mx, &my);
         QuickSlot q = QuickbarNative.Read(QuickbarNative.Panel(), _cx.SlotFrom);
         if (q.Type == 0) return;
-        float halfW = _cx.Layout.CellW / 2f, halfH = _cx.Layout.Cell / 2f;
+        QuickbarLayout pl = SlotBarLayout(_cx.SlotFrom);
+        float halfW = pl.CellW / 2f, halfH = pl.Cell / 2f;
         if (q.Type == QuickbarNative.TypeItem) DrawItemSlot(q, mx - halfW, my - halfH, mx + halfW, my + halfH, 1f);
         else if (q.Icon.Length > 0) DrawSquareIcon(q.Icon, mx - halfW, my - halfH, mx + halfW, my + halfH, 1f);
         else DrawTextSlotDrag(q, mx - halfW, my - halfH, mx + halfW, my + halfH);
@@ -516,7 +705,7 @@ public sealed unsafe partial class QuickbarService
         Outline(b, x0, y0, x1, y1, Accent2);
         if (q.Count.Length > 0)
         {
-            float pad = 2f * _cx.Layout.S;
+            float pad = 2f * SlotBarLayout(_cx.SlotFrom).S;
             float w = UiText.Measure(text, q.Count);
             float tx = Math.Max(x0 + pad, (x0 + x1 - w) / 2f);
             float ty = (y0 + y1 - text.LineHeight) / 2f + text.Ascent;
@@ -533,23 +722,62 @@ public sealed unsafe partial class QuickbarService
         var gi = new CGuiIcon(icon);
         int cw = Math.Max(1, gi.Cols), ch = Math.Max(1, gi.Rows);
         float w = DragCellPx * cw * Metrics.GameUiScale, h = DragCellPx * ch * Metrics.GameUiScale;
-        QuickbarLayout l = _cx.Layout;
-        if (mx + w / 2f < l.X || mx - w / 2f > l.X + l.W || my + h / 2f < l.Y || my - h / 2f > l.Y + l.H) return;
-        RadialIcons.DrawGuiIcon(icon, mx - w / 2f, my - h / 2f, w, h, 1f, cw, ch);
+        float x0 = mx - w / 2f, y0 = my - h / 2f, x1 = mx + w / 2f, y1 = my + h / 2f;
+        if (!_cx.LooseMode)
+        {
+            QuickbarLayout l = _cx.Layout;
+            if (x1 < l.X || x0 > l.X + l.W || y1 < l.Y || y0 > l.Y + l.H) return;
+        }
+        else
+        {
+            Span<RustQuickbarLayoutState> bars = stackalloc RustQuickbarLayoutState[QuickbarLayout.Sets];
+            FillLooseRust(bars);
+            if (!RustHost.QuickbarLooseOverlapsRect(bars, _cx.LooseCount, x0, y0, x1, y1)) return;
+        }
+        RadialIcons.DrawGuiIcon(icon, x0, y0, w, h, 1f, cw, ch);
     }
 
 
     private static void FillRgba(VertexBatch b, float x0, float y0, float x1, float y1, uint rgba) => Fill(b, x0, y0, x1, y1, rgba >> 8, (rgba & 0xFF) / 255f);
     private static void OutlineRgba(VertexBatch b, float x0, float y0, float x1, float y1, uint rgba) => Outline(b, x0, y0, x1, y1, rgba >> 8, (rgba & 0xFF) / 255f);
 
-    /// <summary>The bind mode's one-line help, above the bar (below it when the bar sits at the top).</summary>
-    private static void DrawBindBanner(VertexBatch b, GlyphAtlas text, QuickbarLayout l)
+    /// <summary>The bind mode's one-line help, above the bar (or union of visible loose bars; below when at the top).</summary>
+    private static void DrawBindBanner(VertexBatch b, GlyphAtlas text)
     {
-        float w = UiText.Measure(text, BindHelp), pad = 4f * l.S, h = text.LineHeight + 2f * pad;
-        float x0 = Math.Clamp(l.X + (l.W - w) / 2f - pad, 0f, Math.Max(0f, _cx.Vw - w - 2f * pad));
-        float y0 = l.Y - h - 2f * l.S >= 0f ? l.Y - h - 2f * l.S : l.Y + l.H + 2f * l.S;
-        Fill(b, x0, y0, x0 + w + 2f * pad, y0 + h, PanelBg, 0.95f);
-        Outline(b, x0, y0, x0 + w + 2f * pad, y0 + h, Accent2);
+        float s = PrimaryLayout().S, w = UiText.Measure(text, BindHelp), pad = 4f * s;
+        float bw = w + 2f * pad, bh = text.LineHeight + 2f * pad, gap = 2f * s;
+        float ax, ay, aw, ah;
+        if (!_cx.LooseMode)
+        {
+            QuickbarLayout l = _cx.Layout;
+            ax = l.X; ay = l.Y; aw = l.W; ah = l.H;
+        }
+        else
+        {
+            float ux0 = float.PositiveInfinity, uy0 = float.PositiveInfinity;
+            float ux1 = float.NegativeInfinity, uy1 = float.NegativeInfinity;
+            for (int k = 0; k < _cx.LooseCount; k++)
+            {
+                QuickbarLayout bar = _cx.Loose[k];
+                if (bar.X < ux0) ux0 = bar.X;
+                if (bar.Y < uy0) uy0 = bar.Y;
+                if (bar.X + bar.W > ux1) ux1 = bar.X + bar.W;
+                if (bar.Y + bar.H > uy1) uy1 = bar.Y + bar.H;
+            }
+            float uh = uy1 - uy0;
+            if (uy0 - bh - gap < 0f && _cx.Vh > 0 && uy0 + uh + gap + bh > _cx.Vh)
+            {
+                QuickbarLayout p = _cx.Loose[0];
+                ax = p.X; ay = p.Y; aw = p.W; ah = p.H;
+            }
+            else
+            {
+                ax = ux0; ay = uy0; aw = ux1 - ux0; ah = uh;
+            }
+        }
+        RustHost.QuickbarBindBannerPos(ax, ay, aw, ah, bw, bh, gap, _cx.Vw, _cx.Vh, out float x0, out float y0);
+        Fill(b, x0, y0, x0 + bw, y0 + bh, PanelBg, 0.95f);
+        Outline(b, x0, y0, x0 + bw, y0 + bh, Accent2);
         UiText.Draw(b, text, BindHelp, x0 + pad, y0 + pad + text.Ascent, Hi, x0 + w + pad + 1f);
     }
 
@@ -614,21 +842,49 @@ public sealed unsafe partial class QuickbarService
         return false;
     }
 
-    /// <summary>Size the bar, place it (bottom centre until first moved, clamped on screen) and bake its face. Cold.</summary>
+    /// <summary>Size the bar (or each loose row), place it (bottom centre until first moved, clamped on screen) and bake its face. Cold.</summary>
     private static void LayoutBar(int vw, int vh)
     {
         _cx.Vw = vw; _cx.Vh = vh; _cx.LayoutDirty = false;
         _cx.AppliedScale = Metrics.Scale;
-        QuickbarLayout l = _cx.Layout;
-        l.Layout(Metrics.Scale * QuickbarKnobs.Size.V, _cx.Binding ? QuickbarLayout.Sets : QuickbarKnobs.Rows.V,
-                 QuickbarKnobs.Arrange.V == QuickbarKnobs.SideBySide, grip: !QuickbarKnobs.Locked.V,
-                 QuickbarKnobs.GapX.V, QuickbarKnobs.GapY.V,
-                 maxW: vw > 0 ? vw - 8f : 0f, maxH: vh > 0 ? vh - 8f : 0f,
-                 cellWidth: QuickbarKnobs.CellWidth.V);
-        if (!QuickbarKnobs.Placed.V) { l.X = (vw - l.W) / 2f; l.Y = vh - l.H; }
-        else { l.X = QuickbarKnobs.X.V; l.Y = QuickbarKnobs.Y.V; }
-        l.X = Window.ClampAxis(l.X, l.W, vw); l.Y = Window.ClampAxis(l.Y, l.H, vh);
-        float px = MathF.Round(Math.Clamp(LabelPx * l.S, TextRig.MinFontPx, TextRig.AtlasMaxPx));
+        bool loose = QuickbarKnobs.IsLoose;
+        int rows = _cx.Binding ? QuickbarLayout.Sets : Math.Clamp(QuickbarKnobs.Rows.V, 1, QuickbarLayout.Sets);
+        bool grip = !QuickbarKnobs.Locked.V;
+        if (loose != _cx.LooseMode || (loose && rows < _cx.LooseCount) || !grip) CancelMovers();
+        _cx.LooseMode = loose;
+        _cx.LooseCount = rows;
+        float size = Metrics.Scale * QuickbarKnobs.Size.V;
+        float gapX = QuickbarKnobs.GapX.V, gapY = QuickbarKnobs.GapY.V, cellW = QuickbarKnobs.CellWidth.V;
+        float maxW = vw > 0 ? vw - 8f : 0f, maxH = vh > 0 ? vh - 8f : 0f;
+        float fontScale;
+        if (!loose)
+        {
+            bool vert = QuickbarKnobs.IsVertical;
+            QuickbarLayout l = _cx.Layout;
+            if (vert != l.Vertical) CancelMovers();
+            l.Layout(size, rows, QuickbarKnobs.Arrange.V == QuickbarKnobs.SideBySide, grip: grip,
+                     gapX, gapY, maxW: maxW, maxH: maxH, cellWidth: cellW, vertical: vert);
+            RustHost.QuickbarLooseDefaultPos(0, vert, vw, vh, l.W, l.H, 0f, l.S, out float defX, out float defY);
+            QuickbarKnobs.Placement.EnsureAnchored(vw, vh, l.W, l.H);
+            QuickbarKnobs.Placement.ResolvePosition(vw, vh, l.W, l.H, defX, defY, out l.X, out l.Y);
+            fontScale = l.S;
+        }
+        else
+        {
+            fontScale = float.PositiveInfinity;
+            for (int k = 0; k < QuickbarLayout.Sets; k++)
+            {
+                bool vert = QuickbarKnobs.IsLooseVertical(k);
+                QuickbarLayout l = _cx.Loose[k];
+                l.Layout(size, 1, sideBySide: false, grip: grip, gapX, gapY, maxW: maxW, maxH: maxH, cellWidth: cellW, vertical: vert);
+                RustHost.QuickbarLooseDefaultPos(k, vert, vw, vh, l.W, l.H, vert ? gapX : gapY, l.S, out float defX, out float defY);
+                QuickbarKnobs.LoosePlacements[k].EnsureAnchored(vw, vh, l.W, l.H);
+                QuickbarKnobs.LoosePlacements[k].ResolvePosition(vw, vh, l.W, l.H, defX, defY, out l.X, out l.Y);
+                if (k < rows && l.S < fontScale) fontScale = l.S;
+            }
+            if (!float.IsFinite(fontScale)) fontScale = _cx.Loose[0].S;
+        }
+        float px = MathF.Round(Math.Clamp(LabelPx * fontScale, TextRig.MinFontPx, TextRig.AtlasMaxPx));
         string face = QuickbarKnobs.Text.Typeface.V;
         if (px != _cx.TextPx || face != _cx.Typeface)
         {

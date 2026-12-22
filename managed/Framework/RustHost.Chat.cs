@@ -36,6 +36,8 @@ internal struct RustParsedCommand
 {
     public int Channel;
     public byte HasTarget;
+    public byte TargetByPlayer;
+    public byte TargetByServer;
     public uint TargetStart;
     public uint TargetLen;
     public uint RestStart;
@@ -111,6 +113,12 @@ public static unsafe partial class RustHost
     private static extern byte cxrs_chat_init(nint hooks, nint frames, nuint ingestCb, nuint openCb, nuint openTellCb, nuint openSetFocusCb);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern byte cxrs_chat_init_tap(nint hooks, nint frames);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void cxrs_chat_set_log_ingest_cb(nuint cb);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern int cxrs_chat_server_minor();
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
@@ -124,6 +132,12 @@ public static unsafe partial class RustHost
 
     internal static bool ChatInit(HookService hooks, nuint ingestCb, nuint openCb, nuint openTellCb, nuint openSetFocusCb)
         => cxrs_chat_init(hooks.RustHandle, FrameRegistry.Global.RustHandle, ingestCb, openCb, openTellCb, openSetFocusCb) != 0;
+
+    internal static bool ChatInitTap(HookService hooks)
+        => cxrs_chat_init_tap(hooks.RustHandle, FrameRegistry.Global.RustHandle) != 0;
+
+    internal static void ChatSetLogIngestCb(nuint cb)
+        => cxrs_chat_set_log_ingest_cb(cb);
 
     internal static int ChatServerMinor() => cxrs_chat_server_minor();
 
@@ -174,6 +188,9 @@ public static unsafe partial class RustHost
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern nuint cxrs_chat_tell_take_echo(char* raw, nuint rawLen, char* dst, nuint dstCap);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern nuint cxrs_chat_tell_peek_echo(char* raw, nuint rawLen, char* dst, nuint dstCap);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern void cxrs_chat_tell_clear();
@@ -229,6 +246,17 @@ public static unsafe partial class RustHost
         fixed (char* dp = buf)
         {
             nuint n = cxrs_chat_tell_take_echo(sp, (nuint)raw.Length, dp, (nuint)buf.Length);
+            return n == 0 ? "" : new string(buf[..(int)n]);
+        }
+    }
+
+    internal static string ChatTellPeekEcho(string raw)
+    {
+        Span<char> buf = stackalloc char[512];
+        fixed (char* sp = raw)
+        fixed (char* dp = buf)
+        {
+            nuint n = cxrs_chat_tell_peek_echo(sp, (nuint)raw.Length, dp, (nuint)buf.Length);
             return n == 0 ? "" : new string(buf[..(int)n]);
         }
     }
@@ -312,6 +340,9 @@ public static unsafe partial class RustHost
     private static extern byte cxrs_chat_run_console_utf8(byte* cmd, nuint cmdLen);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern byte cxrs_chat_console_allowed();
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern void cxrs_chat_classify_markup_u16(char* src, nuint srcLen, byte* outCls, nuint outLen);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
@@ -368,6 +399,9 @@ public static unsafe partial class RustHost
             return hit != 0;
         }
     }
+
+    /// <summary>Whether vanilla's <c>/d</c> would run its console command here: a game master, or debug mode.</summary>
+    internal static bool ChatConsoleAllowed() => cxrs_chat_console_allowed() != 0;
 
     internal static bool ChatRunConsole(string cmd)
     {
@@ -534,6 +568,19 @@ public static unsafe partial class RustHost
     private static extern nint cxrs_chat_edit_new();
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern void cxrs_chat_edit_free(nint h);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern nint cxrs_chat_filter_new(int kind, char* pattern, nuint patternLen, int* status, byte* err, nuint errCap, nuint* errLen);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void cxrs_chat_filter_free(nint h);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern byte cxrs_chat_filter_matches(nint h, char* text, nuint textLen, uint channel, byte withName);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern byte cxrs_chat_filter_names_speaker(uint channel);
+
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern int cxrs_chat_edit_cursor(nint h);
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
@@ -605,6 +652,41 @@ public static unsafe partial class RustHost
 
     internal static nint ChatEditNew() => cxrs_chat_edit_new();
     internal static void ChatEditFree(nint h) => cxrs_chat_edit_free(h);
+
+    /// <summary>Compile a chat tab filter into a handle <see cref="ChatFilterFree"/> releases. <paramref name="kind"/> is
+    /// Rust's <c>FilterKind</c>: 0 a <c>regex</c> crate regular expression, 1 / 2 / 3 a plain text the message starts
+    /// with / contains / ends with. Zero when it does not compile, with <paramref name="error"/> saying why.</summary>
+    internal static nint ChatFilterNew(int kind, string pattern, out string error)
+    {
+        const int ErrCap = 160; // not-an-offset: byte count of the reason buffer
+        byte* err = stackalloc byte[ErrCap];
+        int status; nuint errLen;
+        nint h;
+        fixed (char* p = pattern) h = cxrs_chat_filter_new(kind, p, (nuint)pattern.Length, &status, err, ErrCap, &errLen);
+        error = status switch
+        {
+            0 => "",
+            1 => Encoding.ASCII.GetString(err, (int)errLen),
+            2 => "too long or too complex",
+            3 => "not valid text",
+            _ => "not a kind of filter",
+        };
+        return h;
+    }
+
+    internal static void ChatFilterFree(nint h) => cxrs_chat_filter_free(h);
+
+    /// <summary>Whether a line on <paramref name="channel"/> opens with its speaker's name, so a filter there can be
+    /// told to read the name too.</summary>
+    internal static bool ChatFilterNamesSpeaker(uint channel) => cxrs_chat_filter_names_speaker(channel) != 0;
+
+    /// <summary>Whether the compiled filter passes the line <paramref name="text"/> that arrived on <paramref name="channel"/>:
+    /// Rust reads its message, which on a speech channel is what follows the speaker's name, or with
+    /// <paramref name="withName"/> the whole line. No managed allocation.</summary>
+    internal static bool ChatFilterMatches(nint h, string text, uint channel, bool withName)
+    {
+        fixed (char* t = text) return cxrs_chat_filter_matches(h, t, (nuint)text.Length, channel, withName ? (byte)1 : (byte)0) != 0;
+    }
     internal static int ChatEditCursor(nint h) => cxrs_chat_edit_cursor(h);
     internal static int ChatEditLength(nint h) => cxrs_chat_edit_length(h);
 

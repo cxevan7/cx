@@ -47,6 +47,12 @@ internal static unsafe class NuiHapticsService
         public IntPtr* CtxSlot;
         public readonly FramedRect[] Framed = new FramedRect[MaxTracked];
         public int FramedCount;
+        public readonly nint[] ShadowWins = new nint[MaxWalk];
+        public readonly FramedRect[] ShadowBox = new FramedRect[MaxWalk];
+        public readonly bool[] ShadowMin = new bool[MaxWalk];
+        public readonly RustNuiShadow[] ShadowAnswers = new RustNuiShadow[MaxWalk];
+        public readonly RustNuiLoadingRect[] LoadingRects = new RustNuiLoadingRect[16];
+        public int LoadingCount;
         public readonly ulong[] PrevOpen = new ulong[MaxTracked];
         public int PrevOpenCount;
         public readonly ulong[] CurrOpen = new ulong[MaxTracked];
@@ -64,6 +70,7 @@ internal static unsafe class NuiHapticsService
         public void ResetTransient()
         {
             FramedCount = 0;
+            LoadingCount = 0;
             PrevOpenCount = 0;
             CurrOpenCount = 0;
             InGameWarmup = 0;
@@ -78,7 +85,7 @@ internal static unsafe class NuiHapticsService
 
     internal static void Init(ExtenderLog log, HookService hooks)
     {
-        _ = (NuiKnobs.Enabled, NuiKnobs.NuiSounds, NuiKnobs.WindowShadows, NuiKnobs.PressFeedback, NuiKnobs.WindowOpacity);
+        _ = (NuiKnobs.Enabled, NuiKnobs.NuiSounds, NuiKnobs.WindowShadows, NuiKnobs.PressFeedback, NuiKnobs.Loader, NuiKnobs.WindowOpacity);
         if (_s.ShadowWin == null)
         {
             _s.ShadowWin = new Window(0, 0, 0, 0)
@@ -99,7 +106,7 @@ internal static unsafe class NuiHapticsService
                 CapturesPointer = false,
                 AboveScreenFade = true,
                 HitTestOverride = static (_, _) => false,
-                DrawContent = DrawPressFeedback,
+                DrawContent = DrawAboveNui,
             };
             UiHost.SendToBack(_s.PressWin);
         }
@@ -126,6 +133,7 @@ internal static unsafe class NuiHapticsService
     private static void CaptureLive()
     {
         _s.FramedCount = 0;
+        _s.LoadingCount = 0;
         if (!NuiKnobs.Enabled.V || _s.CtxSlot == null)
         {
             ResetOpenTracking();
@@ -138,7 +146,11 @@ internal static unsafe class NuiHapticsService
             Cancel();
             return;
         }
-        SnapshotContext(ctx, trackSounds: GameGate.InGame, _s.Clock());
+        // Snapshot Stage 2 loading rects here at NkPriority=25 (before NuiFlush calls nk_clear and advances ctx.seq).
+        _s.LoadingCount = (GameGate.InGame && NuiKnobs.Loader.V)
+            ? RustHost.NuiHydrationRects(_s.LoadingRects)
+            : 0;
+        SnapshotContext(ctx, trackSounds: GameGate.InGame);
     }
 
     private static void ResetOpenTracking()
@@ -150,7 +162,7 @@ internal static unsafe class NuiHapticsService
 
     /// <summary>Walk <paramref name="ctx"/>'s live window list, recording framed windows for drop shadows and diffing
     /// <c>JsonWindow::*</c> ids for open/close sounds. Hot, allocation-free once window styles are seen.</summary>
-    internal static void SnapshotContext(IntPtr ctx, bool trackSounds, long now)
+    internal static void SnapshotContext(IntPtr ctx, bool trackSounds)
     {
         _s.FramedCount = 0;
         _s.CurrOpenCount = 0;
@@ -159,6 +171,7 @@ internal static unsafe class NuiHapticsService
         ulong allocated = c.MemAllocated;
         uint seq = c.Seq;
         bool wantShadows = NuiKnobs.WindowShadows.V && mem != null;
+        int asked = 0;
 
         int walked = 0;
         for (IntPtr w = c.WindowBegin; w != IntPtr.Zero && walked < MaxWalk; w = new NkWindow(w).Next, walked++)
@@ -170,29 +183,36 @@ internal static unsafe class NuiHapticsService
             bool isServerNui;
             fixed (byte* n = win.Name)
             {
-                hash = NuiWindows.Hash(n);
+                hash = RustHost.NuiWindowHash(n);
                 isServerNui = IsJsonWindowName(n);
             }
 
             if (trackSounds && isServerNui && _s.CurrOpenCount < MaxTracked && !ContainsHash(_s.CurrOpen, _s.CurrOpenCount, hash))
                 _s.CurrOpen[_s.CurrOpenCount++] = hash;
 
-            if (wantShadows && _s.FramedCount < MaxTracked)
+            if (wantShadows)
             {
                 float bx = win.Bounds[0], by = win.Bounds[1], bw = win.Bounds[2], bh = win.Bounds[3];
                 bool minimized = (win.Flags & WinMinimized) != 0;
-                if ((minimized || ShadowBounds(bx, by, bw, bh))
-                    && NuiWindows.HasChrome(mem, allocated, win, out float chromeBottom))
+                if (minimized || ShadowBounds(bx, by, bw, bh))
                 {
-                    if (minimized) bh = chromeBottom - by;
-                    if (ShadowBounds(bx, by, bw, bh))
-                    {
-                        float alpha = NuiWindows.ShadowAlpha(win, hash, now);
-                        if (alpha > 0.05f)
-                            _s.Framed[_s.FramedCount++] = new FramedRect { X = bx, Y = by, W = bw, H = bh, Alpha = alpha };
-                    }
+                    _s.ShadowWins[asked] = w;
+                    _s.ShadowBox[asked] = new FramedRect { X = bx, Y = by, W = bw, H = bh };
+                    _s.ShadowMin[asked++] = minimized;
                 }
             }
+        }
+
+        // every candidate's chrome and alpha in one call, then the framed ones in walk order as before
+        RustHost.NuiWindowShadows(mem, allocated, _s.ShadowWins, _s.ShadowAnswers, asked, CX.Alloy.GuiPass.Capturing);
+        for (int i = 0; i < asked && _s.FramedCount < MaxTracked; i++)
+        {
+            ref readonly RustNuiShadow a = ref _s.ShadowAnswers[i];
+            if (a.Found == 0) continue;
+            FramedRect r = _s.ShadowBox[i];
+            if (_s.ShadowMin[i]) r.H = a.Bottom - r.Y;
+            if (ShadowBounds(r.X, r.Y, r.W, r.H) && a.Alpha > 0.05f)
+                _s.Framed[_s.FramedCount++] = r with { Alpha = a.Alpha };
         }
 
         DiffOpenClose(trackSounds);
@@ -369,16 +389,37 @@ internal static unsafe class NuiHapticsService
         }
     }
 
-    private static void DrawPressFeedback()
+    private static void DrawAboveNui()
     {
-        if (!NuiKnobs.Enabled.V || !NuiKnobs.PressFeedback.V || !GameGate.InGame) return;
-        if (!(_s.Pressed && _s.Inside) && _s.PulseDurSec <= 0f) return;
+        if (!NuiKnobs.Enabled.V || !GameGate.InGame || LoadScreen.PanelUp || MovieService.OnScreen) return;
+        bool drawPress = NuiKnobs.PressFeedback.V && ((_s.Pressed && _s.Inside) || _s.PulseDurSec > 0f);
+        int loadingCount = NuiKnobs.Loader.V ? _s.LoadingCount : 0;
+        if (!drawPress && loadingCount == 0) return;
+
         GlyphAtlas? atlas = TextRig.Atlas;
         if (atlas == null || !TextRig.Ready) return;
         VertexBatch b = _s.PressBatch ??= new VertexBatch(atlas.SolidU, atlas.SolidV);
         b.Reset(atlas.SolidU, atlas.SolidV);
-        EmitPressFeedback(b, _s.Clock());
+        if (loadingCount > 0)
+            EmitLoadingOverlays(b, _s.LoadingRects.AsSpan(0, loadingCount), MathF.Max(1f, Metrics.GameUiScale), UiMotion.Enabled);
+        if (drawPress)
+            EmitPressFeedback(b, _s.Clock());
         if (b.VertexCount > 0) TextRig.DrawBatch(b.AsSpan(), b.VertexCount);
+    }
+
+    internal static void EmitLoadingOverlays(VertexBatch b, ReadOnlySpan<RustNuiLoadingRect> rects, float scale, bool animate)
+    {
+        Span<RustNuiOverlayFill> fills = stackalloc RustNuiOverlayFill[48];
+        ChromeCol col = PanelChrome.Tx;
+        for (int i = 0; i < rects.Length; i++)
+        {
+            int n = RustHost.NuiHydrationPlan(in rects[i], scale, animate, fills);
+            for (int j = 0; j < n; j++)
+            {
+                ref readonly RustNuiOverlayFill f = ref fills[j];
+                PanelChrome.Fill(b, f.X0, f.Y0, f.X1, f.Y1, col, f.Alpha);
+            }
+        }
     }
 
     internal static void EmitPressFeedback(VertexBatch b, long now)
@@ -413,6 +454,7 @@ internal static unsafe class NuiHapticsService
     internal static void SelfCheck(ExtenderLog log)
     {
         var check = new Checker(log, "NuiHapticsService.SelfCheck");
+        check.Expect(RustHost.NuiShadowAbiOk(), "the drop-shadow answer's layout matches cx_host's");
         _s.ResetTransient();
         bool prevEnabled = NuiKnobs.Enabled.V;
         bool prevSounds = NuiKnobs.NuiSounds.V;
@@ -475,7 +517,7 @@ internal static unsafe class NuiHapticsService
 
                 // Warmup frames suppress open sounds for pre-existing HUD windows.
                 for (int f = 0; f < WarmupFrames; f++)
-                    SnapshotContext(ctxBuf, trackSounds: true, fakeNow);
+                    SnapshotContext(ctxBuf, trackSounds: true);
                 check.Expect(soundCount == 0, "warmup frames do not emit open sounds for initial HUD windows");
                 check.Expect(_s.FramedCount == 1 && _s.Framed[0].X == 50f && _s.Framed[0].W == 240f,
                     "only the framed window is captured for shadows; the borderless HUD overlay is skipped");
@@ -486,45 +528,45 @@ internal static unsafe class NuiHapticsService
 
                 // Closing w2 (hud) after warmup emits gui_close once.
                 w1.Next = IntPtr.Zero;
-                SnapshotContext(ctxBuf, trackSounds: true, fakeNow);
+                SnapshotContext(ctxBuf, trackSounds: true);
                 check.Expect(soundCount == 1 && lastSound == UiSound.Close, "closing a JsonWindow emits gui_close");
 
                 // Re-opening w2 emits gui_open once.
                 fakeNow += Stopwatch.Frequency;
                 w1.Next = w2Buf;
-                SnapshotContext(ctxBuf, trackSounds: true, fakeNow);
+                SnapshotContext(ctxBuf, trackSounds: true);
                 check.Expect(soundCount == 2 && lastSound == UiSound.Open, "opening a JsonWindow emits gui_open");
 
                 // Steady frame emits nothing.
-                SnapshotContext(ctxBuf, trackSounds: true, fakeNow);
+                SnapshotContext(ctxBuf, trackSounds: true);
                 check.Expect(soundCount == 2, "steady open windows emit no extra sounds");
 
                 // A window shut and reopened on consecutive frames plays one sound, not one a frame.
                 fakeNow += Stopwatch.Frequency;
                 w1.Next = IntPtr.Zero;
-                SnapshotContext(ctxBuf, trackSounds: true, fakeNow);
+                SnapshotContext(ctxBuf, trackSounds: true);
                 w1.Next = w2Buf;
-                SnapshotContext(ctxBuf, trackSounds: true, fakeNow);
+                SnapshotContext(ctxBuf, trackSounds: true);
                 w1.Next = IntPtr.Zero;
-                SnapshotContext(ctxBuf, trackSounds: true, fakeNow);
+                SnapshotContext(ctxBuf, trackSounds: true);
                 w1.Next = w2Buf;
-                SnapshotContext(ctxBuf, trackSounds: true, fakeNow);
+                SnapshotContext(ctxBuf, trackSounds: true);
                 check.Expect(soundCount == 3 && lastSound == UiSound.Close, $"per-frame open/close plays one sound (got {soundCount - 2})");
                 fakeNow += Stopwatch.Frequency;
 
                 // Bounds that are no layout (infinite, or far past any screen) get no shadow.
                 w1.Bounds[2] = float.PositiveInfinity;
-                SnapshotContext(ctxBuf, trackSounds: true, fakeNow);
+                SnapshotContext(ctxBuf, trackSounds: true);
                 check.Expect(_s.FramedCount == 0, "an infinite window width is given no shadow");
                 w1.Bounds[2] = 240; w1.Bounds[0] = 1e9f;
-                SnapshotContext(ctxBuf, trackSounds: true, fakeNow);
+                SnapshotContext(ctxBuf, trackSounds: true);
                 check.Expect(_s.FramedCount == 0, "a window origin far off any screen is given no shadow");
                 w1.Bounds[0] = 50;
 
                 // Disabling nui.sounds silences open/close sounds.
                 NuiKnobs.NuiSounds.SetTransient(false);
                 w1.Next = IntPtr.Zero;
-                SnapshotContext(ctxBuf, trackSounds: true, fakeNow);
+                SnapshotContext(ctxBuf, trackSounds: true);
                 check.Expect(soundCount == 3, "nui.sounds=false silences window close sound");
                 NuiKnobs.NuiSounds.SetTransient(true);
 
@@ -534,7 +576,7 @@ internal static unsafe class NuiHapticsService
                 var hdrFill = new NkCommandRectFilled(queue.Begin(w1).Ptr);
                 hdrFill.X = 50; hdrFill.Y = 60; hdrFill.W = 240; hdrFill.H = 26;
                 w1.Flags = WinMinimized;
-                SnapshotContext(ctxBuf, trackSounds: true, fakeNow);
+                SnapshotContext(ctxBuf, trackSounds: true);
                 check.Expect(_s.FramedCount == 1 && _s.Framed[0].X == 50f && _s.Framed[0].Y == 60f
                     && _s.Framed[0].W == 240f && _s.Framed[0].H == 26f,
                     $"collapsed framed window shadows only its title bar (got count={_s.FramedCount}, h={(_s.FramedCount > 0 ? _s.Framed[0].H : -1f)})");
@@ -550,7 +592,7 @@ internal static unsafe class NuiHapticsService
                 img0.X = 50; img0.Y = 60; img0.W = 240; img0.H = 8;
                 var img1 = new NkCommandImage(queue.After(img0Cmd).Ptr);
                 img1.X = 50; img1.Y = 68; img1.W = 240; img1.H = 20;
-                SnapshotContext(ctxBuf, trackSounds: true, fakeNow);
+                SnapshotContext(ctxBuf, trackSounds: true);
                 check.Expect(_s.FramedCount == 1 && _s.Framed[0].H == 28f,
                     $"collapsed 9-slice header shadows to bottommost image slice (got count={_s.FramedCount}, h={(_s.FramedCount > 0 ? _s.Framed[0].H : -1f)})");
 
@@ -558,13 +600,13 @@ internal static unsafe class NuiHapticsService
                 WriteCmd(q, 5, 16, 6);
                 WriteCmd(q, 6, 1, 7);
                 w1.BufBegin = 5 * CmdSlot; w1.BufEnd = 7 * CmdSlot;
-                SnapshotContext(ctxBuf, trackSounds: true, fakeNow);
+                SnapshotContext(ctxBuf, trackSounds: true);
                 check.Expect(_s.FramedCount == 0, "collapsed window without header rect/image emits no full-height shadow");
 
                 // Uncollapsing restores the full window shadow without emitting a reopen sound.
                 w1.BufBegin = 0; w1.BufEnd = 3 * CmdSlot;
                 w1.Flags = 0;
-                SnapshotContext(ctxBuf, trackSounds: true, fakeNow);
+                SnapshotContext(ctxBuf, trackSounds: true);
                 check.Expect(_s.FramedCount == 1 && _s.Framed[0].H == 180f && soundCount == 3,
                     $"uncollapsing restores full window shadow height (got count={_s.FramedCount}, h={(_s.FramedCount > 0 ? _s.Framed[0].H : -1f)})");
             }
@@ -619,6 +661,20 @@ internal static unsafe class NuiHapticsService
             OnPressHit(in btn, 120, 130);
             OnRelease(120, 130);
             check.Expect(_s.PulseDurSec == 0f, "ui.motion=off skips post-release fade pulse");
+
+            // 3. Stage 2 loading overlay emission (normal framed window + compact dot fallback + invalid rect).
+            Span<RustNuiLoadingRect> loadRects = stackalloc RustNuiLoadingRect[2];
+            loadRects[0] = new RustNuiLoadingRect { X = 100f, Y = 80f, W = 420f, H = 260f, ElapsedMs = 300 };
+            loadRects[1] = new RustNuiLoadingRect { X = 20f, Y = 20f, W = 64f, H = 36f, ElapsedMs = 240 };
+            pb.Reset(0f, 0f);
+            EmitLoadingOverlays(pb, loadRects, 1f, animate: true);
+            check.Expect(pb.VertexCount >= 42, $"loading overlay emits placeholder bars + compact dots (got {pb.VertexCount} verts)");
+
+            Span<RustNuiLoadingRect> tinyRect = stackalloc RustNuiLoadingRect[1];
+            tinyRect[0] = new RustNuiLoadingRect { X = 0f, Y = 0f, W = 8f, H = 8f, ElapsedMs = 300 };
+            pb.Reset(0f, 0f);
+            EmitLoadingOverlays(pb, tinyRect, 1f, animate: true);
+            check.Expect(pb.VertexCount == 0, "tiny invalid loading rect emits no placeholder geometry");
         }
         finally
         {

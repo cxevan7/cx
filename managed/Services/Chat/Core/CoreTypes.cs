@@ -31,6 +31,7 @@ public enum TsSource { Local, Game }
 /// angle, Radial centre -> edge, Conic mirrored around the angle.</summary>
 public enum BgMode { Solid, Linear, Radial, Conic }
 
-/// <summary>A clickable portrait rect in screen pixels, carrying its line's speaker name and PlayerId for tell
-/// targeting (<see cref="TellTarget.OfLine"/>).</summary>
-public readonly record struct PortraitHit(float X, float Y, float W, float H, uint PlayerId, string Speaker);
+/// <summary>A clickable portrait rect in screen pixels, carrying its line's sender (a player name) and PlayerId for tell
+/// targeting (<see cref="TellTarget.OfLine"/>). <paramref name="TipOnly"/> marks the speaker's name in a line drawn
+/// without its portrait: hovering it shows the player-name tip, and a click on it is the text's, not a tell.</summary>
+public readonly record struct PortraitHit(float X, float Y, float W, float H, uint PlayerId, string Speaker, bool TipOnly = false);

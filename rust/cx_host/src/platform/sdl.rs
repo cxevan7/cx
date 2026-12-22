@@ -2,13 +2,15 @@
 //!
 //! All helpers here are zero-allocation and null-safe off-device.
 
+use cx_core::camera::solve::{DRIVE_ACTION_COUNT, DRIVE_ACTION_FIRST, DRIVE_ACTION_LAST};
 use cx_core::ui::arbiter::{
     NK_WIN_CLOSED, NK_WIN_HIDDEN, gui_pointer, nuklear_win_closable, nuklear_win_visible,
     point_in_rect, rects_overlap,
 };
 
 use crate::engine::engine_gen::views::{
-    CClientExoAppInternal, CExoInput, CExoInputInternal, CGuiMan, CGuiObject, NkContext, NkWindow,
+    CClientExoAppInternal, CExoInput, CExoInputEventDesc, CExoInputInternal, CExoLinkedListNode,
+    CGuiMan, CGuiObject, NkContext, NkWindow,
 };
 use crate::engine::engine_gen::{SymId, fns};
 use crate::engine::symbols::resolve_sym;
@@ -192,6 +194,60 @@ pub fn exo_input_internal() -> CExoInputInternal {
     } else {
         unsafe { CExoInput::new(inst).internal() }
     }
+}
+
+/// Reads the engine's current keyboard scancodes for drive actions `0x57..=0x5d`
+/// (`[strafe_l, strafe_r, fwd_walk, fwd_run, back, turn_l, turn_r]`), `0` when unbound or unavailable.
+pub fn engine_drive_scancodes() -> [i32; DRIVE_ACTION_COUNT] {
+    const FIRST_KB_KEY: usize = 10;
+    const MAX_WALK: usize = 512;
+    let mut out = [0i32; DRIVE_ACTION_COUNT];
+    let internal = exo_input_internal();
+    if internal.is_null() {
+        return out;
+    }
+    let lists = unsafe { internal.desc_lists() };
+    if lists.is_null() {
+        return out;
+    }
+    let kb = unsafe { lists.keyboard() };
+    if kb.is_null() {
+        return out;
+    }
+    let table = unsafe {
+        core::slice::from_raw_parts(internal.key_scancodes_ptr(), CExoInputInternal::KEY_SCANCODES_COUNT)
+    };
+    let mut node_ptr = unsafe { kb.head().ptr };
+    let mut slow_ptr = node_ptr;
+    let mut walked = 0usize;
+    while node_ptr != 0 && walked < MAX_WALK {
+        let node = CExoLinkedListNode::new(node_ptr);
+        let desc = CExoInputEventDesc::new(unsafe { node.data().ptr });
+        if !desc.is_null() {
+            let action = unsafe { desc.action() };
+            if (DRIVE_ACTION_FIRST..=DRIVE_ACTION_LAST).contains(&action) {
+                let raw_key = unsafe { desc.key() };
+                let modifier = raw_key >> 8;
+                let key_idx = (raw_key & 0xff) as usize;
+                if modifier <= 1 && (FIRST_KB_KEY..table.len()).contains(&key_idx) {
+                    let sc = table[key_idx];
+                    if sc > 0 {
+                        out[(action - DRIVE_ACTION_FIRST) as usize] = sc;
+                    }
+                }
+            }
+        }
+        let next_ptr = unsafe { node.next().ptr };
+        walked += 1;
+        if (walked & 1) == 0 && slow_ptr != 0 {
+            slow_ptr = unsafe { CExoLinkedListNode::new(slow_ptr).next().ptr };
+        }
+        if next_ptr != 0 && next_ptr == slow_ptr {
+            break;
+        }
+        node_ptr = next_ptr;
+    }
+    out
 }
 
 /// Live `nk_context*` (0 before Nuklear init or off-device).
@@ -390,8 +446,24 @@ pub fn gui_tag_u32(gui: isize) -> u32 {
 }
 
 #[inline]
+pub(crate) unsafe fn vanilla_radial_open_ptr(ptr: *const i32) -> bool {
+    !ptr.is_null() && unsafe { core::ptr::read_unaligned(ptr) > 0 }
+}
+
+/// True while an engine (vanilla) `CRadialMenu` is active (`CRadialMenu::static_nMenuDepth > 0`).
+/// Always false under CX's cascade radial (which skips `ActivateInternal`) and off-device.
+#[inline]
+pub fn vanilla_radial_open() -> bool {
+    let slot = resolve_sym(SymId::RadialMenuDepth);
+    if slot == 0 {
+        return false;
+    }
+    unsafe { vanilla_radial_open_ptr(core::ptr::with_exposed_provenance::<i32>(slot as usize)) }
+}
+
+#[inline]
 pub fn engine_gui_wants_press() -> bool {
-    nui_hovered() || vanilla_gui_at(GUI_PRESS_MASK) != 0
+    vanilla_radial_open() || nui_hovered() || vanilla_gui_at(GUI_PRESS_MASK) != 0
 }
 
 #[inline]
@@ -459,5 +531,32 @@ pub fn redraw_quickbar() {
         && let Some(update) = fns::update_quick_bar_appearance()
     {
         unsafe { update(intern.ptr) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vanilla_radial_open_reads_positive_depth_and_is_null_safe() {
+        assert!(!vanilla_radial_open());
+        assert!(!engine_gui_wants_press());
+        unsafe {
+            assert!(!vanilla_radial_open_ptr(core::ptr::null()));
+            let zero = 0i32;
+            let neg = -1i32;
+            let one = 1i32;
+            let sub = 2i32;
+            assert!(!vanilla_radial_open_ptr(&raw const zero));
+            assert!(!vanilla_radial_open_ptr(&raw const neg));
+            assert!(vanilla_radial_open_ptr(&raw const one));
+            assert!(vanilla_radial_open_ptr(&raw const sub));
+        }
+    }
+
+    #[test]
+    fn engine_drive_scancodes_is_zeroed_off_device() {
+        assert_eq!(engine_drive_scancodes(), [0; DRIVE_ACTION_COUNT]);
     }
 }

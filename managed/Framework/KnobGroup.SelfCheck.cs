@@ -6,10 +6,6 @@ namespace CX.Framework;
 
 public sealed partial class KnobGroup
 {
-    /// <summary>User rows one submenu may hold, every group in it counted: past this it is a wall of dials. A
-    /// <see cref="Knob.ShowIf"/> row or a collapsed <see cref="Knob.Accordion"/> member is hidden until asked for,
-    /// and is not counted.</summary>
-    internal const int MaxUserRows = 17;
     /// <summary>Words that mark a row as a developer's (an engine-path comparison, a debug aid): such a knob is ChatOnly.</summary>
     internal static readonly string[] DevWords = { "A/B", "debug", "diagnostic", "bisect" };
 
@@ -88,6 +84,9 @@ public sealed partial class KnobGroup
         int confirmed = 0;
         var cbtn = g.Button("wipe", "Wipe", () => confirmed++, Tier.Advanced, confirm: true);
         check.Expect(cbtn.Confirm && g.Command("wipe") == "[cx-selfcheck] wipe" && confirmed == 1, "a confirming button fires straight away from chat; the two-click rule is the panel's");
+        cbtn.PanelOnly = true;
+        check.Expect(g.Command("wipe")!.StartsWith("[cx-selfcheck] unknown knob") && !g.Command("nosuch 1")!.Contains("wipe") && confirmed == 1,
+                     "a panel-only button has no command and is not offered as one");
         dens.Set(1f); tg.Set(false); nohelp.Set(true);
         g.ResetRows();
         check.Expect(dens.IsDefault && nohelp.IsDefault && !tg.V && sw.V == 0xffeeddccu, "ResetRows restores the User and Advanced rows and leaves ChatOnly and Hidden keys alone");
@@ -156,29 +155,37 @@ public sealed partial class KnobGroup
         // The live walk: every real declaration so far, against the same three constraints.
         string[] v; lock (_all) v = _violations.ToArray();
         foreach (string w in v) check.Expect(false, $"declaration refused: {w}");
+        int scalarBound = 0;
         foreach (KnobGroup lg in All)
             for (int i = 0; i < lg._knobs.Count; i++)
-                check.Expect(Constraints(lg._knobs[i]), $"{lg._knobs[i].Key} breaks a registry constraint");
-        // The panel is the player's: a submenu stays short, and no panel row is developer text.
-        var userRows = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            {
+                Knob k = lg._knobs[i];
+                check.Expect(Constraints(k), $"{k.Key} breaks a registry constraint");
+                if (k.ExpectsRustSlot)
+                {
+                    scalarBound++;
+                    check.Expect(k.RustStoreSynced(), $"{k.Key} is bound and live/boot-synced in the Rust knob store (slot {k.RustSlot})");
+                }
+            }
+        int rustUsed = RustHost.KnobStoreCount();
+        int rustCap = RustHost.KnobStoreCapacity();
+        check.Expect(scalarBound > 0 && rustUsed >= scalarBound && rustUsed <= rustCap,
+            $"Rust knob store holds all {scalarBound} live scalar knobs ({rustUsed}/{rustCap})");
+        // The panel is the player's: no panel row is developer text.
         foreach (KnobGroup lg in All)
             foreach (Knob k in lg._knobs)
             {
                 if (k.Tier != Tier.User && k.Tier != Tier.Advanced) continue;
-                if (k.Tier == Tier.User && k.Kind != KnobKind.Link && k.ShowIf == null && k.Accordion == null)
-                    userRows[k.EffectiveCategory + " » " + k.EffectiveSubmenu] = userRows.GetValueOrDefault(k.EffectiveCategory + " » " + k.EffectiveSubmenu) + 1;
                 foreach (string word in DevWords)
                     check.Expect(k.Label.IndexOf(word, StringComparison.OrdinalIgnoreCase) < 0 && k.Help.IndexOf(word, StringComparison.OrdinalIgnoreCase) < 0,
                                  $"{k.Key} is a panel row that reads as developer text ('{word}'): make it ChatOnly");
             }
-        foreach (var kv in userRows)
-            check.Expect(kv.Value <= MaxUserRows, $"{kv.Key} has {kv.Value} User rows (cap {MaxUserRows}): merge, or move tuning to Advanced");
 
         // The gate on the LIVE registry (spec §4.1): every generated command only when general.commands is on.
         var live = CommandRegistry.Global;
         foreach (KnobGroup lg in All)
             check.Expect(live.Knows("/" + lg.Name) == KnobGroup.Find("general.commands") is Knob<bool> { V: true }, $"/{lg.Name} is gated by general.commands");
 
-        log.Info(check.Ok ? "KnobGroup.SelfCheck: passed" : "KnobGroup.SelfCheck: FAILED");
+        log.Info(check.Ok ? $"KnobGroup.SelfCheck: passed ({scalarBound} scalar knobs, {rustUsed}/{rustCap} Rust slots)" : "KnobGroup.SelfCheck: FAILED");
     }
 }

@@ -19,7 +19,7 @@ internal static class Renderer
     internal static bool On => Compose(Requested, OnDevice, seamRefused: CX.Alloy.Seam.SeamService.StoodDown);
 
     /// <summary>Did the player ask for Alloy, and can Vulkan start? What the seam asks before it installs.</summary>
-    internal static bool Requested => Enabled.Boot && VulkanUp();
+    internal static bool Requested => !ModelCompile.HeadlessActive && Enabled.Boot && VulkanUp();
 
     /// <summary>A real client, not the self-check host: off-device the seam never installs, and the suites run.</summary>
     private static bool OnDevice
@@ -60,21 +60,19 @@ internal static class Renderer
     internal static readonly Knob<string> Highlight, DrawHooks, DumpTex, WaterLike;
     /// <summary>Smooth context-aware recession on area border tiles (default) versus vanilla's flat darkening.</summary>
     internal static readonly Knob<bool> BorderFade;
-    /// <summary>The most the moving water surface may cost: 0 never, 1 at most the coarse grid, 2 as the plugin asks.</summary>
-    internal static readonly Knob<int> WaterGrid;
     /// <summary>Reduce input-to-display latency via <c>VK_NV_low_latency2</c> or <c>VK_AMD_anti_lag</c> when the GPU driver offers it.</summary>
     internal static readonly Knob<bool> LowLatency;
     /// <summary>The alpha-to-coverage layer's sample count (<see cref="CoverageLayer"/>), and whether it
     /// shapes the mask itself (per-primitive rotation, so stacked equal-alpha cards both show).</summary>
     internal static readonly Knob<int> A2c;
     internal static readonly Knob<bool> A2cMask;
-    internal static readonly Knob<bool> PltVerify;
+    internal static readonly Knob<bool> ModelMaterials, ModelTrace, PltVerify;
     /// <summary>Content stages' native versions (<c>cx_&lt;stage&gt;</c>) and the images and passes they declare.</summary>
     internal static readonly Knob<bool> Native;
     internal static readonly Knob<bool> TexPreview;
     internal static readonly Knob<bool> Bcn, Hdr, OwnedTex, TexSingle, DdsRead, HandleDrop,
                                         Spirv, VanillaBridge, HostFs, OwnSkin, DumpShaders, GpuDebug, EngineZones,
-                                        Gui, Movie, OneQueue;
+                                        Gui, Movie, OneQueue, DynBlend, Gpl;
     internal static readonly Knob<int> Border, Oit, TexCache, BcnDrip, TexDelete, MaxElements, RasterRead,
                                        ClusterCap, SkipBuckets, FrameDiff, ParityDump, StaleAudit;
     /// <summary>MiB the device-local heaps are capped at, as a smaller card would be; 0 caps nothing.</summary>
@@ -98,7 +96,12 @@ internal static class Renderer
     internal static readonly Knob<bool> HitCheck;
 
     /// <summary>Mixed mode also runs the mask pass, but only for placeable roots.</summary>
-    internal static bool OutlineHighlight => Highlight.V is "outline" or "mixed";
+    internal static bool OutlineHighlight => Outlines(Highlight.V);
+    internal static bool Outlines(string mode) => mode is "outline" or "mixed" or HighlightOutlineOnly;
+    /// <summary>The highlight mode that draws the outline and leaves the model's own colours alone.</summary>
+    internal const string HighlightOutlineOnly = "outlineonly";
+    /// <summary>The mode draws the classic glow for whole kinds of object, not only those with nothing to outline.</summary>
+    internal static bool GlowHighlight => Highlight.V is "mixed" or "glow";
 
     /// <summary>The Renderer status line: which renderer this session is running, and why when it is not
     /// Alloy. The renderer is chosen once at boot (ADR 0018's amendment to ADR 0010), so the line names the
@@ -156,14 +159,12 @@ internal static class Renderer
                .Ladder(Quality.Detail, 2f, 1.5f, 1f, 0.5f).AllowServer();
 
         G.Place("Graphics", "Effects & Visuals", 660, "World & objects");
-        Highlight = G.Dropdown("highlight", "Selection highlight", new[] { "glow", "outline", "mixed" }, "outline",
-                               new[] { "Glow", "Outline", "Mixed" },
-                               help: "Mixed outlines placeables and uses classic glow for creatures and all other objects.").AllowServer();
+        Highlight = G.Dropdown("highlight", "Selection highlight", new[] { "glow", "outline", HighlightOutlineOnly, "mixed" }, "outline",
+                               new[] { "Glow", "Outline", "Outline, no fill", "Mixed" },
+                               help: "Outline also tints the model faintly; Outline, no fill keeps its own colors. Mixed outlines placeables and uses classic glow for creatures and all other objects.",
+                               changed: AlloyRenderer.InvalidateRecords).AllowServer();
         BorderFade = G.Toggle("borderfade", "Smooth area border fade", true,
                               help: "Gently blend edge tiles beyond the playable area into darkness or horizon haze. Off uses flat darkening.").AllowServer();
-        WaterGrid = G.Dropdown("watergrid", "Moving water surface", new[] { 0, 1, 2 }, 2, new[] { "off", "low detail at most", "full" },
-                               tier: Tier.Advanced,
-                               help: "The most a water plugin's moving surface may draw: water that rises and falls under waves and wading. Off keeps water flat.").AllowServer();
         WaterLike = G.Text("waterlike", "Draw these textures as water", "wsf01_waterxx", Tier.Advanced, Effect.Restart,
                            help: "Texture names, separated by commas, that are drawn as real water so waves and wading reach them: tilesets that paint their sea as a plain textured sheet. Clear it to draw them as authored.").AllowServer();
         Ghost = G.Slider("ghost", "See-through creature visibility", 1f, 3f, 0.1f, 1.2f, "×", Tier.Advanced,
@@ -191,11 +192,17 @@ internal static class Renderer
                                DrawFunnelService.DrawModeBatch, tier: Tier.ChatOnly, effect: Effect.Restart);
         OwnedTex = G.Toggle("ownedtex", "ownedtex", true, Tier.ChatOnly, Effect.Restart);
         OneQueue = G.Toggle("onequeue", "onequeue", false, Tier.ChatOnly, Effect.Restart);
+        DynBlend = G.Toggle("dynblend", "dynblend", true, Tier.ChatOnly, Effect.Restart,
+                            help: "Use VK_EXT_extended_dynamic_state3 for blend state when supported. Turn off (0) to bake blend into every pipeline when bisecting driver blend bugs.");
+        Gpl = G.Toggle("gpl", "gpl", true, Tier.ChatOnly, Effect.Restart,
+                       help: "Use VK_EXT_graphics_pipeline_library for fast pipeline linking when supported. Turn off (0) when bisecting driver pipeline/blend bugs.");
         VramCap = G.Slider("vramcap", "VRAM cap", 0, 65536, 256, 0, "MiB", Tier.ChatOnly, Effect.Restart,
                            help: "Caps the video memory the renderer may use at this many MiB, as a smaller card would; 0 caps nothing.");
         // CX-117: compare Alloy's whole PLT chain (file decode + master palette + scheme rows + resolve)
         // against the engine's own CPU composite, once per PLT texture at its first build. Cold, and
         // off by default: it reads every PLT file a second time.
+        ModelMaterials = G.Toggle("modelmaterials", "Model view materials", true, Tier.ChatOnly, Effect.Restart);
+        ModelTrace = G.Toggle("modeltrace", "Log model material routes", false, Tier.ChatOnly, Effect.Live);
         PltVerify = G.Toggle("pltverify", "pltverify", false, Tier.ChatOnly, Effect.Restart);
         BcnDrip = G.Slider("bcndrip", "bcndrip", 1, 64, 1, 1, tier: Tier.ChatOnly, effect: Effect.Restart);
         TexSingle = G.Toggle("texsingle", "texsingle", true, Tier.ChatOnly, Effect.Restart);
@@ -282,5 +289,7 @@ internal static class Renderer
         // scene database holds records, because its fixture writes to the real tables.
         G.Button("hitbench", "hitbench", CX.Alloy.Db.HitTestCheck.BenchArm, Tier.ChatOnly,
                  help: "Re-measure what a CX hit-test cast costs, now, and log it next to the engine's.");
+        G.Button("water", "water", FluidWater.DumpBodiesToLog, Tier.ChatOnly,
+                 help: "Log connected water bodies, cx_water.2da claims, and seed coordinates for the current area.");
     }
 }

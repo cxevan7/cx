@@ -81,6 +81,9 @@ deriving anything — required, or the RVAs point into a different build.
 | `CGuiInGame::NotifyServerAboutGuiEvent` | `0x6f9bd0` | 5-arg callee of ChatPrompt::SetFocus; GetPlayerCreature + GetNWCMessage (mapped `0x6abf90`) guards |
 | `CClientExoApp::GetPlayerByPlayerName` | `0x6ac120` | ParseChatString (`"tellplayer"` string, `0x87b590`) calls it once between the two ByCreatureName calls, matching the Linux order; body copies the string and walks `intern+0x38/+0x40` comparing `player+0x10/+0x18` |
 | `CClientExoApp::GetPlayerByCreatureName` | `0x6ac080` | ParseChatString's first and third lookup; inner walk compares `player+0x40/+0x48` |
+| `CClientExoApp::AddFeedbackMessage` | `0x6aaf90` | ParseChatString (`0x87b590`): its one call with `0x6a` in `edx`, a null third argument and an empty `CExoString`, taken when the player lookup above fails |
+| `CNWCMessage::SendPlayerToServerParty_Action` | `0x7c3390` | ParseChatString (`0x87b590`): the call with `0x7f000000` in `edx` and `6` in `r8d` (`/accept`), and the one with `4` in `r8d` after the creature-name lookup (`/invite`) |
+| `CClientExoApp::GetDebugMode` | `0x6aba10` | ParseChatString: the call on the app right after `CNetLayer::GetGameMasterPermision` returns zero (`/d`) |
 | `CClientExoApp::GetModule` | `0x6abea0` | forwarder to `*(intern+0x30)`; ConnectToServer (caller of exported `CGuiMan::EscapeAllModalPanels`) reads `GetModule()+0xf8` through it, and the tracy-anchored `HandleServerToPlayerModuleUpdate_Time` (`0x7a58e0`) writes `+0x160..+0x16c` on its result |
 | `CNWCModule::TurnCamera(float,int)` | `0x7cfe60` | #539: `CNWCModule` has 0 exports; found by offset signature with `tools/ghidra/ScanOffsets.java` (`+0x2bc` flag byte & 0x10, behavior `+0x58`/`+0x88` yaw velocity/impulse, `+0x134 \|= 1`, `+0x280 = 1`) -- 3 hits, the only one in the camera-setter cluster (SetCameraLimits `0x7cf9d0`..); body decompiles identical to Linux with vtable slots `-8` |
 | `CNWCModule::TiltCamera(float,int)` | `0x7cfdb0` | same scan on the pitch rows (`+0x2bc` & 0x20, `+0x60`/`+0x8c`, `+0x134`); sits 0xb0 below TurnCamera as on Linux (0x7d88a0 / 0x7d8960) |
@@ -105,8 +108,8 @@ deriving anything — required, or the RVAs point into a different build.
 | `CClientExoApp::GetGameObject` | `0x6abb60` | forwarder to `Internal::GetGameObject` `0x6d81f0`; the Dialog handler calls it with `GetPlayerCreature()+0xdc` exactly like Linux |
 | `CNWCCreature::SpawnHitVisuals` | `0x80bb10` | its own log tag `"SpawnHitVisuals"` @`0x140e47eb8`, 5 refs all inside it; by-value `Vector` and `CExoString` arrive as pointers (CX-158 §3.1, §6) |
 | `CGuiInGame::ToggleMap` | `0x6fc5a0` | CX Map: callee of `HandleMapButton` (`0x6f8640`) and `PopUpGuiPanel` case 2 (`0x6f9c40`); checks `GetGuiPanelIsDisabled(2, 0x7f000000)`, manages `this+0xb8`, sends `NotifyServerAboutGuiEvent(8)` |
-| `CGuiInGame::DisableGuiPanel` | `0x6f7160` | CX Map: inserts target into panel tree, switches panel `0..22` (case 2 deactivates `this+0xb8`, case 3 hides compass, case 4 hides inventory) |
-| `CGuiInGame::EnableGuiPanel` | `0x6f75d0` | CX Map: erases target from panel tree when `clear != 0`; case 3 calls `ShowCompass` |
+| `CGuiInGame::DisableGuiPanel` | `0x6f7160` | Not hooked (read for `CGuiInGame.disabledPanels` in `EngineLayout*.cs`): inserts target into panel tree, switches panel `0..22` (case 2 deactivates `this+0xb8`, case 3 hides compass, case 4 hides inventory) |
+| `CGuiInGame::EnableGuiPanel` | `0x6f75d0` | Not hooked: erases target from panel tree when `clear != 0`; case 3 calls `ShowCompass` |
 | `CGuiInGame::PopUpGuiPanel` | `0x6f9c40` | CX Map: sets override flag, switches panel `2..8` (case 2 invokes `ToggleMap` when panel inactive) |
 | `CNWCArea::RemoveMapPin` | `0x7e4b00` | CX Map: scans `CNWCArea+0x2b8`/`+0x2c0` for matching pin id (`pin+0x188` on Win), deletes and compacts entry |
 | `CNWCMessage::WriteOBJECTIDClient` | `0x9737f0` | CX Map: called by `SendPlayerToServerDungeonMaster_GotoPoint` (`0x1f/0x50`) and `GotoPointAllPlayers` (`0x1f/0x83`) before writing the 3 coordinate floats |
@@ -241,7 +244,7 @@ its vptr against the class's `vftable` label, which is an `At` row.
 | `CGuiObject::s_pCurrentEventObject` (data) | `?s_pCurrentEventObject@CGuiObject@@1PEAV1@EA` (`0x140cdb8`) |
 | `g_nCRadialMenu_ctorCounter` (data) | `?g_nCRadialMenu_ctorCounter@@3HA` (`0x140cd80`) -- the Windows ctor `??0CRadialMenu@@QEAA@XZ` increments it too; an earlier row called it Linux-only, wrongly |
 
-Not in `SymbolMap` but read for the layout rows (`docs/engine-layout.md`, "The radial rows"):
+Not in `SymbolMap` but read for the radial layout rows (`managed/Framework/EngineLayout.Game.cs`, `managed/Framework/Builds/`):
 `?SetEntryx@CRadialMenu@@QEAAXHPEBD0PEAXP8CCallbackHandlerBase@@EAAX_J@Z2@Z` (`0x1fa250`) --
 its 6th parameter is the member-function pointer, **8 bytes on MSVC** (single inheritance)
 against Itanium's 16-byte `{fn, adj}`, so a tap there has a per-platform signature;
@@ -287,7 +290,7 @@ callee of `CGuiItemMenu::ActivateRadialMenu`'s first call `0x6abc80`; Linux `@0x
 `go+0xc == 6`, then `vtbl+0x68` (`AsNWCItem`; Linux `+0x70`). The item's icon field is
 `CNWCItem+0x238` (Linux `+0x258`), read where the same `ActivateRadialMenu` hands it to `SetCenter`.
 
-**Two ABI facts, confirmed in the bodies** (quoted in `docs/engine-layout.md`): the Windows
+**Two ABI facts, confirmed in the bodies** (see `managed/Framework/EngineLayout.Game.cs`): the Windows
 `CreateSubMenu` and `HandleMenuAction` invoke a callback as `(*slot.fn)(slot.obj, param)` -- no
 adjust word, no virtual-thunk decode -- where Linux does `obj + adj` and the `fn & 1` vtable
 lookup; and the per-slot callback stride is `0x10` against Linux's `0x18`, which is the whole
@@ -310,6 +313,7 @@ against the Linux decompile; the two ctors were already paired above. `anchors.t
 | `CGuiCreatureMenu::RadialMenuCharacterSheet(long)` @0x73bd70 | `0x996110` | `IR_CHARSHEET 0x423`; body: one call, `ToggleCharSheet` twin (`0x997e00` on the same tuple is Examine -- it reads `+0x7f8`) |
 | `CClientSpellMenu::RadialMenuCast(long)` @0x6efb10 | `0x9a4540` | as before (the `PerformCastSpell` unpack) |
 | `CClientSpellMenu::RadialMenuCastSpellLikeAbility(long)` @0x6efbc0 | `0x9a4610` | next function; `SetButtonSpellLikeAbility` twin on `+0x890`, `PerformCastSpellLikeAbility(spell & 0xffff, level)` |
+| `CNWCCreature::PerformFeat(int, uint, Vector*)` @0x7280a0 | `0x805310` | the call `CGuiCreatureMenu::RadialMenuUseFeat` (rva `0x998520`) makes with `(sub-feat << 16 \| feat, +0x7f8, +0x830)`; body: `GetNWCMessage`, then the use-feat send with the feat split into its two words |
 | `CClientSpellMenu::RadialMenuUseFeat(long)` @0x6f0050 | `0x9a4770` | `"RadialMenuUseFeat"` / `guispellmenu.cpp:0x7eb`; `+0x88c` / `+0x880` |
 
 ### Voice command menu -- the quick chat hooks, build `0x68e408bc`
@@ -407,7 +411,7 @@ push-time hook would miss most text on Windows; `nk_convert`'s text case is the 
 
 ## NUI layout solve -- kiwi by name on build `0x68e408bc`
 
-All three are name exports; the layout rows are in docs/engine-layout.md ("The kiwi solver rows").
+All three are name exports; the kiwi solver layout rows live in `managed/Framework/EngineLayout*.cs` and `managed/Framework/Builds/`.
 
 | Linux symbol | Windows (MSVC) |
 |---|---|
@@ -582,23 +586,23 @@ Vtable slots seen in passing, all consistent with #433's −8 rule for `CNWCArea
 `SetGlobalLightAmbient` `+0x58` / `+0x48`. All three are hooked at the body, so the slot is
 provenance, not a row.
 
-## Reading the tester's log (#421)
+## Calling convention & vtable ABI rules
 
-No debugger on the tester's side: `cx.log` (in `Documents\Neverwinter Nights\`, beside `nwn.ini`)
-has to answer "which symbol is wrong" on its own. `cx.cfg` goes beside `nwn.ini` (the engine may use a
-`Neverwinter Nights.0` instance folder; `cx.log` always lands in the unsuffixed one).
-
-| Line | Meaning |
-|---|---|
-| `host: N service(s) discovered (Alloy stood down: Windows, #48)` | the DLL loaded and Windows was detected |
-| `<Feature>: standing down as a unit -- <symbol>: nwmain.exe build 0x… != expected 0x68e408bc` | **rot** reaching the RVA guard. Unreachable in practice since `#457`: the build-key gate in `ServiceHost.Run` refuses the same client before discovery, so the player sees `host: client build changed, extender standing down WHOLE` and the message box instead. This line survives as the second check, not the first |
-| `<Feature>: standing down as a unit -- <symbol>: no Windows anchor (by design)` | a Linux-only feature; expected, not a bug |
-| `<Feature>: standing down as a unit -- <symbol>: Windows export ?…@@… missing` | the export table changed: a "By name" row is stale |
-| `ChatService: inbound tap installed (AppendToMsgBuffer, Win64 CResRef* ABI)`, `NameplateService: armed`, `CombatTextService: armed`, `DialogService: hooks installed` | each tier-B unit passed its gate |
-| `UiHostService: first frame presented -- hook is LIVE` | the present hook fires; the port is live |
-| a crash with no line after `armed` | a hook that installs clean and faults on first call: an **offset**, not a symbol. Set `general.hookdebug=1` (funchook's trace lands in `funchook.log`) and look up the feature's row in the offset tables above |
-| in-game `/nameplate probe` | one line per plate with every term of the anchor conversion (viewport source, offsets read) -- the offset probe for the plate/bubble rows |
-| in-game `/hotkeys consent` | opens the consent panel on the game's own allocator and logs the answer, granting nothing -- the probe for the `operator new` RVA |
+- **MSVC mangling carries return types.** Itanium drops the return type of ordinary functions; MSVC encodes both
+  parameters and return type. One `llvm-undname` over an exported `nwmain.exe` symbol is therefore a free
+  return-type oracle for **both** platforms.
+- **By-value `CExoString` / `CResRef` / `Vector` crossings on Win64.** MSVC passes aggregates by pointer and the
+  callee destroys a by-value `CExoString` before returning (Itanium destroys it in the caller). Hooks on such
+  functions MUST read the value **before** calling through to the original, and a swallowing hook must call
+  `Native.DestroyExoString` itself so it does not leak a buffer per call.
+- **Vtable slot shift (`-8` bytes on Windows).** MSVC gives a virtual destructor one slot (scalar deleting
+  destructor) where Itanium gives two (complete + deleting), shifting every subsequent virtual slot one pointer
+  earlier on Windows. `tools/abi/vtable-slots.py` measures both tables directly and falls back to MSVC RTTI
+  (`TypeDescriptor` -> Complete Object Locator -> vftable) for unexported client-GUI classes.
+- **Overload order & ICF traps.** MSVC reverses overload sets within a class (identify overloaded slots by
+  signature, never as "the Nth overload"). On Linux, identical code folding (ICF) aliases distinct vtable slots
+  under one symbol name (e.g. `Part::Draw` and `Part::Mat`), so slot **index** rather than symbol name is what
+  stays stable.
 
 ## Regenerating after a client patch
 

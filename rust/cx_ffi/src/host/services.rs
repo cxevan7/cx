@@ -7,6 +7,11 @@ use cx_core::services::day_night::{
     DayNightMemory, DayNightReading, DayNightStep, LightFrame, LightSet, Vec3, advance, mix,
     phase_from_u8, progress, steady, turn, vanilla,
 };
+use cx_core::services::hotkey_consent::{
+    ConsentLayout, ConsentModalState, ConsentTextWidths, consent_close, consent_focus_lost,
+    consent_hit_button, consent_layout, consent_open, consent_step_button, consent_step_key,
+    consent_step_motion, consent_text_widths,
+};
 use cx_core::services::hotkey_store::{
     is_valid_token, parse_arm_set_payload, parse_cfg_text, plan_arm_set,
 };
@@ -17,6 +22,10 @@ use cx_host::runtime::log::{LogSink, global_always, global_info};
 use cx_host::runtime::service::init_single_service;
 use cx_host::services::world::area_settings::{AreaEnterCb, AreaSettingsRustService};
 use cx_host::services::world::day_night::DayNightRustService;
+use cx_host::services::world::halos::{
+    HalosRustService, is_armed as halos_is_armed, is_enabled as halos_is_enabled,
+    set_enabled as halos_set_enabled,
+};
 use cx_host::services::hotkeys::handshake::{
     HotkeyHandshakeRustService, LoginAcceptedCb, set_abuse_contact, set_accepted_callback,
 };
@@ -526,6 +535,116 @@ pub unsafe extern "C" fn cxrs_hotkey_plan_arm_set(
     u8::from(plan.rejected)
 }
 
+// ---- HotkeyConsent modal ----
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_hotkey_consent_open(state: *mut ConsentModalState) {
+    if !state.is_null() {
+        consent_open(unsafe { &mut *state });
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_hotkey_consent_close(state: *mut ConsentModalState) {
+    if !state.is_null() {
+        consent_close(unsafe { &mut *state });
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_hotkey_consent_focus_lost(state: *mut ConsentModalState) {
+    if !state.is_null() {
+        consent_focus_lost(unsafe { &mut *state });
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_hotkey_consent_text_widths(
+    vp_w: f32,
+    scale: f32,
+    line_h: f32,
+    out: *mut ConsentTextWidths,
+) {
+    if !out.is_null() {
+        unsafe { *out = consent_text_widths(vp_w, scale, line_h) };
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_hotkey_consent_layout(
+    vp_w: f32,
+    vp_h: f32,
+    scale: f32,
+    line_h: f32,
+    intro_lines: u32,
+    key_lines: u32,
+    yes_text_w: f32,
+    no_text_w: f32,
+    out: *mut ConsentLayout,
+) {
+    if !out.is_null() {
+        unsafe {
+            *out = consent_layout(
+                vp_w,
+                vp_h,
+                scale,
+                line_h,
+                intro_lines,
+                key_lines,
+                yes_text_w,
+                no_text_w,
+            );
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_hotkey_consent_hit_button(
+    layout: *const ConsentLayout,
+    px: f32,
+    py: f32,
+) -> u8 {
+    if layout.is_null() {
+        return 0;
+    }
+    consent_hit_button(unsafe { &*layout }, px, py)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_hotkey_consent_step_motion(
+    state: *mut ConsentModalState,
+    hit_btn: u8,
+) -> u8 {
+    if state.is_null() {
+        return 0;
+    }
+    u8::from(consent_step_motion(unsafe { &mut *state }, hit_btn))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_hotkey_consent_step_button(
+    state: *mut ConsentModalState,
+    down: u8,
+    button: i32,
+    hit_btn: u8,
+) -> u8 {
+    if state.is_null() {
+        return 0;
+    }
+    consent_step_button(unsafe { &mut *state }, down != 0, button, hit_btn)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_hotkey_consent_step_key(
+    state: *mut ConsentModalState,
+    sdl_key: u32,
+) -> u8 {
+    if state.is_null() {
+        return 0;
+    }
+    consent_step_key(unsafe { &mut *state }, sdl_key)
+}
+
 // ---- UpdateNotice & Capabilities ----
 
 #[unsafe(no_mangle)]
@@ -587,6 +706,29 @@ pub unsafe extern "C" fn cxrs_update_parse_manifest(
         push_len_bytes(&mut packed, sum);
     }
     unsafe { copy_out(&packed, out_packed, cap, core::ptr::null_mut()) as isize }
+}
+
+// ---- Light Halos ----
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_halos_init(hooks: *mut HookManager, frames: *mut FrameHost) -> u8 {
+    let mut svc = HalosRustService;
+    unsafe { init_rust_service(&mut svc, hooks, frames) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_halos_set_enabled(enabled: u8) {
+    halos_set_enabled(enabled != 0);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_halos_is_enabled() -> u8 {
+    u8::from(halos_is_enabled())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_halos_is_armed() -> u8 {
+    u8::from(halos_is_armed())
 }
 
 #[cfg(test)]
@@ -754,5 +896,19 @@ mod tests {
             assert!(need > 0);
             assert_eq!(cxrs_update_parse_manifest(b"bad".as_ptr(), 3, core::ptr::null_mut(), 0), -1);
         }
+    }
+
+    #[test]
+    fn services_ffi_halos_is_null_safe_and_miri_clean() {
+        let prev = cxrs_halos_is_enabled();
+        unsafe {
+            assert_eq!(cxrs_halos_init(core::ptr::null_mut(), core::ptr::null_mut()), 0);
+        }
+        cxrs_halos_set_enabled(0);
+        assert_eq!(cxrs_halos_is_enabled(), 0);
+        cxrs_halos_set_enabled(1);
+        assert_eq!(cxrs_halos_is_enabled(), 1);
+        let _ = cxrs_halos_is_armed();
+        cxrs_halos_set_enabled(prev);
     }
 }

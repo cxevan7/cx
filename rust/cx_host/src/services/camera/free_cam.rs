@@ -1,4 +1,4 @@
-//! Pure-Rust free camera service (`managed/Services/Camera/FreeCameraService.cs`).
+//! Pure-Rust photo mode camera (the free camera, `managed/Services/Camera/PhotoModeService.cs`).
 //!
 //! Chains `WinMessageHandler` at priority 110, moves/rolls the detached camera with the
 //! engine's own drive keys + Space/C/Z/X + right-drag look, enforces server/knob leash,
@@ -7,29 +7,34 @@
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering};
 
+use cx_core::camera::drive::key_axes;
 use cx_core::camera::solve::{
+    DRIVE_ACTION_COUNT, FLIGHT_DOWN, FLIGHT_KEY_COUNT, FLIGHT_ROLL_L, FLIGHT_ROLL_R, FLIGHT_UP,
     FREE_FAST_MUL, FREE_PITCH_CEIL, FREE_PITCH_FLOOR, FREE_ROLL_RATE, GATE_ACTIVE, GATE_COUNT,
     GATE_NAMES, GATE_NOT_WORLD_CAMERA, GATE_OFF, WHY_COMBAT, WHY_COUNT, WHY_DISABLED, WHY_GATE,
-    WHY_LEASH, WHY_NAMES, WHY_NO_CREATURE, WHY_NONE, WHY_USER, leash_clamp, pose_roll_quat,
-    quat_forward, quat_right, wrap_deg,
+    WHY_LEASH, WHY_NAMES, WHY_NO_CREATURE, WHY_NONE, WHY_USER, free_cam_flight_key_step,
+    free_cam_flight_slot, free_cam_yields_to_drive, leash_clamp, pose_roll_quat, quat_forward,
+    quat_right, wrap_deg,
 };
 
-use crate::engine::engine_gen::views::{CClientExoApp, CNWCCreature, CNWCModule, CNWCObject, CGuiInGame};
+use crate::engine::engine_gen::views::{
+    CClientExoApp, CClientExoAppInternal, CGuiInGame, CNWCCreature, CNWCModule, CNWCObject,
+};
 use crate::engine::engine_gen::{SymId, fns};
 use crate::runtime::knobs::{self, KnobRef};
 use crate::platform::sdl::{
-    SC_C, SC_ESCAPE, SC_LSHIFT, SC_RSHIFT, SC_SPACE, SC_X, SC_Z, SDL_BUTTON_LEFT,
-    SDL_BUTTON_MIDDLE, SDL_BUTTON_RIGHT, SDL_KEYDOWN, SDL_KEYUP, SDL_MOUSEBUTTONDOWN,
-    SDL_MOUSEBUTTONUP, SDL_MOUSEMOTION, SDL_MOUSEWHEEL, SDL_WINDOW_FOCUS_LOST, SDL_WINDOWEVENT,
-    SdlRawEvent, engine_gui_wants_press,
+    SC_ESCAPE, SC_LSHIFT, SC_RSHIFT, SDL_BUTTON_LEFT, SDL_BUTTON_MIDDLE, SDL_BUTTON_RIGHT,
+    SDL_KEYDOWN, SDL_KEYUP, SDL_MOUSEBUTTONDOWN, SDL_MOUSEBUTTONUP, SDL_MOUSEMOTION,
+    SDL_MOUSEWHEEL, SDL_WINDOW_FOCUS_LOST, SDL_WINDOWEVENT, SdlRawEvent, engine_drive_scancodes,
+    engine_gui_wants_press,
 };
 use crate::runtime::service::HostContext;
 use crate::services::camera::service::{CamSink, gate_name, mode_invert, mode_sens};
 use crate::services::camera::bridge::{
-    chat_wants_key, notify_camera_cut, sync_free_cam_speed, ui_hit_test,
+    chat_wants_key, keyboard_free, notify_camera_cut, sync_free_cam_speed, ui_any_keyboard_owner, ui_hit_test,
 };
 use crate::services::{read_slot, read_trampoline, store_opt_fn};
-use crate::services::ui::pointer_capture;
+use crate::services::ui::{pointer_capture, ui_input};
 use crate::platform::sync::SpinMutex;
 
 const REQUIRED_CLASSES: [&str; 6] = [
@@ -39,6 +44,15 @@ const REQUIRED_CLASSES: [&str; 6] = [
     "CGuiInGame",
     "CClientExoApp",
     "CClientExoAppInternal",
+];
+
+const KEYMAP_CLASSES: [&str; 6] = [
+    "CExoInput",
+    "CExoInputInternal",
+    "CExoInputDescLists",
+    "CExoInputEventDesc",
+    "CExoLinkedListInternal",
+    "CExoLinkedListNode",
 ];
 
 const PHASE_POST_PRESENT: usize = 2;
@@ -52,18 +66,22 @@ const STRAFE_R: usize = 5;
 const TURN_PER_PX: f32 = -288.0;
 const TILT_PER_PX: f32 = -121.5;
 
-static FREE_ENABLED: KnobRef = KnobRef::new(b"free.enabled");
-static FREE_SPEED: KnobRef = KnobRef::new(b"free.speed");
-static FREE_LEASH: KnobRef = KnobRef::new(b"free.leash");
-static FREE_FOV: KnobRef = KnobRef::new(b"free.fov");
-static FREE_SENS: KnobRef = KnobRef::new(b"free.sens");
-static FREE_TURN: KnobRef = KnobRef::new(b"free.turn");
-static FREE_ROLL: KnobRef = KnobRef::new(b"free.roll");
+static FREE_ENABLED: KnobRef = KnobRef::new(b"photo.enabled");
+static FREE_EXIT_ON_COMBAT: KnobRef = KnobRef::new(b"photo.exitoncombat");
+static FREE_SPEED: KnobRef = KnobRef::new(b"photo.speed");
+static FREE_LEASH: KnobRef = KnobRef::new(b"photo.leash");
+static FREE_FOV: KnobRef = KnobRef::new(b"photo.fov");
+static FREE_SENS: KnobRef = KnobRef::new(b"photo.sens");
+static FREE_TURN: KnobRef = KnobRef::new(b"photo.turn");
+static FREE_ROLL: KnobRef = KnobRef::new(b"photo.roll");
 
 pub type NoticeCb = unsafe extern "C" fn(why: u8, leash_r: f32, server_max: f32, gate: u8);
+/// The host's toggle: it calls [`toggle`] and shows the player the outcome.
+pub type ToggleCb = unsafe extern "C" fn();
 
 struct FreeCamState {
     armed: bool,
+    keymap_ok: bool,
     we_hid_ui: bool,
     looking: bool,
     leashed: bool,
@@ -86,12 +104,23 @@ struct FreeCamState {
     my: i32,
     entries: i32,
     leash_hits: i32,
+    /// SDL keycode of `photo.togglekey`; 0 = unbound.
+    toggle_code: i32,
+    /// SDL keycodes of `photo.{up,down,rollleft,rollright}key`; 0 = unbound.
+    flight_codes: [i32; FLIGHT_KEY_COUNT],
+    /// SDL keycode of `photo.panelkey`, which hides and shows the photo mode toolset; 0 = unbound.
+    panel_code: i32,
+    /// SDL keycode of `photo.playkey`, which plays and pauses the sky animation, toolset hidden or not; 0 = unbound.
+    play_code: i32,
+    /// The toolset is hidden (`photo.panelkey` or its own button): every entry starts it shown.
+    panel_hidden: bool,
 }
 
 impl FreeCamState {
     const fn new() -> Self {
         Self {
             armed: false,
+            keymap_ok: false,
             we_hid_ui: false,
             looking: false,
             leashed: false,
@@ -114,6 +143,33 @@ impl FreeCamState {
             my: 0,
             entries: 0,
             leash_hits: 0,
+            toggle_code: 0,
+            flight_codes: [b' ' as i32, b'c' as i32, b'z' as i32, b'x' as i32],
+            panel_code: b'\t' as i32,
+            play_code: b'p' as i32,
+            panel_hidden: false,
+        }
+    }
+
+    #[inline]
+    fn flight_held(&self, slot: usize) -> bool {
+        match slot {
+            FLIGHT_UP => self.up,
+            FLIGHT_DOWN => self.down,
+            FLIGHT_ROLL_L => self.roll_l,
+            FLIGHT_ROLL_R => self.roll_r,
+            _ => false,
+        }
+    }
+
+    #[inline]
+    fn set_flight_held(&mut self, slot: usize, held: bool) {
+        match slot {
+            FLIGHT_UP => self.up = held,
+            FLIGHT_DOWN => self.down = held,
+            FLIGHT_ROLL_L => self.roll_l = held,
+            FLIGHT_ROLL_R => self.roll_r = held,
+            _ => {}
         }
     }
 }
@@ -123,6 +179,7 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 static PENDING_WHY: AtomicU8 = AtomicU8::new(WHY_NONE);
 static NEXT_WIN_MSG: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 static NOTICE_CB: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
+static TOGGLE_CB: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 
 #[repr(C)]
 #[derive(Copy, Clone, Default)]
@@ -146,7 +203,7 @@ pub struct FreeCamToggleResult {
     /// 0 = turned off, 1 = entered, 2 = refused.
     pub outcome: u8,
     /// Refusal code when `outcome == 2`:
-    /// 0 = not armed, 1 = not live camera, 2 = camera gate up, 3 = no creature, 4 = in combat, 5 = no world camera, 6 = disabled (`free.enabled = 0`).
+    /// 0 = not armed, 1 = not live camera, 2 = camera gate up, 3 = no creature, 4 = in combat, 5 = no world camera, 6 = disabled (`photo.enabled = 0`).
     pub refusal_kind: u8,
     pub gate: u8,
     pub leash_r: f32,
@@ -156,6 +213,11 @@ pub struct FreeCamToggleResult {
 #[inline]
 pub fn active() -> bool {
     ACTIVE.load(Ordering::Acquire)
+}
+
+#[inline]
+fn exit_on_combat() -> bool {
+    FREE_EXIT_ON_COMBAT.bool_or(true)
 }
 
 #[inline]
@@ -248,6 +310,11 @@ pub fn leave(why: u8) {
     notify_camera_cut();
 }
 
+#[inline]
+const fn bool_axis(a: bool, b: bool) -> f32 {
+    (if a { 1.0 } else { 0.0 }) - (if b { 1.0 } else { 0.0 })
+}
+
 pub fn frame(cam: &CamSink, g: u8, dt: f32) {
     if !FREE_ENABLED.bool_or(true) {
         leave(WHY_DISABLED);
@@ -265,7 +332,7 @@ pub fn frame(cam: &CamSink, g: u8, dt: f32) {
         leave(WHY_NO_CREATURE);
         return;
     }
-    if unsafe { CNWCCreature::new(cre).combat_state() != 0 } {
+    if exit_on_combat() && unsafe { CNWCCreature::new(cre).combat_state() != 0 } {
         leave(WHY_COMBAT);
         return;
     }
@@ -276,24 +343,24 @@ pub fn frame(cam: &CamSink, g: u8, dt: f32) {
         mod_view.set_chase_was_idle(0);
     }
     let a = crate::services::camera::service::app();
-    let keys_ptr = if a != 0 {
-        unsafe { CClientExoApp::new(a).internal().drive_keys_ptr() }
+    let intern = if a != 0 {
+        unsafe { CClientExoApp::new(a).internal() }
     } else {
-        core::ptr::null_mut()
+        CClientExoAppInternal::new(0)
     };
-#[inline]
-fn bool_axis(a: bool, b: bool) -> f32 {
-    (if a { 1.0 } else { 0.0 }) - (if b { 1.0 } else { 0.0 })
-}
-
-    let (f, s_ax, t) = if !keys_ptr.is_null() {
-        let kf = unsafe { *keys_ptr.add(FWD) != 0 };
-        let kb = unsafe { *keys_ptr.add(BACK) != 0 };
-        let kl = unsafe { *keys_ptr.add(TURN_L) != 0 };
-        let kr = unsafe { *keys_ptr.add(TURN_R) != 0 };
-        let sl = unsafe { *keys_ptr.add(STRAFE_L) != 0 };
-        let sr = unsafe { *keys_ptr.add(STRAFE_R) != 0 };
-        (bool_axis(kf, kb), bool_axis(sr, sl), bool_axis(kl, kr))
+    let (f, s_ax, t) = if !intern.is_null() {
+        let keys_ptr = intern.drive_keys_ptr();
+        let (fs, ss, ta) = key_axes(
+            true,
+            unsafe { *keys_ptr.add(FWD) },
+            unsafe { *keys_ptr.add(BACK) },
+            unsafe { *keys_ptr.add(TURN_L) },
+            unsafe { *keys_ptr.add(TURN_R) },
+            unsafe { *keys_ptr.add(STRAFE_L) },
+            unsafe { *keys_ptr.add(STRAFE_R) },
+            unsafe { intern.drive_walk() },
+        );
+        (fs as f32, ss as f32, ta as f32)
     } else {
         (0.0, 0.0, 0.0)
     };
@@ -355,7 +422,103 @@ unsafe fn forward_win(ev: isize) -> i32 {
     }
 }
 
+/// Whether a key-down's `sym` is the bound toggle key (`code` 0 = unbound, never a hit).
+#[inline]
+const fn toggle_key_hit(code: i32, sym: i32) -> bool {
+    code != 0 && sym == code
+}
+
+/// Handles a press of `photo.togglekey`, entering or leaving photo mode. Returns true when
+/// the event was the toggle key's and is swallowed (its repeats too, so a held key fires once and
+/// never reaches the key's stock binding). Typing, a CX keyboard owner or `photo.enabled` off
+/// leaves the key alone.
+unsafe fn toggle_key_press(ev: isize) -> bool {
+    let code = STATE.lock().toggle_code;
+    if code == 0 {
+        return false;
+    }
+    let raw = SdlRawEvent::new(ev);
+    if unsafe { raw.ev_type() } != SDL_KEYDOWN || !toggle_key_hit(code, unsafe { raw.sym() }) {
+        return false;
+    }
+    if !FREE_ENABLED.bool_or(true)
+        || chat_wants_key()
+        || !ui_input::chord_gate_clear(false, !keyboard_free())
+    {
+        return false;
+    }
+    if unsafe { raw.repeat() } == 0 {
+        if let Some(cb) = unsafe { read_trampoline::<ToggleCb>(&TOGGLE_CB) } {
+            unsafe { cb() };
+        } else {
+            let _ = toggle();
+        }
+    }
+    true
+}
+
+fn flight_scancodes(codes: [i32; FLIGHT_KEY_COUNT]) -> [i32; FLIGHT_KEY_COUNT] {
+    let mut out = [0i32; FLIGHT_KEY_COUNT];
+    if let Some(to_sc) = fns::sdl_get_scancode_from_key() {
+        for (dst, &code) in out.iter_mut().zip(codes.iter()) {
+            if code > 0 {
+                *dst = unsafe { to_sc(code) };
+            }
+        }
+    }
+    out
+}
+
+/// Applies one free-camera flight key event using pre-fetched engine drive and flight scancodes.
+/// Returns true when the event was swallowed.
+fn handle_flight_key_with(
+    down: bool,
+    sc: i32,
+    sym: i32,
+    chat_busy: bool,
+    drive_scs: [i32; DRIVE_ACTION_COUNT],
+    flight_scs: [i32; FLIGHT_KEY_COUNT],
+) -> bool {
+    let (codes, was_held) = {
+        let st = STATE.lock();
+        let slot = free_cam_flight_slot(st.flight_codes, sym);
+        if slot < 0 {
+            return false;
+        }
+        (st.flight_codes, st.flight_held(slot as usize))
+    };
+    let slot = free_cam_flight_slot(codes, sym);
+    if slot < 0 {
+        return false;
+    }
+    let slot = slot as usize;
+    if down {
+        if chat_busy {
+            return false;
+        }
+        let yields = if !was_held {
+            let mut fscs = flight_scs;
+            if sc > 0 {
+                fscs[slot] = sc;
+            }
+            free_cam_yields_to_drive(sc, drive_scs, fscs)
+        } else {
+            false
+        };
+        let (next_held, swallow) = free_cam_flight_key_step(true, was_held, yields);
+        STATE.lock().set_flight_held(slot, next_held);
+        swallow
+    } else {
+        let (next_held, swallow) = free_cam_flight_key_step(false, was_held, false);
+        STATE.lock().set_flight_held(slot, next_held);
+        swallow
+    }
+}
+
 unsafe extern "C" fn on_win_message(ev: isize) -> i32 {
+    if ev != 0 && unsafe { toggle_key_press(ev) } {
+        return 0;
+    }
     if !active() || ev == 0 {
         return unsafe { forward_win(ev) };
     }
@@ -363,37 +526,49 @@ unsafe extern "C" fn on_win_message(ev: isize) -> i32 {
     let ty = unsafe { raw.ev_type() };
     match ty {
         SDL_KEYDOWN | SDL_KEYUP => {
-            if !chat_wants_key() {
-                let down = ty == SDL_KEYDOWN;
-                let sc = unsafe { raw.scancode() };
-                let rep = unsafe { raw.repeat() };
-                match sc {
-                    SC_ESCAPE => {
-                        if down && rep == 0 {
-                            leave(WHY_USER);
-                        }
+            let down = ty == SDL_KEYDOWN;
+            let sc = unsafe { raw.scancode() };
+            let sym = unsafe { raw.sym() };
+            let rep = unsafe { raw.repeat() };
+            // the chat, or a text box of CX's (the toolset's own name box is one): what is typed there flies nothing
+            let chat_busy = chat_wants_key() || ui_any_keyboard_owner();
+            if sc == SC_ESCAPE && !chat_busy {
+                if down && rep == 0 {
+                    leave(WHY_USER);
+                }
+                return 0;
+            }
+            if !chat_busy && toggle_key_hit(STATE.lock().panel_code, sym) {
+                if down && rep == 0 {
+                    let mut st = STATE.lock();
+                    st.panel_hidden = !st.panel_hidden;
+                }
+                return 0;
+            }
+            if !chat_busy
+                && toggle_key_hit(STATE.lock().play_code, sym)
+                && crate::services::alloy::sky_engine::photo_anim_key_press(down && rep == 0)
+            {
+                return 0;
+            }
+            if (sc == SC_LSHIFT || sc == SC_RSHIFT) && (!chat_busy || !down) {
+                STATE.lock().fast = down;
+            } else {
+                let (codes, keymap_ok, slot, was_held) = {
+                    let st = STATE.lock();
+                    let slot = free_cam_flight_slot(st.flight_codes, sym);
+                    let was_held = if slot >= 0 { st.flight_held(slot as usize) } else { false };
+                    (st.flight_codes, st.keymap_ok, slot, was_held)
+                };
+                if slot >= 0 {
+                    let (drive_scs, fscs) = if down && !chat_busy && !was_held && keymap_ok {
+                        (engine_drive_scancodes(), flight_scancodes(codes))
+                    } else {
+                        ([0; DRIVE_ACTION_COUNT], [0; FLIGHT_KEY_COUNT])
+                    };
+                    if handle_flight_key_with(down, sc, sym, chat_busy, drive_scs, fscs) {
                         return 0;
                     }
-                    SC_SPACE => {
-                        STATE.lock().up = down;
-                        return 0;
-                    }
-                    SC_C => {
-                        STATE.lock().down = down;
-                        return 0;
-                    }
-                    SC_Z => {
-                        STATE.lock().roll_l = down;
-                        return 0;
-                    }
-                    SC_X => {
-                        STATE.lock().roll_r = down;
-                        return 0;
-                    }
-                    SC_LSHIFT | SC_RSHIFT => {
-                        STATE.lock().fast = down;
-                    }
-                    _ => {}
                 }
             }
         }
@@ -584,7 +759,7 @@ pub fn toggle() -> FreeCamToggleResult {
             ..Default::default()
         };
     }
-    if unsafe { CNWCCreature::new(cre).combat_state() != 0 } {
+    if exit_on_combat() && unsafe { CNWCCreature::new(cre).combat_state() != 0 } {
         return FreeCamToggleResult {
             outcome: 2,
             refusal_kind: 4,
@@ -623,6 +798,7 @@ pub fn toggle() -> FreeCamToggleResult {
         st.ate = 0;
         st.we_hid_ui = hid_ui;
         st.entries += 1;
+        st.panel_hidden = false;
     }
     PENDING_WHY.store(WHY_NONE, Ordering::Release);
     ACTIVE.store(true, Ordering::Release);
@@ -676,6 +852,52 @@ pub fn set_notice_cb(cb: Option<NoticeCb>) {
     store_opt_fn(&NOTICE_CB, cb);
 }
 
+pub fn set_toggle_cb(cb: Option<ToggleCb>) {
+    store_opt_fn(&TOGGLE_CB, cb);
+}
+
+/// Binds `photo.togglekey` to SDL keycode `code`; 0 unbinds it.
+pub fn set_toggle_key(code: i32) {
+    STATE.lock().toggle_code = code.max(0);
+}
+
+/// Binds `photo.panelkey` to SDL keycode `code`; 0 unbinds it (the toolset's own button still hides it).
+pub fn set_panel_key(code: i32) {
+    STATE.lock().panel_code = code.max(0);
+}
+
+/// Binds `photo.playkey` to SDL keycode `code`; 0 unbinds it (the strip's own button still plays).
+pub fn set_play_key(code: i32) {
+    STATE.lock().play_code = code.max(0);
+}
+
+/// Whether the toolset was hidden this photo mode session.
+#[inline]
+pub fn panel_hidden() -> bool {
+    STATE.lock().panel_hidden
+}
+
+/// Hides or shows the toolset (its own hide button); the next entry shows it again.
+pub fn set_panel_hidden(hidden: bool) {
+    STATE.lock().panel_hidden = hidden;
+}
+
+/// Photo mode is on and its toolset is up: the cursor stays visible for it.
+#[inline]
+pub fn panel_shown() -> bool {
+    active() && !panel_hidden()
+}
+
+/// Binds `photo.{up,down,rollleft,rollright}key` to SDL keycodes; 0 unbinds a slot.
+pub fn set_flight_keys(up: i32, down: i32, roll_l: i32, roll_r: i32) {
+    let mut st = STATE.lock();
+    st.flight_codes = [up.max(0), down.max(0), roll_l.max(0), roll_r.max(0)];
+    st.up = false;
+    st.down = false;
+    st.roll_l = false;
+    st.roll_r = false;
+}
+
 pub fn init(ctx: &mut HostContext<'_>) -> bool {
     if !ctx.builds.require_classes(&REQUIRED_CLASSES) {
         return false;
@@ -687,7 +909,7 @@ pub fn init(ctx: &mut HostContext<'_>) -> bool {
             SymId::GuiInGameToggleOff,
             SymId::GuiInGameUnToggleOff,
         ],
-        "FreeCamera",
+        "PhotoMode",
     ) {
         return false;
     }
@@ -698,7 +920,7 @@ pub fn init(ctx: &mut HostContext<'_>) -> bool {
     );
     NEXT_WIN_MSG.store(next.cast::<c_void>(), Ordering::Release);
     if next.is_null() {
-        ctx.log.info("FreeCamera: standing down (WinMessageHandler chain refused)");
+        ctx.log.info("PhotoMode: standing down (WinMessageHandler chain refused)");
         return false;
     }
     let _ = ctx.frames.register_native(
@@ -706,10 +928,14 @@ pub fn init(ctx: &mut HostContext<'_>) -> bool {
         51,
         on_frame_end,
         0,
-        "FreeCamera",
+        "PhotoMode",
     );
-    STATE.lock().armed = true;
-    ctx.log.info("FreeCamera: ready (/free enter)");
+    let keymap_ok = ctx.builds.require_classes(&KEYMAP_CLASSES);
+    let mut st = STATE.lock();
+    st.keymap_ok = keymap_ok;
+    st.armed = true;
+    drop(st);
+    ctx.log.info("PhotoMode: ready (/photomode or /pm)");
     true
 }
 
@@ -719,16 +945,20 @@ pub fn reset_for_test() {
     PENDING_WHY.store(WHY_NONE, Ordering::Release);
     NEXT_WIN_MSG.store(core::ptr::null_mut(), Ordering::Release);
     NOTICE_CB.store(core::ptr::null_mut(), Ordering::Release);
+    TOGGLE_CB.store(core::ptr::null_mut(), Ordering::Release);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    static TEST_LOCK: SpinMutex<()> = SpinMutex::new(());
+
     #[test]
     fn free_enabled_gates_toggle_and_leaves_active_cam() {
+        let _guard = TEST_LOCK.lock();
         reset_for_test();
-        let _ = knobs::bind_bool(b"free.enabled", false, true);
+        let _ = knobs::bind_bool(b"photo.enabled", false, true);
         let refused = toggle();
         assert_eq!(refused.outcome, 2);
         assert_eq!(refused.refusal_kind, 6);
@@ -739,10 +969,133 @@ mod tests {
         assert_eq!(PENDING_WHY.load(Ordering::Acquire), WHY_DISABLED);
         assert_eq!(why_name(WHY_DISABLED), "disabled");
 
-        let _ = knobs::bind_bool(b"free.enabled", true, true);
+        let _ = knobs::bind_bool(b"photo.enabled", true, true);
         let not_armed = toggle();
         assert_eq!(not_armed.outcome, 2);
         assert_eq!(not_armed.refusal_kind, 0);
+        reset_for_test();
+    }
+
+    #[test]
+    fn free_exit_on_combat_knob_controls_combat_break() {
+        let _guard = TEST_LOCK.lock();
+        reset_for_test();
+        assert!(exit_on_combat());
+        let _ = knobs::bind_bool(b"photo.exitoncombat", false, false);
+        assert!(!exit_on_combat());
+        let _ = knobs::bind_bool(b"photo.exitoncombat", true, true);
+        assert!(exit_on_combat());
+        reset_for_test();
+    }
+
+    #[test]
+    fn toggle_key_is_unbound_by_default_and_hits_only_its_own_key() {
+        let _guard = TEST_LOCK.lock();
+        reset_for_test();
+        assert_eq!(STATE.lock().toggle_code, 0);
+        assert!(!toggle_key_hit(0, 0) && !toggle_key_hit(0, b'f' as i32));
+        set_toggle_key(b'f' as i32);
+        let code = STATE.lock().toggle_code;
+        assert!(toggle_key_hit(code, b'f' as i32) && !toggle_key_hit(code, b'g' as i32));
+        set_toggle_key(-4);
+        assert_eq!(STATE.lock().toggle_code, 0, "a mouse button code binds nothing");
+        reset_for_test();
+    }
+
+    #[test]
+    fn panel_key_defaults_to_tab_and_the_toolset_shows_only_while_active() {
+        let _guard = TEST_LOCK.lock();
+        reset_for_test();
+        assert_eq!(STATE.lock().panel_code, b'\t' as i32);
+        assert!(!panel_shown(), "no toolset outside photo mode");
+        ACTIVE.store(true, Ordering::Release);
+        assert!(panel_shown());
+        set_panel_hidden(true);
+        assert!(!panel_shown() && panel_hidden());
+        set_panel_hidden(false);
+        assert!(panel_shown());
+        set_panel_key(-1);
+        assert_eq!(STATE.lock().panel_code, 0, "a mouse button code binds nothing");
+        set_panel_key(b'p' as i32);
+        assert!(toggle_key_hit(STATE.lock().panel_code, b'p' as i32));
+        assert_eq!(STATE.lock().play_code, b'p' as i32, "photo.playkey is P until it is bound");
+        set_play_key(-1);
+        assert_eq!(STATE.lock().play_code, 0, "a mouse button code binds nothing");
+        reset_for_test();
+    }
+
+    #[test]
+    fn flight_keys_rebind_clear_and_reset_held_flags() {
+        let _guard = TEST_LOCK.lock();
+        reset_for_test();
+        assert_eq!(
+            STATE.lock().flight_codes,
+            [b' ' as i32, b'c' as i32, b'z' as i32, b'x' as i32]
+        );
+        {
+            let mut st = STATE.lock();
+            st.up = true;
+            st.down = true;
+            st.roll_l = true;
+            st.roll_r = true;
+        }
+        set_flight_keys(b'r' as i32, 0, -4, b't' as i32);
+        let st = STATE.lock();
+        assert_eq!(st.flight_codes, [b'r' as i32, 0, 0, b't' as i32]);
+        assert!(!st.up && !st.down && !st.roll_l && !st.roll_r);
+        drop(st);
+        reset_for_test();
+    }
+
+    #[test]
+    fn flight_keys_reported_setup_and_drive_conflict_handling() {
+        const SC_C: i32 = 6;
+        const SC_W: i32 = 26;
+        const SC_S: i32 = 22;
+        const SC_Q: i32 = 20;
+        const SC_E: i32 = 8;
+        const SC_A: i32 = 4;
+        const SC_D: i32 = 7;
+        const SC_X: i32 = 27;
+        const SC_Z: i32 = 29;
+        const SC_R: i32 = 21;
+        const SC_SPACE: i32 = 44;
+
+        let _guard = TEST_LOCK.lock();
+        reset_for_test();
+
+        // Reported setup: W = fwd_walk, Space = fwd_run. Space keeps Up because W provides forward.
+        let reported_drive = [SC_Q, SC_E, SC_W, SC_SPACE, SC_S, SC_A, SC_D];
+        let default_fscs = [SC_SPACE, SC_C, SC_Z, SC_X];
+        assert!(handle_flight_key_with(true, SC_SPACE, b' ' as i32, false, reported_drive, default_fscs));
+        assert!(STATE.lock().up);
+        assert!(handle_flight_key_with(false, SC_SPACE, b' ' as i32, false, reported_drive, default_fscs));
+        assert!(!STATE.lock().up);
+
+        // Rebinding upkey to R (or clearing to 0) lets Space pass through to engine drive.
+        set_flight_keys(b'r' as i32, b'c' as i32, b'z' as i32, b'x' as i32);
+        let rebound_fscs = [SC_R, SC_C, SC_Z, SC_X];
+        assert!(!handle_flight_key_with(true, SC_SPACE, b' ' as i32, false, reported_drive, rebound_fscs));
+        assert!(!STATE.lock().up);
+        assert!(handle_flight_key_with(true, SC_R, b'r' as i32, false, reported_drive, rebound_fscs));
+        assert!(STATE.lock().up);
+        // Key-up clears even if chat became busy while held.
+        assert!(handle_flight_key_with(false, SC_R, b'r' as i32, true, reported_drive, rebound_fscs));
+        assert!(!STATE.lock().up);
+
+        set_flight_keys(0, b'c' as i32, b'z' as i32, b'x' as i32);
+        assert!(!handle_flight_key_with(true, SC_SPACE, b' ' as i32, false, reported_drive, [0, SC_C, SC_Z, SC_X]));
+
+        // Sole forward key on Space: yields so forward movement is not stranded.
+        set_flight_keys(b' ' as i32, b'c' as i32, b'z' as i32, b'x' as i32);
+        let sole_fwd_space = [SC_Q, SC_E, 0, SC_SPACE, SC_S, SC_A, SC_D];
+        assert!(!handle_flight_key_with(true, SC_SPACE, b' ' as i32, false, sole_fwd_space, default_fscs));
+        assert!(!STATE.lock().up);
+
+        // Pre-entry held Space (up == false) released inside Free-Cam forwards the key-up.
+        assert!(!handle_flight_key_with(false, SC_SPACE, b' ' as i32, false, reported_drive, default_fscs));
+        assert!(!STATE.lock().up);
+
         reset_for_test();
     }
 }

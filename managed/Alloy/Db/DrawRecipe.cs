@@ -847,7 +847,8 @@ internal static unsafe partial class DrawRecipe
         // Material::GetIsOpaque @0x4c6190 answer. An env map's alpha is REFLECTIVITY (w_metal_tex.txi:
         // envmaptexture TTR01__ref01), and GetIsOpaque answers opaque for an env-mapped material without asking
         // the texture -- reading it as coverage once made every equipped weapon translucent. The instance's own
-        // env map is the slot's half: AlloyRenderer.DbClsOf. A .txi blending punchthrough draws unblended: a cutout.
+        // env map is the slot's half: AlloyRenderer.DbClsOf. A .txi blending punchthrough draws unblended: a cutout,
+        // and that holds for the alpha a content stage writes too (a hair card under `transparency 1`).
         bool soft = TexRegistry.Graded(diffuse) && !TexRegistry.EnvMapped(diffuse);
         // CX-189: NWN_ALPHA_MODE 2 is the author saying "coverage, not blending" -- a declared transparency
         // on the same material is the vanilla fallback for clients without it, so it does not make this
@@ -856,7 +857,8 @@ internal static unsafe partial class DrawRecipe
         // whatever class the material lands in, and its depth twin makes the same one in the prepass.
         return AlloyClasses.Of(water: water, additive: additive, opaque: opaque,
                                declaredTransparent: declared,
-                               alphaBelowOne: soft, coverage: _coverage[r], stageBlends: _stageBlend[r]);
+                               alphaBelowOne: soft, coverage: _coverage[r], stageBlends: _stageBlend[r],
+                               punchthrough: TexRegistry.TxiPunchthrough(diffuse));
     }
 
     /// <summary>Does this material blend an alpha its own stage writes? The <c>.mtr</c> declares <c>transparency</c>,
@@ -867,9 +869,13 @@ internal static unsafe partial class DrawRecipe
     /// only routes to the water pass when the material also carries a custom shader (<see cref="ShaderFeatures.IsContent"/>):
     /// in vanilla (<c>PartTriMesh::Draw</c> @0x5513d0), stock shaders never run <c>vswater</c>/<c>fswater</c> without a
     /// cubemap <c>bumpyshinytexture</c>, so a stock-shader <c>sample_framebuffer 2</c> material draws lit/blended rather
-    /// than as water.</summary>
+    /// than as water. Two terms are CX's own and vanilla ignores both: any <c>cx_fluid_*</c> parameter makes a
+    /// stock-shader material water, and <c>cx_fluid_surface 1</c> makes any material water, its own shader pair
+    /// included -- the way to keep a material's vanilla look and still have CX draw it as a fluid surface.</summary>
     private static bool DeclaredWater(MeshDef mesh, MtrDef? mtr, int feat)
     {
+        if (mtr != null && mtr.HasFluidParams && mtr.FluidMode < 0) return false;
+        if (mtr is { FluidSurface: true }) return true;
         if (mesh.RenderHint.Equals("water", StringComparison.OrdinalIgnoreCase)) return true;
         if (mtr != null && mtr.SampleFramebuffer == AlloyCensus.SampleFbWater && ShaderFeatures.IsContent(feat)) return true;
         return mtr != null && mtr.HasFluidParams && mtr.ShaderFs.Length == 0;
@@ -971,7 +977,7 @@ internal static unsafe partial class DrawRecipe
             _own.FaceTerms[r] = FacesOf(late);
             _content[r] = GuiContent.Key(late);
             _declWater[r] = DeclaredWater(mesh, late, _feat[r]);
-            if (late is { SampleFramebuffer: AlloyCensus.SampleFbWater } && ShaderFeatures.IsContent(_feat[r]))
+            if (late is { SampleFramebuffer: AlloyCensus.SampleFbWater, FluidSurface: false } && ShaderFeatures.IsContent(_feat[r]))
                 ContentPrograms.WantWater(_feat[r]);
         }
         bool additive = _idx.HintAdditive[r];
@@ -1121,7 +1127,7 @@ internal static unsafe partial class DrawRecipe
         // sample_framebuffer 2 VFX shaders (refraction/volume spells) are often short-lived: queue their pair
         // build at material intern time instead of waiting for their first drawn frame. Regular water planes
         // (renderhint water / bumpyshinytexture) stay on stock water and never run custom shaders forward.
-        if (mtr is { SampleFramebuffer: AlloyCensus.SampleFbWater } && ShaderFeatures.IsContent(feat))
+        if (mtr is { SampleFramebuffer: AlloyCensus.SampleFbWater, FluidSurface: false } && ShaderFeatures.IsContent(feat))
             ContentPrograms.WantWater(feat);
         _coverage[r] = mtr is { AlphaMode: 2 };
         _stageBlend[r] = StageBlends(mtr, feat);
@@ -1350,6 +1356,25 @@ internal static unsafe partial class DrawRecipe
         foreach (Vector3 n in mesh.Normals)
             if (!(n.Z >= UpCos * n.Length())) return false;
         return true;
+    }
+
+    /// <summary>Does <paramref name="model"/> carry a ground sheet: a rendered mesh its file hints as see-through
+    /// (<c>transparencyhint</c>) that faces up and is a single sheet, which is how a tileset lays a road or a splotch
+    /// over its ground? Read off the model alone, so the answer is the same before and after its parts seat, and
+    /// kept on the model. Two threads asking at once write the same value.</summary>
+    internal static bool CarriesGroundSheet(ModelDef model)
+    {
+        sbyte known = model.GroundSheet;
+        if (known != 0) return known > 0;
+        bool any = false;
+        foreach (NodeDef nd in model.Nodes)
+        {
+            MeshDef? m = nd.Mesh;
+            if (nd.Kind != NodeKind.TriMesh || m == null || !m.Render || m.TransparencyHint == 0) continue;
+            if (FacesUp(m) && IsSheet(m)) { any = true; break; }
+        }
+        model.GroundSheet = any ? (sbyte)1 : (sbyte)-1;
+        return any;
     }
 
     /// <summary>A single sheet laid over another surface, judged off the triangles whatever their authored normals say:

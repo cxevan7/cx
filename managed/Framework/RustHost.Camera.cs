@@ -216,13 +216,28 @@ public static unsafe partial class RustHost
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern void cxrs_camera_take_period(byte offsetOn, RustCameraPeriodStats* @out);
 
-    // ---- FreeCameraService ----
+    // ---- PhotoModeService (photo mode's camera, formerly the free camera) ----
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-    private static extern byte cxrs_free_cam_init(nint hooks, nint frames, nuint noticeCb);
+    private static extern byte cxrs_free_cam_init(nint hooks, nint frames, nuint noticeCb, nuint toggleCb);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void cxrs_free_cam_set_toggle_key(int code);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void cxrs_free_cam_set_flight_keys(int up, int down, int rollL, int rollR);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern byte cxrs_free_cam_active();
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void cxrs_free_cam_set_panel_key(int code);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl), SuppressGCTransition]
+    private static extern byte cxrs_free_cam_panel_shown();
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void cxrs_free_cam_set_panel_hidden(byte hidden);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern void cxrs_free_cam_toggle(RustFreeCamToggleResult* @out);
@@ -570,10 +585,24 @@ public static unsafe partial class RustHost
         return s;
     }
 
-    internal static bool FreeCamInit(HookService hooks, nuint noticeCb)
-        => cxrs_free_cam_init(hooks.RustHandle, FrameRegistry.Global.RustHandle, noticeCb) != 0;
+    internal static bool FreeCamInit(HookService hooks, nuint noticeCb, nuint toggleCb)
+        => cxrs_free_cam_init(hooks.RustHandle, FrameRegistry.Global.RustHandle, noticeCb, toggleCb) != 0;
+
+    internal static void FreeCamSetToggleKey(int code) => cxrs_free_cam_set_toggle_key(code);
+
+    internal static void FreeCamSetFlightKeys(int up, int down, int rollL, int rollR)
+        => cxrs_free_cam_set_flight_keys(up, down, rollL, rollR);
 
     internal static bool FreeCamActive => cxrs_free_cam_active() != 0;
+
+    /// <summary>Binds <c>photo.panelkey</c>, the key that hides the photo mode toolset; 0 unbinds it.</summary>
+    internal static void PhotoSetPanelKey(int code) => cxrs_free_cam_set_panel_key(code);
+
+    /// <summary>Photo mode is on and its toolset is not hidden. Hot: once per frame and per hit test.</summary>
+    internal static bool PhotoPanelShown => cxrs_free_cam_panel_shown() != 0;
+
+    /// <summary>The toolset's own hide button (true); the next entry shows it again.</summary>
+    internal static void PhotoSetPanelHidden(bool hidden) => cxrs_free_cam_set_panel_hidden(hidden ? (byte)1 : (byte)0);
 
     internal static RustFreeCamToggleResult FreeCamToggle()
     {

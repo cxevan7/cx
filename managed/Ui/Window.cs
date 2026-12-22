@@ -107,22 +107,47 @@ public sealed class Window
     private UiLayer _drawBand;
     private int _bandFrame = -1;
 
-    /// <summary><see cref="Order"/> as the current input walk began, so a handler that closes a popup partway does not
-    /// move its window under the walk's cursor; <see cref="int.MinValue"/> for one registered since.</summary>
-    internal int WalkOrder = int.MinValue;
-
     /// <summary>True when a NUI window covers the point (<paramref name="nuiCovers"/>) and this window draws under NUI.</summary>
     internal bool CoveredByNui(bool nuiCovers) => CX.Framework.RustHost.UiCoveredByNui((byte)Band, nuiCovers);
 
     /// <summary>The order across bands: draw ascending, hit-test and input descending.</summary>
     internal int Order => (int)CX.Framework.RustHost.UiBandOrder((byte)Band, Z);
 
+    /// <summary>The stock panel this window replaces, if any. While the server has that panel disabled
+    /// (<c>SetGuiPanelDisabled</c>) <see cref="UiHost"/> neither draws the window nor routes it input, whatever the
+    /// window's own state says, so a new window that replaces a stock panel is covered by naming the panel here.</summary>
+    public GuiPanel StandsFor = GuiPanel.None;
+
+    /// <summary>The object the window is showing, for a server that disabled the panel for one object only (the area
+    /// of a map, the creature of a sheet). Null when the window asks only about a disable that names none.</summary>
+    public Func<uint>? PanelTarget;
+
+    /// <summary>Whether the server opened this window itself over its own disable
+    /// (<see cref="GuiPanels.OpenedOverDisable"/> was true as it opened). The server may open a panel it has disabled,
+    /// and the engine leaves such a panel up, so a window that says so is not blocked. Null for a window the server
+    /// cannot open.</summary>
+    public Func<bool>? ServerOpened;
+
+    /// <summary>Called once as the window becomes blocked, before the framework drops its focus, keyboard and
+    /// pointer grabs: the service closes what it has open, so nothing comes back when the server enables the panel
+    /// again. Runs on the render thread at the start of a frame.</summary>
+    public Action? OnPanelDisabled;
+
+    /// <summary>True while the server has <see cref="StandsFor"/> disabled for this window, as
+    /// <see cref="UiHost.SyncPanelBlocks"/> read it at the start of the frame.</summary>
+    public bool PanelBlocked { get; internal set; }
+
     /// <summary>Capability flags. A non-focusable window is skipped by focus hit-testing but still drives the
-    /// cursor; draggable/resizable expose the move/resize cursor zones.
-    /// ponytail: promote the drag/resize state machine here when a second consumer needs it.</summary>
+    /// cursor; draggable/resizable expose the move/resize cursor zones (a <see cref="Frame"/> replaces both, and owns
+    /// the drag/resize state machine itself).</summary>
     public bool Focusable = true;
     public bool Draggable;
     public bool Resizable;
+
+    /// <summary>The framework mover this window's owner drives, if any (set by the <see cref="WindowFrame"/>
+    /// constructor). When set it supplies the move/resize cursor in place of <see cref="Draggable"/> and
+    /// <see cref="Resizable"/>, so the cursor changes exactly where a press would grab.</summary>
+    internal WindowFrame? Frame;
 
     /// <summary>Content asserts this while it owns the keyboard (typing) -- the lift of ChatService.IsTyping.
     /// The arbiter's keyboard-owned gate is set only when this window is ALSO the focused one, so focus alone
@@ -144,14 +169,22 @@ public sealed class Window
     /// first for every press and wheel notch, ahead of NUI too, as the radial cascade's click-away needs.</summary>
     public bool CapturesPointer;
 
+    /// <summary>When true, a consumed mouse-down press automatically raises this window to the top of its band via
+    /// <see cref="UiHost.BringToFront"/>, keeping draw, click, and Escape close order aligned even while
+    /// <see cref="Focusable"/> is false. Leave false on persistent background HUD widgets (chat, quickbar, minimap).</summary>
+    public bool RaiseOnPress;
+
     /// <summary>Content input slots. The framework's raw-input layer routes captured events here in z-order; each
     /// returns true when it consumed the event, which stops routing, and null means the window ignores that channel.
     /// Cold (input thread), so allocation is fine. <see cref="OnKey"/> takes the SDL keycode + raw modifier state;
-    /// <see cref="OnText"/> takes the SDL_TEXTINPUT payload pointer (finished UTF-8) for the keyboard owner.</summary>
+    /// <see cref="OnEscape"/> is the generic Escape-close hook (checked ahead of <see cref="OnKey"/> on Escape so any
+    /// closable window can dismiss itself without implementing full key routing); <see cref="OnText"/> takes the
+    /// SDL_TEXTINPUT payload pointer (finished UTF-8) for the keyboard owner.</summary>
     public Func<bool, int, int, int, bool>? OnMouseButton;   // (down, button, x, y) -> consumed
     public Func<int, int, bool>? OnMouseMotion;              // (x, y) -> consumed
     public Func<int, bool>? OnMouseWheel;                    // (dy) -> consumed
     public Func<uint, int, bool>? OnKey;                     // (sdlKey, sdlMods) -> consumed
+    public Func<bool>? OnEscape;                             // () -> consumed/closed
     public Action<IntPtr>? OnText;                           // SDL_TEXTINPUT payload
     /// <summary>Called when the game window loses OS focus, minimizes, or hides so typing/edit surfaces close cleanly.</summary>
     public Action? OnFocusLost;
@@ -165,6 +198,10 @@ public sealed class Window
     /// <summary>The screen rect an Esc would close in this window, or null while Esc closes nothing here. A server NUI
     /// window drawn over that rect from above is closed by Esc first. Null for a window Esc does not close.</summary>
     public Func<(float X, float Y, float W, float H)?>? EscArea;
+
+    /// <summary>An optional companion rect closed by Esc before the primary panel (e.g. the inventory's attached
+    /// chest/container loot pane), checked ahead of <see cref="EscArea"/> for overlapping server NUI windows.</summary>
+    public Func<(float X, float Y, float W, float H)?>? EscAreaSecondary;
 
     /// <summary>Content-supplied cursor regions (absolute px). Mutated cold when content relayouts, read hot
     /// during cursor pick. Built-in grip/drag zones are derived from the rect, not stored here.</summary>
@@ -186,10 +223,10 @@ public sealed class Window
 
     public bool Contains(float px, float py) => RustHost.UiHostPointInRect(px, py, X, Y, W, H);
 
-    /// <summary>Whether the point is over this window's live UI: false while covered by a screen fade, else
-    /// <see cref="HitTestOverride"/> if the content supplied one (chrome outside the rect), else the plain rect
-    /// <see cref="Contains"/>.</summary>
-    public bool Hit(float px, float py) => !UnderScreenFade && (HitTestOverride?.Invoke(px, py) ?? Contains(px, py));
+    /// <summary>Whether the point is over this window's live UI: false while covered by a screen fade or while the
+    /// server has its panel disabled, else <see cref="HitTestOverride"/> if the content supplied one (chrome outside
+    /// the rect), else the plain rect <see cref="Contains"/>.</summary>
+    public bool Hit(float px, float py) => !UnderScreenFade && !PanelBlocked && (HitTestOverride?.Invoke(px, py) ?? Contains(px, py));
 
     /// <summary>Clamp one axis of a window so its <paramref name="size"/>-wide span stays fully inside a
     /// <paramref name="viewport"/>-wide screen.</summary>
@@ -201,9 +238,17 @@ public sealed class Window
     /// Zero-alloc: a plain scan, no LINQ or closures -- this runs on the render thread.</summary>
     public CursorKind CursorAt(float px, float py)
     {
-        byte chrome = RustHost.UiHostWindowChromeCursor(px, py, X, Y, W, H, Metrics.Scale, Resizable, Draggable);
-        if (chrome == ChromeCursorResize) return CursorKind.Resize;
-        if (chrome == ChromeCursorMove) return CursorKind.Move;
+        if (Frame is { } frame)
+        {
+            CursorKind grab = frame.CursorAt(px, py);
+            if (grab != CursorKind.None) return grab;
+        }
+        else
+        {
+            byte chrome = RustHost.UiHostWindowChromeCursor(px, py, X, Y, W, H, Metrics.Scale, Resizable, Draggable);
+            if (chrome == ChromeCursorResize) return CursorKind.Resize;
+            if (chrome == ChromeCursorMove) return CursorKind.Move;
+        }
         for (int i = 0; i < Regions.Count; i++)
             if (Regions[i].Contains(px, py)) return Regions[i].Cursor;
         return CursorKind.Default;

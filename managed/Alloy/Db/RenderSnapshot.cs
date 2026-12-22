@@ -34,6 +34,9 @@ public static class RenderSnapshot
         /// because the area's fog answers for the area's scene and a GUI panel's scene is not it; see
         /// <see cref="FrameHoist.FoldFog"/>.</summary>
         public FrameHoist.ViewFog Fog;
+        /// <summary>Native panel screen offset applied to this GUI view (0 when unshifted) and its unshifted viewport rect.</summary>
+        public float AppliedDx, AppliedDyGl;
+        public Vector4 BaseVp;
     }
 
     /// <summary>One frame's worth. Two of these ping-pong.</summary>
@@ -101,7 +104,8 @@ public static class RenderSnapshot
         r.Scene = scene;
         r.Camera = camera;
         SeamFrameRect(out float vx, out float vy, out float vw, out float vh, out float gui);
-        Seam.GuiUpscale.Ask(camera, vx, vy, vw, vh, gui, out DbCamera.ViewUpscale up);
+        Seam.GuiUpscale.Ask(camera, vx, vy, vw, vh, gui, out DbCamera.ViewUpscale up,
+                            out float appliedDx, out float appliedDyGl, out Vector4 baseVp);
         if (!DbCamera.BuildView(camera, vx, vy, vw, vh, Seam.SeamFrame.ScreenW, Seam.SeamFrame.ScreenH, in up,
                                 out AlloyView v))
             return;   // a degenerate rect: the engine skips such a view too, and an invalid one is not recorded
@@ -109,6 +113,7 @@ public static class RenderSnapshot
         if (DbCamera.HasGuiModel(in up)) v.View = DbCamera.GuiModel(in up) * v.View;
         r.View = v.View; r.Proj = v.Proj;
         r.X = v.X; r.Y = v.Y; r.W = v.W; r.H = v.H;
+        r.AppliedDx = appliedDx; r.AppliedDyGl = appliedDyGl; r.BaseVp = baseVp;
         r.Near = v.Near; r.Far = v.Far; r.Fovy = v.Fovy; r.Aspect = v.Aspect;
         r.DepthNear = v.DepthNear; r.DepthFar = v.DepthFar;
         r.Perspective = v.Perspective;
@@ -181,7 +186,8 @@ public static class RenderSnapshot
         return f;
     }
 
-    /// <summary>A world view's far plane out to where its fog is opaque (<see cref="SceneFog.FarForFog"/>), the
+    /// <summary>A world view's far plane out to where its fog is opaque (<see cref="SceneFog.FarForFog"/>), or as far
+    /// as the volumetric fog shows what stands above its bank (<see cref="FogVolume.FarView"/>), the
     /// projection, camera view volume, and pick reach rebuilt to match. The player is the camera's follow object,
     /// which is what the fog is measured from.</summary>
     internal static void ReachFog(ref ViewRec r, bool interior)
@@ -195,10 +201,12 @@ public static class RenderSnapshot
             ? SceneFog.EffectiveStart(r.Fog.Start, r.Fog.End, radial, hasAreaAmount: true, r.Fog.Amount, density)
             : r.Fog.Start;
         float far = SceneFog.FarForFog(r.Far, r.Fog.On, start, r.Fog.End, toPlayer, intensity);
-        if (far > r.Far)
+        far = FogVolume.FarView(far, r.Fog.On, radial ? toPlayer : -1f);
+        float nextFar = RustHost.P18DbSceneSnapReachFar(r.Far, far);
+        if (nextFar > r.Far)
         {
-            r.Far = far;
-            r.Proj = AlloyCamera.Perspective(r.Fovy, r.Aspect, r.Near, far);
+            r.Far = nextFar;
+            r.Proj = AlloyCamera.Perspective(r.Fovy, r.Aspect, r.Near, nextFar);
             if (SceneDb.Cameras.Valid(r.Camera))
                 DbCamera.SetViewVolume(r.Camera, in r.View, in r.Proj, r.CamPos);
         }

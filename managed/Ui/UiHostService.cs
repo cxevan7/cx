@@ -68,6 +68,7 @@ public sealed unsafe class UiHostService : IExtenderService
             OnWorldUnderGui = (nuint)(delegate* unmanaged<byte>)&OnWorldUnderGui,
         };
         _ = RustHost.UiHostInit(hooks, in cbs);
+        NativePanelsBridge.Init(log, hooks);
 
         // the gear's window. Its rect is the sprite's; it hits only while the main menu or the in-game Options
         // panel is up, so in play and on the loading screen it is inert for the cursor pick, the click routing and
@@ -227,6 +228,7 @@ public sealed unsafe class UiHostService : IExtenderService
         }
         RustHost.UiHostResizeTick(window, General.ResizeAt.Boot);
         if (CX.Graphics.CacheFile.ReportSettled(System.Diagnostics.Stopwatch.GetTimestamp()) is { } damaged) _log?.Always(damaged);
+        CX.Graphics.VulkanToolchain.AfterFrame();
         CX.Graphics.SdlWindow.Note(window);
         FrameRegistry.Global.Run(FramePhase.Start);
         if (nkHooked == 0 && !CX.Alloy.Renderer.On)
@@ -330,6 +332,7 @@ public sealed unsafe class UiHostService : IExtenderService
         l.Reset(TextRig.ViewportW, TextRig.ViewportH);
         if (!CX.Alloy.MovieService.OnScreen && !LoadScreen.PanelUp)
         {
+            if (head) WindowSnap.Sync();  // the snap knobs at this frame's viewport, before any window places itself
             TextRig.Record(l);
             try { UiHost.DrawFrame(layer); }
             finally { TextRig.Record(null); }
@@ -387,6 +390,7 @@ public sealed unsafe class UiHostService : IExtenderService
     private static void RefreshGate()
     {
         if (RustHost.UiHostRefreshGate()) ServerPolicy.Clear();
+        NativePanelsBridge.SyncRuntime(GameGate.InModule, GameGate.InGame, CX.Alloy.Renderer.On);
     }
 
     /// <summary>The live <c>CClientExoAppInternal</c>, walked in <c>UiHostRustService</c>, or null.</summary>

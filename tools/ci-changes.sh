@@ -15,6 +15,7 @@ both=(
   tools/deps.json
   tools/deps.py
   tools/build-cache.sh
+  tools/cargo-src.sh
   tools/nuget-native.sha256
   tools/rust-key.sh
   global.json
@@ -35,8 +36,9 @@ both=(
 linux=(
   build.sh
   run-demo.sh
-  flake.nix
-  flake.lock
+  default.nix
+  shell.nix
+  'nix/*'
   'tools/engine/*'
   'tools/gates/*'
   tools/build-openal.sh

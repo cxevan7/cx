@@ -132,6 +132,7 @@ internal static class RendererContract
             ("uLightFloor", AlloyRenderer.PbLightFloor), ("uFullModel", AlloyRenderer.PbFullModel),
             ("uSunPenum", AlloyRenderer.PbSunPenum), ("uSearchTaps", AlloyRenderer.PbSearchTaps),
             ("uBorderBox", AlloyRenderer.PbBorderBox), ("uBorderColor", AlloyRenderer.PbBorderColor),
+            ("uCloudMap", AlloyRenderer.PbShadeMap), ("uCloudSlope", AlloyRenderer.PbShadeSlope), ("uCloudShade", AlloyRenderer.PbShade),
             ("uCxPlug", AlloyRenderer.PbCxPlug) };
         int end = PinnedEnd(members, pinned, bad);
         if (end > AlloyRenderer.PassBytes || members.Split(';').Length - 1 != pinned.Length) bad.Add($"the block is {end}B / has a member C# does not stage");
@@ -189,6 +190,8 @@ internal static class RendererContract
                   && BoneVs.Contains($"layout(location = {LocBoneIdx}) in vec4 aBoneIdx;")
                   && BoneVs.Contains($"layout(location = {LocBoneW}) in vec4 aBoneWeight;")
                   && BoneVs.Contains("aBoneWeight.w > 0.0")
+                  && BoneVs.Contains("clamp(int(aBoneIdx.x), 0, 63)")
+                  && BoneVs.Contains("m[3][3] > 0.0 ? m : mat4(1.0)")
                   && BoneVs.Contains("CxSkinned(d.feat) ? int(d.feat.y) : -1")
                   && BoneFloats * sizeof(float) == 4096
                   // ...and both stages take the skinned arm BEFORE the displaced test, which is what keeps
@@ -247,7 +250,7 @@ internal static class RendererContract
                   // and the lit vertex stage hands a content vertex half its own work to start from
                   && OwnedLitFsMain.Contains("#ifdef CX_DEPTH_ONLY\n")
                   // ...the depth twin, not the casters, doubling as the outline-highlight mask under Highlight's name
-                  && OwnedLitFsMain.Contains("#ifndef CX_CAST\n    frag = vec4(uHlColor, 1.0);\n#endif\n    return;")
+                  && OwnedLitFsMain.Contains("    frag = vec4(uHlColor.rgb * hlCover, hlCover);\n#endif\n    return;")
                   && OwnedLitFsMain.Contains("outC = CxHostPost(outC);")
                   && OwnedLitVs.Contains("CxHostVertex(d, id, bb);\n#if defined(CX_CAST_LAYER)\n    gl_Layer = int(uViewTbl[vi].c.w);\n#endif\n}") && OwnedLitVs.Contains("cxTanW = mat3(d.model) * aT;")
                   && ContentStandardVs.Contains("TransformMainCoordinates();")
@@ -482,7 +485,7 @@ internal static class RendererContract
                   && OwnedFs.Contains("if (uAlphaCut >= 0.0 && t.a <= uAlphaCut) discard;")
                   && OwnedLitFsMain.Contains("return uAlphaCut >= 0.0 && coverage <= uAlphaCut")
                   && OwnedLitFsMain.Contains("if (CxCoverCut(coverage, d.rot.w)) discard;")
-                  && DepthFeatFs.Contains("if (CxDiffuse(uTex, vUV, uLodBias, vDraw).a * mul <= uAlphaCut) discard;")
+                  && DepthFeatFs.Contains("if (CxLodAlpha(CxDiffuse(uTex, vUV, uLodBias, vDraw).a) * mul <= uAlphaCut) discard;")
                   // #294: and COVERAGE is what the lit stage cuts and blends on, never the raw texel alpha.
                   // On an env-mapped material that channel is reflectivity (it becomes envLevel), and the
                   // engine spends it once: inc_standard.shd:290 multiplies only .rgb through there. A stage
@@ -490,7 +493,7 @@ internal static class RendererContract
                   // which is invisible in a screenshot of anything that is not shiny, hence the guard.
                   && OwnedLitFsMain.Contains("bool alphaIsEnv = (slots & CX_SLOT_ENV) != 0;")
                   && OwnedLitFsMain.Contains("alphaIsEnv = alphaIsEnv || feat >= CX_FEAT_CONTENT0;")
-                  && OwnedLitFsMain.Contains("float coverage = alphaIsEnv ? 1.0 : texel.a;")
+                  && OwnedLitFsMain.Contains("float coverage = alphaIsEnv ? 1.0 : earlyA >= 0.0 ? texel.a : CxLodAlpha(texel.a);")
                   // ...the other half of that one spend, and the reason the coverage arm above is 1.0: the
                   // channel becomes the reflectivity level, inc_standard.shd:248's own expression. The two
                   // lines are a pair -- a stage that kept one and lost the other either cuts a reflective

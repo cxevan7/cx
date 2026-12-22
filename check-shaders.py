@@ -56,18 +56,25 @@ RESREF = re.compile(r'"(cx_\w+)"')
 # A file is reached when C# names it, whether it hands the name straight to ShaderSource.Get or to a helper
 # that does (GuiPassVk.Text, say), so reachability reads the quoted file name itself.
 NAMED = re.compile(r'"(cx_\w+\.glsl)"')
+AUDIT_PASS = re.compile(r"^\s*#pragma\s+cx_pass\s+(?:once|frame)\s+(cx_\w+)\s")
 
 # --- the SPIR-V compile -------------------------------------------------------------------------------------
 # The runtime hands each stage to shaderc for one Vulkan environment, after VkGlsl has rewritten the text; the
-# numbers that say which environment and where the bindless array sits are read off that C# so the two cannot
-# drift. Offline the same text goes through glslangValidator's Vulkan target: its relaxed rules gather a
+# numbers that say which environment and where the bindless array sits are read off that code so the two cannot
+# drift: the environment off cx_vk's shaderc toolchain, which makes the compile, the rest off the C# beside it.
+# Offline the same text goes through glslangValidator's Vulkan target: its relaxed rules gather a
 # stage's loose uniforms into one block, as VkGlsl's own CxLoose block does, and --amb/--aml stand in for the
 # sampler units and varying locations VkGlsl hands shaderc. A module the compiler accepts is then validated.
 # What only a device can answer -- a pipeline refused at creation -- is VkBackend.SelfCheck.Stage's job, which
 # ./run-demo.sh runs.
 VK_TOOLCHAIN_CS = os.path.join(MANAGED, "Graphics/Vulkan/VulkanToolchain.cs")
 _VK_SRC = open(VK_TOOLCHAIN_CS).read()
-VK_ENV = "vulkan" + re.search(r"TargetEnvironmentVersion\.Vulkan_(\d+)_(\d+)", _VK_SRC).expand(r"\1.\2")
+VK_TOOLCHAIN_RS = os.path.join(ROOT, "rust/cx_vk/src/toolchain/shaderc.rs")
+_VK_ENV = re.search(r"\(options, TARGET_ENV_VULKAN, ENV_VERSION_VULKAN_(\d+)_(\d+)\)", open(VK_TOOLCHAIN_RS).read())
+if _VK_ENV is None:
+    sys.exit(f"{VK_TOOLCHAIN_RS}: no options_set_target_env(options, TARGET_ENV_VULKAN, ENV_VERSION_VULKAN_x_y) "
+             "to read the compile's Vulkan environment from")
+VK_ENV = "vulkan" + _VK_ENV.expand(r"\1.\2")
 VK_UNIFORM_BASE, VK_STORAGE_BASE, VK_IMAGE_BASE = (
     re.search(r"UniformBase = (\d+), StorageBase = (\d+), ImageBase = (\d+)", _VK_SRC).groups())
 VK_BINDLESS_SET = re.search(r"BindlessSet = (\d+)", _VK_SRC).group(1)
@@ -185,6 +192,10 @@ def audit(g):
     included = {m.group(1) for f in g
                 for m in (INCLUDE.match(l) for l in open(os.path.join(SHADERS, f + ".glsl")))
                 if m}
+    # an embedded native stage's passes are named by its own #pragma cx_pass lines, which the host follows
+    included |= {m.group(1) + ".glsl" for f in g
+                 for m in (AUDIT_PASS.match(l) for l in open(os.path.join(SHADERS, f + ".glsl")))
+                 if m}
     files = {f + ".glsl" for f in g}
     bad = 0
     for n in sorted(named - files):
@@ -703,8 +714,10 @@ def programs(g):
         "clustered lit (no soft sun, deferred twin)": (g["cx_ownlit_vs"], nosun(g["cx_ownlit_fs"]).replace("#version 460 core\n", "#version 460 core\n#define CX_DEFERRED 1\n#define CX_GBUF_OUT 1\n", 1)),
         # CX-188: the deferred twin -- the same two defines Programs.WithDeferred injects, in the same place
         "clustered lit (deferred twin)": (g["cx_ownlit_vs"], g["cx_ownlit_fs"].replace("#version 460 core\n", "#version 460 core\n#define CX_DEFERRED 1\n#define CX_GBUF_OUT 1\n", 1)),
+        "clustered lit (deferred twin, deferred sun)": (g["cx_ownlit_vs"], define(define(define(nosun(g["cx_ownlit_fs"]), "CX_DEFERRED 1"), "CX_GBUF_OUT 1"), "CX_DEFERRED_SUN 1")),
         "clustered lit (decal layer writer)": (g["cx_ownlit_vs"], g["cx_ownlit_fs"].replace("#version 460 core\n", "#version 460 core\n#define CX_DECAL_WRITE 1\n", 1)),
         "clustered lit (blended)": (g["cx_ownlit_vs"], define(define(nosun(g["cx_ownlit_fs"]), "CX_NO_HOT 1"), "CX_BLENDED_LIT 1")),
+        "clustered lit (oit foliage)": (g["cx_ownlit_vs"], define(nosun(g["cx_ownlit_fs"]), "CX_OIT_FOLIAGE 1")),
         "clustered lit (glow)": (g["cx_ownlit_vs"], define(define(define(nosun(g["cx_ownlit_fs"]), "CX_NO_HOT 1"), "CX_BLENDED_LIT 1"), "CX_GLOW_WRITE 1")),
         "coverage layer seed": (g["cx_fullscreen_v"], g["cx_a2cseed_f"]),
         "coverage layer resolve": (g["cx_fullscreen_v"], g["cx_a2cres_f"]),
@@ -765,7 +778,12 @@ def programs(g):
         "fluid obstacle apply": (g["cx_flobs_up_cs"],),
         "fluid flow iter": (g["cx_flflow_it_cs"],),
         "fluid flow grad": (g["cx_flflow_gr_cs"],),
+        "fluid ns advect": (g["cx_flns_adv_cs"],),
+        "fluid ns div": (g["cx_flns_div_cs"],),
+        "fluid ns sor": (g["cx_flns_sor_cs"],),
+        "fluid ns project": (g["cx_flns_prj_cs"],),
         "fluid ripples": (g["cx_flrip_cs"],),
+        "fluid buoyancy probes": (g["cx_flbob_cs"],),
         "fluid ground wet": (g["cx_flwet_cs"],),
         "fluid particles (compute)": (g["cx_flpart_cs"],),
         "fluid splash": (g["cx_flpart_vs"], g["cx_flpart_fs"]),
@@ -786,6 +804,9 @@ def programs(g):
         "particles": (g["cx_part_v"], g["cx_part_f"]),
         "clustered light build": (g["cx_cluster_cs"],),
         "deferred lights": (g["cx_deferred_cs"],),
+        "deferred sun": (g["cx_defsun_cs"],),
+        "oit foliage light": (g["cx_oitfol_cs"],),
+        "oit foliage light (wave lockstep)": (define(g["cx_oitfol_cs"], "CX_WALK_WAVE 1"),),
         # CX-188: the film's own dispatch (DeferredLights._progFilm), and the "every light" escapes' variant
         # (DeferredLights.SelectEscape): the walk's in-loop hardware tap
         "deferred lights (film pass)": (g["cx_deferred_cs"].replace("#version 460 core\n", "#version 460 core\n#define CX_FILM_PASS 1\n", 1),),
@@ -793,15 +814,22 @@ def programs(g):
         "deferred lights (wave lockstep)": (g["cx_deferred_cs"].replace("#version 460 core\n", "#version 460 core\n#define CX_WALK_WAVE 1\n", 1),),
         "deferred lights (film pass, wave lockstep)": (g["cx_deferred_cs"].replace("#version 460 core\n", "#version 460 core\n#define CX_FILM_PASS 1\n#define CX_WALK_WAVE 1\n", 1),),
         "deferred shadow record": (g["cx_defshadow_cs"],),
+        "deferred shadow record (wave lockstep)": (define(g["cx_defshadow_cs"], "CX_WALK_WAVE 1"),),
+        "light volume fill": (g["cx_lightvol_c"],),
         "mover debt": (g["cx_moverdebt"],),
         "mover apply": (g["cx_moverapply"],),
         "volumetric fog light": (g["cx_vfog_cs"],),
         "volumetric fog integrate": (g["cx_vfogsum_cs"],),
         "halo occlusion fade": (g["cx_haloocc_c"],),
         "gui": (g["cx_gui_v"], g["cx_gui_f"]),
+        "model coverage resolve": (g["cx_fullscreen_v"], g["cx_mvcover_f"]),
+        "model oit resolve": (g["cx_fullscreen_v"], g["cx_mvoit_f"]),
         "trigger highlight": (g["cx_fullscreen_v"], g["cx_hilitetrig_f"]),
         "highlight glow": (g["cx_gobglow_v"], g["cx_gobglow_f"]),
+        "highlight glow occluder": (g["cx_ownlit_vs"], g["cx_glowoccl_f"]),
         "oit resolve": (g["cx_fullscreen_v"], g["cx_oitresolve_f"]),
+        "oit resolve (compute)": (g["cx_oitresolve_cs"],),
+        "oit resolve (reactive)": (g["cx_fullscreen_v"], define(g["cx_oitresolve_f"], "CX_OIT_REACT_ONLY 1")),
         "light beams (scene database)": (g["cx_beamdb_v"], g["cx_beam_f"]),
         "lightmap bake": (g["cx_bake_v"], g["cx_bake_f"]),
         "lightmap encoder": (g["cx_bakeenc_c"],),
@@ -847,6 +875,8 @@ def check_early_z(progs):
             return sorted({m.group(0).split("(")[0].strip() for m in SIDE_EFFECTS.finditer(r.stdout)})
         bad = 0
         for name, want in (("clustered lit", False), ("clustered lit (deferred twin)", False),
+                           ("clustered lit (no soft sun, deferred twin)", False),
+                           ("clustered lit (deferred twin, deferred sun)", False),
                            ("owned water", False), ("fluid water", False), ("grass blades", False)):
             got = effects(name)
             ok = bool(got) == want
@@ -1076,7 +1106,7 @@ def content_programs(g):
     progs.update(pair_programs("content pair cx_fixengv/cx_fixeng", vt, ft, fr, vr))
     vt, ft, vr, fr = content_pair(g, "cx_fixppbrace", "cx_fixshadow", fix)
     progs.update(pair_programs("content pair cx_fixppbrace/cx_fixshadow", vt, ft, fr, vr))
-    for f in ("cx_fixpost", "cx_fixwhole", "cx_fixcutpre", "cx_fixselfillum", "cx_fixglowelse",
+    for f in ("cx_fixpost", "cx_fixwhole", "cx_fixinline", "cx_fixinlinegrade", "cx_fixcutpre", "cx_fixselfillum", "cx_fixglowelse",
               "cx_fixunlit", "cx_fixunlitdir", "cx_fixunlitcut"):
         vt, ft, vr, fr = content_pair(g, None, f, fix)
         progs.update(pair_programs(f"content pair stock/{f}", vt, ft, fr, vr))
@@ -1266,11 +1296,23 @@ def native_overlay(tok, images):
     return tok[2]
 
 
+def native_shade(tok, images):
+    """A `cx_shade <image>` line: the clouds' shadow grid, a tex2d of one size and format."""
+    line = " ".join(tok)
+    if len(tok) != 3 or not NATIVE_NAME.match(tok[2]):
+        raise ValueError(f"cx_shade takes one image name: `{line}`")
+    im = next((i for i in images if i["name"] == tok[2]), None)
+    if im is None:
+        raise ValueError(f"`{line}` names `{tok[2]}`, which no cx_image declares")
+    if (im["shape"], im["w"], im["h"], im["format"]) != ("tex2d", 32, 33, "r32f"):
+        raise ValueError(f"`{line}` names `{tok[2]}`, which is not `tex2d 32 33 r32f`")
+
+
 def native_decls(text):
     """The images, passes, fog texel and overlay image (None if undeclared) a native stage's OWN top-level text
     declares -- its includes are libraries, not a place to declare resources. Raises ValueError on anything the
     extender would refuse."""
-    images, passes, fogs, overlays = [], [], [], []
+    images, passes, fogs, overlays, shades = [], [], [], [], []
     for raw in text.split("\n"):
         line = raw.strip()
         if not line.startswith("#pragma"):
@@ -1294,6 +1336,10 @@ def native_decls(text):
             if overlays:
                 raise ValueError(f"a second cx_overlay, `{line}`: a frame has one overlay")
             overlays.append(tok)
+        elif tok[1] == "cx_shade":
+            if shades:
+                raise ValueError(f"a second cx_shade, `{line}`: a module has one cloud shadow")
+            shades.append(tok)
         else:
             raise ValueError(f"unknown declaration `{tok[1]}` on `{line}`")
     if len(images) > NATIVE_MAX_IMAGES:
@@ -1306,6 +1352,8 @@ def native_decls(text):
             raise ValueError(f"pass {p['ref']} is dispatched over `{p['image']}`, which no cx_image declares")
     fog = native_fog(fogs[0], images) if fogs else None
     overlay = native_overlay(overlays[0], images) if overlays else None
+    if shades:
+        native_shade(shades[0], images)
     # The memory budget, as far as the declarations themselves say it: every FIXED-size image exactly, mips
     # and history included. A view-sized one is measured at runtime and only the extender can take it.
     fixed = sum(native_image_bytes(i) for i in images if i["shape"] != "view")
@@ -1387,6 +1435,23 @@ def native_check_bindings(images, text):
         elif fmt != im["format"]:
             errs.append(f"`{name}` is declared layout({fmt}) but its cx_image says {im['format']}")
     return errs, written
+
+
+def stage_sampler_room():
+    """How many of its images one native stage may sample on Vulkan: the sampled slots past TextureSlots.ResourceBase,
+    both read out of the C# that hands them out (StageResources.Vk.cs refuses the program past it, at run time)."""
+    slots = re.search(r"\bSampledSlots = (\d+)", open(os.path.join(MANAGED, "Graphics/Vulkan/VkBackend.cs"), encoding="utf-8").read())
+    base = re.search(r"\bTextureSlots\.ResourceBase == (\d+)",
+                     open(os.path.join(MANAGED, "Alloy/Pass/StageResources.SelfCheck.cs"), encoding="utf-8").read())
+    return int(slots.group(1)) - int(base.group(1))
+
+
+def stage_samplers(src, images):
+    """The stage's own images one program samples, counted as the client counts them: every declaration in its text takes
+    a slot, one the preprocessor would drop included, but for an image the program writes."""
+    names = {i["name"] for i in images}
+    return sorted(n for n, (kind, _) in native_bindings(COMMENTS_RE.sub(" ", src)).items()
+                  if kind.startswith("sampler") and (n[:-5] if n.endswith("_prev") else n) in names)
 
 
 # Mirrors FbPostStage: the engine's post program the wrapper's whole-stage region names.
@@ -1531,6 +1596,147 @@ def native_programs(raw, g):
     return out, bad
 
 
+# --- the sky engine ------------------------------------------------------------------------------------------
+# The CX sky engine is a native sky stage like any content tree's, but its dome and every pass it names are
+# EMBEDDED (cx_skyengine.glsl, cx_se_*.glsl): the host reads them through ShaderSource, not the resource chain, so
+# they are checked here from the embedded files alone -- no content checkout, no CX_CONTENT_SHD -- and built the
+# way native_programs builds a content tree's: the dome in cx_sky_fs under CX_NATIVE, each pass in cx_pass_cs.
+ENGINE_DOME = re.search(r'ShdEngine = "(\w+)";', open(os.path.join(MANAGED, "Alloy/Pass/SkyStage.cs")).read()).group(1)
+_UBO_SRC = open(os.path.join(MANAGED, "Alloy/Core/UboSlots.cs")).read()
+UBO_BUDGET = int(re.search(r"const uint Budget = (\d+);", _UBO_SRC).group(1))
+UBO_SKY = int(re.search(r"const uint Sky = (\d+);", _UBO_SRC).group(1))
+# Mirrors UboSlots.Decl: a uniform block's layout and point, the point a literal or a macro.
+UBO_DECL = re.compile(r"layout\((?:std140|scalar|" + VK_LAYOUT_MACRO + r"),\s*binding\s*=\s*(\w+)\)\s*uniform\s+(\w+)")
+ENGINE_BLOCK = "cx_se_block"
+
+
+class EmbeddedChain:
+    """The resource chain a sky-engine stage reads from: the embedded files alone, by resref, each with its includes
+    spliced as ShaderSource.Get splices them."""
+    def __init__(self, raw):
+        self.raw = raw
+        self.files = {k: os.path.join(SHADERS, k + ".glsl") for k in raw}
+        self.stock = {}
+
+    def __call__(self, resref):
+        r = resref.lower()
+        return self.raw.get(r[:-5] if r.endswith(".glsl") else r)
+
+
+def ubo_points(text):
+    """{block: point} for every uniform block a program's text declares, a macro point resolved through the last
+    #define of it ahead of the declaration (as UboSlots.Point does); None for a macro nothing defines."""
+    body = COMMENTS_RE.sub(" ", text)
+    out = {}
+    for m in UBO_DECL.finditer(body):
+        at = m.group(1)
+        if not at.isdigit():
+            defs = re.findall(rf"^[ \t]*#[ \t]*define[ \t]+{at}[ \t]+(\d+)[ \t]*$", body[:m.start()], re.M)
+            at = defs[-1] if defs else None
+        out[m.group(2)] = int(at) if at is not None else None
+    return out
+
+
+def engine_names(raw):
+    """Every name the CxSky block puts in a program: its macros and its array accessors."""
+    text = COMMENTS_RE.sub(" ", raw[ENGINE_BLOCK])
+    return set(re.findall(r"^[ \t]*#[ \t]*define[ \t]+(\w+)", text, re.M)) | \
+        set(re.findall(r"^[ \t]*(?:float|vec[234]|int)\s+(\w+)\s*\(\s*int\b", text, re.M))
+
+
+def engine_programs(raw, g):
+    """The sky engine's dome and passes, built from the embedded files the way native_programs builds a content
+    tree's native stage, refused on the same grounds; plus what only an embedded stage must answer for -- every
+    pass resolves to an embedded file, the CxSky block sits on UboSlots.Sky in every program within the per-stage
+    block budget, and none of the block's names is a name the host environments already use."""
+    out, bad = {}, 0
+    tag = f"sky engine: {ENGINE_DOME}"
+
+    def fail(msg):
+        nonlocal bad
+        print(f"{tag}: FAILED -- {msg}")
+        bad = 1
+
+    chain = EmbeddedChain(raw)
+    text = chain(ENGINE_DOME)
+    if text is None:
+        fail("no embedded file answers for it")
+        return out, bad
+    try:
+        images, passes, _, overlay = native_decls(text)
+    except ValueError as e:
+        fail(e)
+        return out, bad
+    gone = [p["ref"] for p in passes if chain(p["ref"]) is None]
+    if gone:
+        fail("pass stage(s) with no embedded file: " + ", ".join(sorted(gone)))
+        return out, bad
+    if native_host(ENGINE_DOME, text) != "sky":
+        fail(f"its text reads as a {native_host(ENGINE_DOME, text)} stage, not a sky")
+        return out, bad
+    svt, sft, _, sfr = sky_pair(g, None, ENGINE_DOME, chain, native_fs=True)
+    if sfr is not None and sfr.refused:
+        fail(sfr.refused)
+        return out, bad
+    own = native_bindings(text)
+    for im in images:
+        for n in (im["name"], im["name"] + "_prev"):
+            if n in own and re.search(rf"^\s*#\s*define\s+{n}\b", sft, re.M):
+                fail(f"`{n}` was translated away from the image it names")
+    texts, written = {f"sky engine {ENGINE_DOME}": (svt, sft)}, set()
+    for p in passes:
+        cs = splice(raw["cx_pass_cs"].replace("$PASSCS$", p["ref"]), {}, raw, read=chain)
+        if "void CxVanMain() { }" in cs:
+            fail(f"pass {p['ref']} was not spliced into cx_pass_cs -- the stub would compile in its place")
+        texts[f"sky engine pass {p['ref']}"] = (cs,)
+        errs, wrote = native_check_bindings(images, chain(p["ref"]))
+        if not p["once"]:
+            written |= wrote
+        for e in errs:
+            fail(f"pass {p['ref']}: {e}")
+    for e in native_check_bindings(images, text)[0]:
+        fail(e)
+    for im in images:
+        if im["history"] and im["name"] not in written:
+            fail(f"`{im['name']}` is declared `history` but no frame pass writes it as an image")
+    if overlay is not None and overlay not in written:
+        fail(f"the overlay image `{overlay}` is not written as an image by any frame pass")
+    room, sampled = stage_sampler_room(), 0
+    for name, stages in texts.items():
+        got = stage_samplers(stages[-1], images)
+        sampled = max(sampled, len(got))
+        if len(got) > room:
+            fail(f"{name}: samples {len(got)} of its images, past the {room} a stage has slots for: {', '.join(got)}")
+    if not sampled:
+        fail("no program samples an image: the sampler count reads nothing")
+    most = 0
+    for name, stages in texts.items():
+        for k, s in enumerate(stages):
+            points = ubo_points(s)
+            most = max(most, len(points))
+            # the dome's fragment stage and every pass read the block; the sky vertex stage is Alloy's own
+            if ("CxSky" in points or k == len(stages) - 1) and points.get("CxSky") != UBO_SKY:
+                fail(f"{name}: CxSky is on point {points.get('CxSky', 'none (undeclared)')}, UboSlots.Sky is {UBO_SKY}")
+            if len(points) > UBO_BUDGET:
+                fail(f"{name}: {len(points)} uniform blocks, past the per-stage budget of {UBO_BUDGET}")
+            taken = {}
+            for block, at in points.items():
+                if at in taken and taken[at] != block:
+                    fail(f"{name}: {block} and {taken[at]} both claim point {at}")
+                taken[at] = block
+    # The block's names are macros and functions in every program that includes it; a host environment using one
+    # of them for its own would be rewritten under it. Renaming is the schema's job (tools/sky/gen.py), not the host's.
+    names = engine_names(raw)
+    for host in ("cx_sky_fs", "cx_skyenv_f", "cx_vanwhole_f", "cx_stageenv", "cx_pass_cs"):
+        hit = sorted(names & set(re.findall(r"\b[A-Za-z_]\w*\b", COMMENTS_RE.sub(" ", g[host]))))
+        if hit:
+            fail(f"the CxSky block's {', '.join(hit)} collide with {host}.glsl's own -- rename the schema field")
+    print(f"{tag}: sky, {len(images)} image(s), {len(passes)} pass(es), {len(names)} block names, at most {most} "
+          f"uniform block(s) a stage of {UBO_BUDGET}, at most {sampled} sampled image(s) of {room}" + ("" if bad else " -- ok"))
+    out.update(texts)
+    return out, bad
+
+
 # The C#<->Python pin. CX.Alloy.StageResources.SelfCheck asserts its grammar on literal declaration lines and the
 # enum each format maps to; those literals are read back out of that file here and run through THIS parser,
 # which has to reach the same verdicts. Two parsers for one grammar stay one grammar only if something says so.
@@ -1612,6 +1818,8 @@ def main():
     progs.update(post_programs(raw, g))
     native, bad_native = native_programs(raw, g)
     progs.update(native)
+    engine, bad_engine = engine_programs(raw, g)
+    progs.update(engine)
     strict, bad_target = target_fixtures(raw)
     progs.update(strict)
 
@@ -1636,6 +1844,7 @@ def main():
              + (" and validates" if validate else ", unvalidated")))
     bad |= bad_content
     bad |= bad_native
+    bad |= bad_engine
     bad |= bad_target
     bad |= check_native_grammar()
     bad |= check_ssbo(progs)

@@ -23,6 +23,9 @@ uniform vec2 uLightFloor;
 // light.fardist: camera distance past which a light's effective sphere is dropped from binning (0 = off)
 uniform float uLightFar;
 uniform int uBinCap;
+// light.tilevolume: one more than the index of the first light the volume holds (they sit at the back of the light
+// order), 0 = none. Their entries are gathered at the end of each live run, for the walk that reads the volume instead.
+uniform int uVolLive;
 uniform vec2 uAtten;
 // per cube slot: its dyn page plus one (0 = no mover near the light), as the lit stage's uLocalDynPage
 uniform float uDynPage[$CUBES$];
@@ -39,8 +42,8 @@ const uint CAP = $CAP$u;
 const uint SORT = $SORT$u;
 const int DYNSPH = $DYNSPH$;
 const int CUBES = $CUBES$;
-// Transient entry flags, stripped before the pass ends: a light index never reaches bit 29.
-const uint FLAG_LIVE = 0x80000000u, FLAG_CULL = 0x40000000u, FLAG_CAND = 0x20000000u, IDX_MASK = 0x1fffffffu;
+// Transient entry flags, stripped before the pass ends: a light index never reaches bit 28.
+const uint FLAG_LIVE = 0x80000000u, FLAG_CULL = 0x40000000u, FLAG_CAND = 0x20000000u, FLAG_VOL = 0x10000000u, IDX_MASK = 0x0fffffffu;
 // float slack on both sides of the bounds: the lit stage measures in world space, this pass in view space
 const float SLACK = 1e-3;
 
@@ -48,6 +51,10 @@ shared uint sTally[3];
 shared vec4 sLViewR2[$GROUP$];
 shared vec4 sLWorldR[$GROUP$];
 shared vec4 sLColW[$GROUP$];
+// Two alternating pairs of 32 bits. A group wholly inside one depth slice has
+// the same [lo.z,hi.z] for all its froxels. Reject a light once for that whole
+// slice row, then keep the original sphere test and ordering for every survivor.
+shared uint sSliceBits[4];
 
 // Could a baked static light in cube slot `slot` go HOT anywhere in this froxel -- could the lit stage's
 // per-fragment ray test (cx_lightfrag: the light-to-fragment segment within a mover sphere, padded at publish) pass
@@ -138,9 +145,19 @@ uint Partition(uint base, uint a, uint b, uint flag)
     return m;
 }
 
+// Moves the entries of [a, b) WITHOUT `flag` to its front, in the order they had; returns where they end.
+uint PartitionOut(uint base, uint a, uint b, uint flag)
+{
+    uint m = a;
+    for (uint k = a; k < b; k++)
+        if ((uClIdx[base + k] & flag) == 0u) { if (k != m) Swap(base + k, base + m); m++; }
+    return m;
+}
+
 void main()
 {
     if (gl_LocalInvocationIndex < 3u) sTally[gl_LocalInvocationIndex] = 0u;
+    if (gl_LocalInvocationIndex < 4u) sSliceBits[gl_LocalInvocationIndex] = 0u;
     barrier();
     uint id = gl_GlobalInvocationID.x;
     bool act = id < uint(uGrid.x * uGrid.y * uGrid.z);
@@ -197,8 +214,13 @@ void main()
 
     // Cooperative SMEM batching: uLights loads, ReachR and view transform execute once per group of 64 froxels.
     // Barriers run unconditionally at top level so partial final workgroups never diverge.
+    bool sliceMask = $GROUP$u == 64u && uLightCount >= 64 && (uGrid.x * uGrid.y) % 64 == 0;
     for (int baseL = 0; baseL < uLightCount; baseL += int($GROUP$u))
     {
+        uint bank = (uint(baseL) >> 6u & 1u) * 2u;
+        // Clear only the OTHER bank. Reuse the two existing workgroup barriers.
+        if (sliceMask && gl_LocalInvocationIndex < 2u)
+            sSliceBits[2u - bank + gl_LocalInvocationIndex] = 0u;
         int li = baseL + int(gl_LocalInvocationIndex);
         if (li < uLightCount)
         {
@@ -211,13 +233,29 @@ void main()
             sLViewR2[gl_LocalInvocationIndex] = vec4(ev, r2);
             sLWorldR[gl_LocalInvocationIndex] = pr;
             sLColW[gl_LocalInvocationIndex] = cs;
+            if (sliceMask)
+            {
+                float dz = ev.z - clamp(ev.z, lo.z, hi.z);
+                // Allow rounding at a tangent. Only reject a strict miss, including the
+                // original -1 distance sentinel. An uncertain value takes the full test.
+                if (!(dz * dz > r2 + max(1e-6, r2 * 1e-5)))
+                    atomicOr(sSliceBits[bank + (gl_LocalInvocationIndex >> 5u)], 1u << (gl_LocalInvocationIndex & 31u));
+            }
         }
         barrier();
         if (act && !full)
         {
             int endL = min(int($GROUP$u), uLightCount - baseL);
-            for (int j = 0; j < endL; j++)
+            uvec2 bits = sliceMask ? uvec2(sSliceBits[bank], sSliceBits[bank + 1u]) : uvec2(0u);
+            for (int nextL = 0; nextL < endL; nextL++)
             {
+                int j = nextL;
+                if (sliceMask)
+                {
+                    if (bits.x != 0u) { j = findLSB(bits.x); bits.x &= bits.x - 1u; }
+                    else if (bits.y != 0u) { j = 32 + findLSB(bits.y); bits.y &= bits.y - 1u; }
+                    else break;
+                }
                 vec4 vr = sLViewR2[j];
                 vec3 e = vr.xyz;
                 vec3 dv = e - clamp(e, lo, hi);
@@ -229,7 +267,7 @@ void main()
                 int w = int(cs.w);
                 int set = (w - 128) / 512 - 1;
                 bool live = w < 128 || hotOn && HotReach(w - 256 - 512 * (set + 1), pr.xyz, fcw, fr);
-                uint entry = uint(i) | (live ? FLAG_LIVE : 0u) | FLAG_CAND;
+                uint entry = uint(i) | (live ? FLAG_LIVE : 0u) | FLAG_CAND | (uVolLive > 0 && i >= uVolLive - 1 ? FLAG_VOL : 0u);
                 if (uBinCap <= 0)
                 {
                     if (n >= CAP) { dropped = 1u; full = true; break; }
@@ -288,6 +326,8 @@ void main()
         // [liveCand, live) the rest of the live lights, [live, coldCand) cold floor candidates,
         // [.., kept) the other cold statics, [kept, n) the culled. A fragment walks [0, kept) at most;
         // a vertex stage's position can lie outside its froxel, so it walks [0, n) and the bounds owe it nothing.
+        // The light volume's entries end each of the two live runs (an ambient-class light is always live), counted
+        // in a byte each: the blended walk steps over [liveCand - volCand, liveCand) and [live - volRest, live) whole.
         uint live = 0u, kept = n;
         for (uint mid = 0u; mid < kept;)
         {
@@ -298,10 +338,16 @@ void main()
         }
         uint liveCand = Partition(base, 0u, live, FLAG_CAND);
         uint coldCand = Partition(base, live, kept, FLAG_CAND);
+        uint volCand = 0u, volRest = 0u;
+        if (uVolLive > 0)
+        {
+            volCand = min(liveCand - PartitionOut(base, 0u, liveCand, FLAG_VOL), 255u);
+            volRest = min(live - PartitionOut(base, liveCand, live, FLAG_VOL), 255u);
+        }
         for (uint k = 0u; k < n; k++) uClIdx[base + k] &= IDX_MASK;
 
         uClCount[id * 3u] = n | (live << 16u);
-        uClCount[id * 3u + 1u] = liveCand << 16u;
+        uClCount[id * 3u + 1u] = liveCand << 16u | volRest << 8u | volCand;
         uClCount[id * 3u + 2u] = coldCand | (kept << 16u);
         uint candOut = liveCand + coldCand - live;
         bool overflow = dropped != 0u && uBinCap <= 0;

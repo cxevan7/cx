@@ -209,7 +209,7 @@
 8 managed/Alloy/Seam/SeamShell.cs
 2 managed/Alloy/Seam/StringSlots.cs
 10 managed/Alloy/Seam/TexSeam.cs
-2 managed/Alloy/Seam/TileSetSeam.cs
+1 managed/Alloy/Seam/TileSetSeam.cs
 2 managed/Alloy/Seam/VisualXform.cs
 9 managed/Alloy/StaleAudit.cs
 22 managed/Alloy/TexLoad.cs
@@ -225,12 +225,10 @@
 1 managed/Services/Chat/ChatService.Send.cs
 1 managed/Services/Chat/Core/Input/TypingSignal.cs
 3 managed/Services/Chat/Core/Window/ChatAnim.cs
-6 managed/Services/Chat/Core/Window/ChatWindow.cs
 6 managed/Services/Chat/Render/ChatRenderer.cs
 5 managed/Services/Chat/Render/WindowRenderer.cs
 10 managed/Services/CombatText/CombatTextService.cs
 47 managed/Services/Dialog/DialogService.cs
-5 managed/Services/Hotkeys/HotkeyConsent.cs
 1 managed/Services/Hotkeys/Hotkeys.cs
 1 managed/Services/Hotkeys/HotkeyServerLinkService.cs
 2 managed/Services/Hotkeys/HotkeyStore.cs

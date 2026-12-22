@@ -101,7 +101,7 @@ public sealed unsafe partial class CasterPass
             if (m < 0) { _dSrcOver++; StandDynamicSource(); return; }
             // Past half the staging there is nothing left to save, and the upload would cost more than the
             // threads: the full source IS the dynamic source at that point.
-            if (m == 0 || m * 2 > _gN) { if (m > 0) _dSrcHalf++; StandDynamicSource(); return; }
+            if (!RustHost.P19TailsCasterUseDynSrc(m, _gN, MaxDynSrc)) { if (m > 0) _dSrcHalf++; StandDynamicSource(); return; }
             if ((_frameSeq & (StageAuditEvery - 1)) == 0) AuditDynamicSource(src, dst, m);
             if (VkDynamicSource(m, dst)) { _dSrcFrames++; _dSrcDraws += m; }
         }
@@ -111,16 +111,10 @@ public sealed unsafe partial class CasterPass
     /// record, verbatim. -1 = more movers than <see cref="MaxDynSrc"/> holds.</summary>
     private static int CopyDynamicSource(CasterSrcRec* src, CasterSrcRec* dst)
     {
-        int m = 0;
-        for (int q = 0; q < _dMoverCount; q++)
-        {
-            int d = _gAt[_dMoverIdx[q]];
-            if (d < 0) continue;   // this mover is not in the staging at all (no VAO, blended, mask -1)
-            if (m >= MaxDynSrc) return -1;
-            dst[m] = src[d];
-            m++;
-        }
-        return m;
+        if (_dMoverCount <= 0 || _gN <= 0) return 0;
+        int dstCap = Math.Min(MaxDynSrc, _dMoverCount);
+        return RustHost.P19TailsCasterCopyDynSrc(
+            _dMoverIdx.AsSpan(0, _dMoverCount), _gAt, src, _gN, dst, dstCap);
     }
 
     /// <summary>1 frame in <see cref="StageAuditEvery"/>: the dynamic source has to be EXACTLY the staged
@@ -130,21 +124,11 @@ public sealed unsafe partial class CasterPass
     private static void AuditDynamicSource(CasterSrcRec* src, CasterSrcRec* dst, int m)
     {
         _dSrcAudits++;
-        int want = 0;
-        for (int d = 0; d < _gN; d++)
-        {
-            ref CasterSrcRec r = ref src[d];
-            if (r.SetFlag != 0u && r.IndexCount != 0u) want++;
-        }
-        int dyn = 0, extra = 0;
-        for (int k = 0; k < m; k++)
-        {
-            ref CasterSrcRec r = ref dst[k];
-            if (r.SetFlag == 0u) { extra++; continue; }
-            if (r.IndexCount != 0u) dyn++;
-        }
-        if (want != dyn) _dSrcMiss++;
-        if (extra > 0) { _dSrcExtra += extra; _dSrcMiss++; }
+        int stagedN = Math.Max(_gN, 0), dynM = Math.Max(m, 0);
+        if (!RustHost.P19TailsCasterAuditDynSrc(src, stagedN, stagedN, dst, dynM, dynM, out RustTailsCasterAuditOut audit))
+            return;
+        if (audit.Want != audit.DynCount) _dSrcMiss++;
+        if (audit.Extra > 0) { _dSrcExtra += audit.Extra; _dSrcMiss++; }
     }
 
     /// <summary>SL2/SL6: dynamic casters per batch. A view baking the DYNAMIC set can skip a batch holding
@@ -157,9 +141,7 @@ public sealed unsafe partial class CasterPass
     /// <summary>Per batch: the chunk's view sets, as a bit per <c>CasterGather.Set*</c>. A batch may be
     /// skipped only when NO view in the chunk could admit one of its casters.</summary>
     private static bool BatchIdle(int g, int sets)
-        => sets == 1 << CasterGather.SetDynamic ? _gDynN[g] == 0
-         : sets == 1 << CasterGather.SetStatic ? _gDynN[g] >= _gLen[g]
-         : false;
+        => RustHost.P19TailsCasterBatchIdle(_gDynN[g], _gLen[g], sets);
 
     /// <summary>The GL primitive one batch draws. An ARENA batch is TRIANGLES by construction -- the mesh
     /// arena holds one topology, and a DB slot carries no engine primitive enum to translate. Putting it
@@ -222,8 +204,8 @@ public sealed unsafe partial class CasterPass
         public void EnsureAddCap(int need)
         {
             if (need <= AddLive.Length) return;
-            int cap = AddLive.Length;
-            while (cap < need) cap *= 2;
+            int cap = RustHost.P19TailsStageRingGrowCap(AddLive.Length, need, MaxCasters);
+            if (cap <= AddLive.Length) return;
             AddLive = new int[cap];
             AddKey = new long[cap];
         }
@@ -298,18 +280,9 @@ public sealed unsafe partial class CasterPass
     private static void TallyDbTexMask(int tex, float holes)
     {
         if (tex <= 0) return;
-        int[] keys = _dbTexMask.Keys;
-        int h = (int)((uint)tex * 2654435761u % TexCacheSize);
-        for (int probe = 0; probe < 8; probe++)
-        {
-            int k = (h + probe) % TexCacheSize;
-            if (keys[k] == tex) return;
-            if (keys[k] != 0) continue;
-            keys[k] = tex;
-            _texQueried++;
-            if (holes > 0f) _texWithAlpha++;
-            return;
-        }
+        if (!RustHost.P19TailsCasterTallyTexMask(_dbTexMask.Keys, tex)) return;
+        _texQueried++;
+        if (holes > 0f) _texWithAlpha++;
     }
 
     /// <summary>Compute the staging verdict and <see cref="BatchKey"/> for live caster <paramref name="i"/>.</summary>
@@ -372,7 +345,7 @@ public sealed unsafe partial class CasterPass
     private static bool AppendSortedTail(CasterSrcRec* src, int addCount, ref int appendFrom)
     {
         if (addCount <= 0) return true;
-        if (_gN + addCount > MaxCasters) return false;
+        if (!RustHost.P19TailsCasterIncCanAppend(_gN, addCount, _gGroups, 0, _gInc.TailGroups, MaxCasters)) return false;
         if (addCount > 1) Array.Sort(_gInc.AddKey, _gInc.AddLive, 0, addCount);
         int newGroups = 0;
         long lastKey = _gGroups > 0 ? _gInc.GroupKey[_gGroups - 1] : -1L;
@@ -381,7 +354,7 @@ public sealed unsafe partial class CasterPass
             long k = _gInc.AddKey[a];
             if (a == 0 ? (_gGroups == 0 || k != lastKey) : k != _gInc.AddKey[a - 1]) newGroups++;
         }
-        if (_gGroups + newGroups > MaxCasters || _gInc.TailGroups + newGroups > StageIncState.MaxTailGroups)
+        if (!RustHost.P19TailsCasterIncCanAppend(_gN, addCount, _gGroups, newGroups, _gInc.TailGroups, MaxCasters))
             return false;
         int oldGN = _gN;
         if (appendFrom < 0) appendFrom = oldGN;
@@ -485,7 +458,7 @@ public sealed unsafe partial class CasterPass
             if (!newSkip) addN++;
         }
         if (moveN == 0) { _gInc.MaskMoveN = 0; return true; }
-        if (_gInc.Tombstones + tombN > StageIncState.MaxTombstones || _gN + addN > MaxCasters) return false;
+        if (!RustHost.P19TailsCasterIncCanTombstone(_gInc.Tombstones, tombN, _gN, addN, MaxCasters)) return false;
         _gInc.EnsureAddCap(addN);
         int ai = 0;
         for (int k = 0; k < moveN; k++)
@@ -503,7 +476,7 @@ public sealed unsafe partial class CasterPass
             long k = _gInc.AddKey[a];
             if (a == 0 ? k != lastKey : k != _gInc.AddKey[a - 1]) newGroups++;
         }
-        if (_gGroups + newGroups > MaxCasters || _gInc.TailGroups + newGroups > StageIncState.MaxTailGroups)
+        if (!RustHost.P19TailsCasterIncCanAppend(_gN, addN, _gGroups, newGroups, _gInc.TailGroups, MaxCasters))
             return false;
         for (int k = 0; k < moveN; k++)
         {
@@ -676,6 +649,13 @@ public sealed unsafe partial class CasterPass
         return lim < 0f || dSq - t * t > lim * lim;
     }
 
+    // The layered gather already clips against the four planes of the
+    // 90 degree face (cx_recvcull.glsl). Match its side test for event
+    // masks with an extra outward tolerance, retaining the cone at the apex.
+    private static bool EventFaceCulls(float dd, float t, float r, float major)
+        => FaceCulls(dd, t, r) ||
+           (t > 0f && major > t + FaceConeSlope * r + 0.002f + 0.00002f * major);
+
     /// <summary>The faces of a cube at <paramref name="pos"/> a sphere sits in, as a bit per face in
     /// <c>CubeFaceForward</c> order; 0 when it is out of the light's reach. The same cone test the caster
     /// submission culls by, so a face this says is empty is one the gather would have found empty.</summary>
@@ -684,10 +664,11 @@ public sealed unsafe partial class CasterPass
         float dx = cx - pos.X, dy = cy - pos.Y, dz = cz - pos.Z;
         float dd = dx * dx + dy * dy + dz * dz, mr = far + r;
         if (dd > mr * mr) return 0;
+        float major = MathF.Max(MathF.Max(MathF.Abs(dx), MathF.Abs(dy)), MathF.Abs(dz));
         int m = 0;
-        if (!FaceCulls(dd, dx, r)) m |= 1; if (!FaceCulls(dd, -dx, r)) m |= 2;
-        if (!FaceCulls(dd, dy, r)) m |= 4; if (!FaceCulls(dd, -dy, r)) m |= 8;
-        if (!FaceCulls(dd, dz, r)) m |= 16; if (!FaceCulls(dd, -dz, r)) m |= 32;
+        if (!EventFaceCulls(dd, dx, r, major)) m |= 1; if (!EventFaceCulls(dd, -dx, r, major)) m |= 2;
+        if (!EventFaceCulls(dd, dy, r, major)) m |= 4; if (!EventFaceCulls(dd, -dy, r, major)) m |= 8;
+        if (!EventFaceCulls(dd, dz, r, major)) m |= 16; if (!EventFaceCulls(dd, -dz, r, major)) m |= 32;
         return m;
     }
 
@@ -695,37 +676,33 @@ public sealed unsafe partial class CasterPass
     /// ghost -- which is what a dynamic page's content can differ by from last frame. Reads per-owner coarse
     /// event spheres built once per frame so multi-part crowds test one sphere per moving object.</summary>
     private static int EventFaceMask(Vector3 pos, float far)
+        => EventFaces(pos, far, 0, true);
+
+    private static int EventFaces(Vector3 pos, float far, int start, bool ghosts)
     {
         int mask = 0;
         MoverSphere[] ev = _moverClusters.Ev;
         int evN = _moverClusters.EvCount;
-        for (int q = 0; q < evN && mask != AllFaces; q++)
-        {
-            ref readonly MoverSphere s = ref ev[q];
-            mask |= FacesOf(pos, far, s.Center.X, s.Center.Y, s.Center.Z, s.Radius);
-        }
-        for (int q = 0; q < _sMoverCount && mask != AllFaces; q++)
-        { int m = _sMoverIdx[q]; mask |= FacesOf(pos, far, _liveCx[m], _liveCy[m], _liveCz[m], _liveR[m]); }
-        for (int q = 0; q < _ghostCount && mask != AllFaces; q++)
-            mask |= FacesOf(pos, far, _ghostCx[q], _ghostCy[q], _ghostCz[q], _ghostR[q]);
+        if (evN > 0)
+            fixed (MoverSphere* pEv = ev)
+                mask = RustHost.P19TailsCasterEventFacesSpheres(pos, far, pEv, evN, mask);
+        if (mask != AllFaces && start < _sMoverCount)
+            mask = RustHost.P19TailsCasterEventFacesIndexed(
+                pos, far, _sMoverIdx.AsSpan(0, _sMoverCount), start, _liveCx, _liveCy, _liveCz, _liveR, mask);
+        if (ghosts && mask != AllFaces && _ghostCount > 0)
+            mask = RustHost.P19TailsCasterEventFacesRaw(
+                pos, far, _ghostCx.AsSpan(0, _ghostCount), _ghostCy.AsSpan(0, _ghostCount),
+                _ghostCz.AsSpan(0, _ghostCount), _ghostR.AsSpan(0, _ghostCount), mask);
         return mask;
     }
 
-    /// <summary>Is an event (a mover, a static-set flip, a ghost) inside this cascade's fit?</summary>
-    private static bool EventInFit(Vector3 c, Vector3 dir, float radius, float margin)
+    // The directional pass retains the exact ghost and static-set membership verdict for this fit.
+    private static bool MovingEventInFit(Vector3 c, Vector3 dir, float radius, float margin)
     {
         MoverSphere[] ev = _moverClusters.Ev;
         int evN = _moverClusters.EvCount;
-        for (int q = 0; q < evN; q++)
-        {
-            ref readonly MoverSphere s = ref ev[q];
-            if (InFit(s.Center.X - c.X, s.Center.Y - c.Y, s.Center.Z - c.Z, s.Radius, dir, radius, radius + margin))
-                return true;
-        }
-        for (int q = 0; q < _sMoverCount; q++)
-        { int m = _sMoverIdx[q]; if (InFit(_liveCx[m] - c.X, _liveCy[m] - c.Y, _liveCz[m] - c.Z, _liveR[m], dir, radius, radius + margin)) return true; }
-        for (int q = 0; q < _ghostCount; q++)
-            if (InFit(_ghostCx[q] - c.X, _ghostCy[q] - c.Y, _ghostCz[q] - c.Z, _ghostR[q], dir, radius, radius + margin)) return true;
-        return false;
+        if (evN <= 0) return false;
+        fixed (MoverSphere* pEv = ev)
+            return RustHost.P19TailsCasterMovingEventInFit(c, dir, radius, margin, pEv, evN);
     }
 }

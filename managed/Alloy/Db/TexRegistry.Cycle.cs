@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 using CX.Framework;
 using CX.Graphics;
 using CX.Graphics.Rhi;
@@ -61,6 +62,9 @@ internal static unsafe partial class TexRegistry
     /// engine draw the part fullbright.</summary>
     internal static bool TxiDecal(TexId id) => Valid(id) && _txiDecal[id.Index];
 
+    /// <summary>Does this texture run a procedural <c>.txi</c> flipbook (<c>cycle</c>) or wave warp (<c>arturo</c>)?</summary>
+    internal static bool Animated(TexId id) => Valid(id) && (_cycle[id.Index] != null || _artState.Slots[id.Index] != null);
+
     /// <summary>The <c>.txi</c> words this file owns, parsed line by line as <c>CAurTextureBasic::ParseField</c>
     /// @0x5881e0 and <c>Material::ParseField</c> @0x5c5850 do: the first word is the key, so a <c>#</c> line is nothing. <c>fps</c>
     /// reaches the cycle only once a <c>proceduretype cycle</c> line has created it, and a later <c>proceduretype</c> replaces
@@ -68,30 +72,11 @@ internal static unsafe partial class TexRegistry
     internal static void ParseTxi(string? txi, out byte blend, out bool decal, out int numX, out int numY, out bool cycle, out float fps, out bool data)
     {
         blend = 0; decal = false; numX = 1; numY = 1; cycle = false; fps = 1f; data = false;
-        if (txi == null) return;
-        foreach (string raw in txi.Split('\n'))
-        {
-            ReadOnlySpan<char> line = raw.AsSpan().Trim();
-            int sp = line.IndexOfAny(' ', '\t');
-            if (sp < 0) continue;
-            ReadOnlySpan<char> key = line[..sp], val = line[(sp + 1)..].Trim();
-            int vsp = val.IndexOfAny(' ', '\t');
-            if (vsp >= 0) val = val[..vsp];
-            if (key.Equals("blending", StringComparison.OrdinalIgnoreCase))
-                blend = val.SequenceEqual("additive") ? TxiBlendAdditive   // the value compare is byte-exact, unlike the key's
-                      : val.SequenceEqual("punchthrough") ? TxiBlendPunchthrough : (byte)0;
-            else if (key.Equals("decal", StringComparison.OrdinalIgnoreCase)) decal = int.TryParse(val, out int d) && d != 0;
-            else if (key.Equals("data", StringComparison.OrdinalIgnoreCase)) data = int.TryParse(val, out int d) && d != 0;
-            else if (key.Equals("numx", StringComparison.OrdinalIgnoreCase)) { if (int.TryParse(val, out int n)) numX = n; }
-            else if (key.Equals("numy", StringComparison.OrdinalIgnoreCase)) { if (int.TryParse(val, out int n)) numY = n; }
-            else if (key.Equals("proceduretype", StringComparison.OrdinalIgnoreCase))
-            { cycle = val.SequenceEqual("cycle"); fps = 1f; }
-            else if (cycle && key.Equals("fps", StringComparison.OrdinalIgnoreCase)
-                     && float.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float f))
-                fps = f;
-        }
-        // A grid side below one cell, or past any texture side, cuts nothing: the sheet draws whole.
-        if (numX < 1 || numY < 1 || numX > MaxGridSide || numY > MaxGridSide) { numX = 1; numY = 1; }
+        if (string.IsNullOrEmpty(txi)) return;
+        byte[] utf8 = Encoding.UTF8.GetBytes(txi);
+        if (!RustHost.P18SaTxiParseCycle(utf8, out RustSaTxiCycleParse r)) return;
+        blend = r.Blend; decal = r.Decal != 0; numX = r.NumX; numY = r.NumY;
+        cycle = r.Cycle != 0; fps = r.Fps; data = r.Data != 0;
     }
 
     /// <summary>The widest <c>numx</c>/<c>numy</c> read: a one-texel cell across the largest texture side, and
@@ -115,7 +100,7 @@ internal static unsafe partial class TexRegistry
             if (_txiBlend[i] == blend && _txiDecal[i] == decal && _txiRipple[i] == j.Arturo.On) return;
             _txiBlend[i] = blend; _txiDecal[i] = decal; _txiRipple[i] = j.Arturo.On;
             NoteCovChangedLocked(i);
-            TableSerial++;
+            BumpSerialLocked();
             if (_state[i] is TexState.Resident or TexState.Failed) BumpInvalidateLocked();
         }
     }
@@ -190,11 +175,11 @@ internal static unsafe partial class TexRegistry
                 name = LiveResidentNameLocked(i);
             }
             if (name == 0) continue;
-            c.Acc += dt;
-            if (!(1f / c.Fps < c.Acc)) continue;
-            c.Acc = 0f;
-            c.Frame = (c.Frame + 1) % (c.NumX * c.NumY);
-            UploadCell(name, c);
+            if (!RustHost.P18SaTxiCycleStep(c.Acc, dt, c.Fps, c.Frame, c.NumX, c.NumY, out RustSaCycleStepResult step))
+                continue;
+            c.Acc = step.NextAcc;
+            c.Frame = step.NextFrame;
+            if (step.Stepped != 0) UploadCell(name, c);
         }
     }
 

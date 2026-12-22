@@ -36,11 +36,14 @@ public static unsafe partial class TextRig
 
     // ponytail: static ranges; dynamic on-demand atlas is the ceiling. Text rows come from the face's own
     // typeface (no CJK -- DejaVu ships none, so CJK is out of scope for v1); icon rows from Icons, always.
-    // The close button × is U+00D7 inside Latin-1, so it is text: a font that covers Latin-1 has it.
-    private static readonly (int lo, int hi, string name, bool icon)[] Ranges =
+    // Chrome glyphs including × (U+00D7, flat close/remove buttons) are icon rows so a custom typeface with
+    // a missing or empty-outline Latin-1 symbol cannot hide window controls.
+    internal static readonly (int lo, int hi, string name, bool icon)[] Ranges =
     {
         (0x0020, 0x007E, "Basic Latin", false),
-        (0x00A0, 0x00FF, "Latin-1", false),
+        (0x00A0, 0x00D6, "Latin-1", false),
+        (0x00D7, 0x00D7, "× close", true),
+        (0x00D8, 0x00FF, "Latin-1", false),
         (0x0100, 0x017F, "Latin Extended-A", false),
         (0x0400, 0x04FF, "Cyrillic", false),
         (0x2013, 0x2014, "– — dashes", false),
@@ -338,7 +341,7 @@ public static unsafe partial class TextRig
             {
                 if (_log != null && _requests.Count > 0)
                 {
-                    _sheet = FirstBake(_requests, r => AtlasSheet.Bake(r, Ranges, Icons, StartSide, _log, BuildCpuMips));
+                    _sheet = FirstSheet(_log);
                     _log.Info(_sheet != null ? "TextRig: atlas ready" : "TextRig: atlas bake unavailable");
                 }
                 ok = _sheet != null;
@@ -703,9 +706,68 @@ public static unsafe partial class TextRig
                 _batchFullRebake = true;
                 return;
             }
-            _sheet = FirstBake(_requests, r => AtlasSheet.Bake(r, Ranges, Icons, StartSide, log, BuildCpuMips));
+            _sheet = FirstSheet(log);
             log.Info(_sheet != null ? "TextRig: atlas ready" : "TextRig: atlas bake unavailable");
         }
+    }
+
+    /// <summary>The bindings <c>default</c> falls back through when the first bake refuses its font: the load-time one
+    /// (the embedded font or <c>font.default=</c>), then the embedded font itself.</summary>
+    private static readonly string[] FallbackBindings = { DefaultFace, FontRegistry.EmbeddedName };
+
+    /// <summary>The first sheet, baked from <see cref="_requests"/>. A <c>ui.typeface</c> or <c>font.default=</c> font the
+    /// bake refuses does not leave the UI without a sheet: <c>default</c> is rebound down <see cref="FallbackBindings"/>
+    /// and baked again, so the knob may say a name the screen does not show -- logged, and said in a dialog.</summary>
+    private static AtlasSheet? FirstSheet(ExtenderLog log)
+    {
+        AtlasSheet? Bake() => FirstBake(_requests, r => AtlasSheet.Bake(r, Ranges, Icons, StartSide, log, BuildCpuMips));
+        AtlasSheet? sheet = Bake();
+        if (sheet != null) return sheet;
+        string asked = _typeface;
+        string why = Sfnt.RefusalForStb(_requests[0].Font, _requests[0].Index) ?? "its glyphs could not be drawn";
+        sheet = RescueBake(FallbackBindings, Rebind, Bake, out string? drawn);
+        if (sheet == null) return null;
+        log.Always($"TextRig: the first bake refused typeface {asked} ({why}); drawing the {drawn} font instead");
+        OsDialog.Warn(log, RefusedFontText(asked == DefaultFace ? "font.default" : UiKnobs.Typeface.V, why));
+        return sheet;
+    }
+
+    /// <summary>The longest font name the refused-font dialog shows.</summary>
+    private const int DialogNameChars = 64;
+
+    /// <summary>What the dialog says when the UI's font is refused. <paramref name="name"/> may be a font's own text, so it
+    /// is shown without control characters and cut to <see cref="DialogNameChars"/>; <paramref name="why"/> is CX's words.
+    /// No file path: a dialog gets screenshotted, and the path is in cx.log.</summary>
+    internal static string RefusedFontText(string name, string why)
+    {
+        string shown = string.Concat(name.Where(c => !char.IsControl(c)).Take(DialogNameChars));
+        return $"The UI font \"{shown}\" is not valid and cannot be used: {why}.\n\n"
+             + "The built-in font is used instead. To stop this message, pick another font under Typeface in the CX settings "
+             + "(the gear in the Options menu).\n\nDetails are in cx.log.";
+    }
+
+    /// <summary>Bind <c>default</c> to <paramref name="name"/> and point its requests there. False when that is unknown,
+    /// refused, or the very font the requests already hold, which the bake has just refused.</summary>
+    private static bool Rebind(string name)
+    {
+        if (!FontRegistry.Bind(name) || FontRegistry.Bytes(DefaultFace) is not byte[] bytes) return false;
+        _typeface = DefaultFace;
+        if (ReferenceEquals(bytes, _requests[0].Font)) return false;
+        Retarget(bytes, FontRegistry.Index(DefaultFace));
+        return true;
+    }
+
+    /// <summary>After a refused first bake: <paramref name="bake"/> again on each of <paramref name="bindings"/> that
+    /// <paramref name="rebind"/> says is another font, until one gives a sheet; <paramref name="drawn"/> names it.</summary>
+    internal static T? RescueBake<T>(string[] bindings, Func<string, bool> rebind, Func<T?> bake, out string? drawn) where T : class
+    {
+        foreach (string name in bindings)
+        {
+            if (!rebind(name)) continue;
+            if (bake() is T sheet) { drawn = name; return sheet; }
+        }
+        drawn = null;
+        return null;
     }
 
     /// <summary>The first sheet: <paramref name="bake"/> over <paramref name="reqs"/>, and when that refuses, over the
@@ -1020,6 +1082,14 @@ public static unsafe partial class TextRig
     {
         if (string.IsNullOrEmpty(resref) || _aurGet == null || !CX.Framework.AurTex.Ready) return;
         DrawIconTid(ResolveTid(resref), x, y, w, h, alpha);
+    }
+
+    /// <summary><see cref="DrawIcon"/> scissored to (<paramref name="cx"/>, <paramref name="cy"/>, <paramref name="cw"/>,
+    /// <paramref name="ch"/>), y-down px: an icon sliding past a scrolling panel's edge ends exactly there.</summary>
+    public static void DrawIconClipped(string resref, float x, float y, float w, float h, float alpha, int cx, int cy, int cw, int ch)
+    {
+        if (string.IsNullOrEmpty(resref) || _aurGet == null || !CX.Framework.AurTex.Ready) return;
+        DrawIconTid(ResolveTid(resref), x, y, w, h, alpha, clip: true, cx: cx, cy: cy, cw: cw, ch: ch);
     }
 
     /// <summary>The part of texture <paramref name="tid"/> from <paramref name="u0"/> to <paramref name="u1"/> across and from

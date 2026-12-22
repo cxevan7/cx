@@ -8,7 +8,6 @@ using CX.Framework;
 using CX.Graphics;
 using CX.Graphics.Rhi;
 using CX.Rhi;
-using Vortice.ShaderCompiler;
 
 namespace CX.Alloy;
 
@@ -24,8 +23,21 @@ public sealed unsafe partial class CasterPass
     /// this is the key both flushes read, resolved from that name at the one place a view is queued.</summary>
     private enum CasterMap : byte { SunStatic, SunDyn, Cubes, CubeDyn, Sky, Bake }
 
-    /// <summary>One translated depth program: its modules, the pipelines it has made by state key, and the offsets
-    /// of the three loose members a masked stage reads out of its own block.</summary>
+    // The main arrays can be static or combined. Their labels must not imply a static-only bake.
+    private static ReadOnlySpan<byte> ShadowTargetLabel(CasterMap map) => map switch
+    {
+        CasterMap.SunStatic => "shadow sun main"u8,
+        CasterMap.SunDyn => "shadow sun dynamic"u8,
+        CasterMap.Cubes => "shadow cubes main"u8,
+        CasterMap.CubeDyn => "shadow cubes dynamic"u8,
+        CasterMap.Sky => "shadow sky"u8,
+        CasterMap.Bake => "shadow lightmap"u8,
+        _ => "shadow unknown"u8
+    };
+
+    /// <summary>One translated depth program: its modules, its handle in Rust (which makes its pipelines; handed over
+    /// at the first flush or prewarm on the device), and the offsets of the three loose members a masked stage reads
+    /// out of its own block.</summary>
     internal sealed class VkCastProg
     {
         public ShaderId Vs, Fs;
@@ -34,7 +46,8 @@ public sealed unsafe partial class CasterPass
         /// <summary>The loose block's size, and the byte offset of each member in it; -1 for one it does not declare.</summary>
         public int Bytes;
         public int AtDither = -1, AtEnv = -1;
-        public readonly Dictionary<int, PipelineId> Pipes = new();
+        public ulong Rust;
+        public nint RustDev;
     }
 
     private sealed class ContentPipeSet
@@ -44,7 +57,9 @@ public sealed unsafe partial class CasterPass
     }
 
     private readonly record struct CasterLink(int Epoch, ShaderId Vs, ShaderId Fs, string Label);
-    private readonly record struct PreparedContent(ShaderId Vs, ShaderId Fs, int Epoch, string Label, int LooseAt, int EngAt);
+    /// <summary>A content twin staged for this flush; <c>Bind</c> is its bind in the flush's list, -1 when Rust holds no
+    /// program for it (its batches take the solid stage).</summary>
+    private readonly record struct PreparedContent(ShaderId Vs, ShaderId Fs, int Epoch, string Label, int LooseAt, int EngAt, int Bind);
 
     /// <summary>Maximum concurrent asynchronous custom content caster pipeline links tracked at once.</summary>
     private const int MaxPendingCasterLinks = 32;
@@ -61,10 +76,12 @@ public sealed unsafe partial class CasterPass
         public int Queued;
         public ImageId Cascades, SunDyn, Cubes, CubeDyn, Sky, Bake;
         /// <summary>A resize source remains addressable while the bracket still names it.</summary>
-        public ImageId PriorCubes;
+        public ImageId PriorCubes, PriorCubeDyn;
         /// <summary>True between recording cube-resize copies into <see cref="Cmds"/> and <see cref="VkFlush"/> consuming the bracket.</summary>
         public bool CubeCopyPending;
         public bool NewWorld;
+        /// <summary>Consecutive frames with no active sun dynamic cascade; past <see cref="SunDynIdleFrames"/> releases <see cref="SunDyn"/>.</summary>
+        public int SunDynIdle;
         /// <summary>The CPU's copies of the cover layer: the one footfalls read and the one a copy lands in; the
         /// map's side and the kept square's; the view each holds; and the generation an area edge moves on so a copy in flight never takes over.</summary>
         public BufferId CoverHeld, CoverNext;
@@ -92,6 +109,13 @@ public sealed unsafe partial class CasterPass
         public readonly VertexLayoutId[] Layouts = new VertexLayoutId[MeshArena.Formats];
         /// <summary>Views this frame's flush rendered, and chunks it took.</summary>
         public int Baked, Chunks;
+        /// <summary>What one flush hands the Rust loop (<c>cx_alloy::caster</c>): the frame's resources, the content
+        /// twins' binds and their own images, and one chunk's batches -- grown past their high water only.</summary>
+        public RustAlloyFrameBinds FrameBinds;
+        public RustAlloyCasterBatch[] Batches = new RustAlloyCasterBatch[64];
+        public RustAlloyCasterBind[] Binds = new RustAlloyCasterBind[8];
+        public ImageBinding[] Sampled = new ImageBinding[16], Images = new ImageBinding[8];
+        public int NBinds, NSampled, NImages;
         /// <summary>A bit per <see cref="CasterMap"/> already announced: each target says its first flush once.</summary>
         public int Said;
         /// <summary>A bit per sun cascade this frame re-baked that takes the grass as a caster: the combined static
@@ -109,6 +133,10 @@ public sealed unsafe partial class CasterPass
 
     /// <summary>Cut kinds a masked stage may be bound at, as <see cref="CasterCut"/> counts them.</summary>
     private const int CutKinds = 3;
+    /// <summary>Inactive frames before <c>vk sun movers</c> (64 MiB) is released until sun cascades bake again.</summary>
+    private const int SunDynIdleFrames = 600;
+    /// <summary>Tier step for lazy <c>vk mover cubes</c> growth (8 pages = 12 MiB at 256px).</summary>
+    private const int CubeDynTier = 8;
 
     /// <summary>Is the Vulkan bake armed? Nothing stands it down but a refusal, so the layered path is the only one; one
     /// for want of heap room ends at the next move back.</summary>
@@ -121,7 +149,7 @@ public sealed unsafe partial class CasterPass
     /// recorded: the bake binds the record, bone and handle buffers that <c>VkUploads</c> just published, and a
     /// buffer it grew would leave a bind recorded in the bracket naming a dead id. False (the device refused,
     /// logged) stands the published maps down -- the frame's own publish is already out, so the blanket re-bakes.</summary>
-    internal static bool VkFlush(CommandList cl)
+    internal static bool VkFlush(CommandList cl, bool trace)
     {
         int n = _vk.Queued;
         _vk.Queued = 0;
@@ -139,6 +167,7 @@ public sealed unsafe partial class CasterPass
         {
             _vk.GrassStatic = _vk.GrassDyn = 0;
             VkHandOver(cl);
+            RustHost.P18PassLightCasterMarkVkFlushFailed();
             if (n > 0)
             {
                 CascadeCount = 0; CubeCount = 0; SkyRelease();
@@ -149,7 +178,7 @@ public sealed unsafe partial class CasterPass
         }
         // the hand-over runs whatever the queue held: a frame that only CLEARED a layer (the static faces of a
         // roaming light) still left that array in its write layout
-        bool ok = n == 0 || VkFlushLayered(cl, n);
+        bool ok = n == 0 || VkFlushLayered(cl, n, trace);
         // the grass and water roofs into the layers the flush just re-baked, while they are still depth targets
         if (ok && _vk.Dev is VkBackend vk)
         {
@@ -164,7 +193,12 @@ public sealed unsafe partial class CasterPass
         }
         _vk.GrassStatic = _vk.GrassDyn = 0;
         VkHandOver(cl);
-        if (ok) return true;
+        if (ok)
+        {
+            RustHost.P18PassLightCasterMarkVkFlushed(_frameSeq);
+            return true;
+        }
+        RustHost.P18PassLightCasterMarkVkFlushFailed();
         _layerFlushFails++;
         CascadeCount = 0; CubeCount = 0; SkyRelease();
         Array.Clear(SunDynMask); Array.Clear(CubeDynPage);
@@ -200,7 +234,7 @@ public sealed unsafe partial class CasterPass
         if (_vk.Dev is VkBackend vk)
         {
             VkFreeContentPipes(vk, _vk);
-            foreach (ImageId i in (ReadOnlySpan<ImageId>)[_vk.Cascades, _vk.SunDyn, _vk.Cubes, _vk.PriorCubes, _vk.CubeDyn, _vk.Sky, _vk.Bake]) vk.Destroy(i);
+            foreach (ImageId i in (ReadOnlySpan<ImageId>)[_vk.Cascades, _vk.SunDyn, _vk.Cubes, _vk.PriorCubes, _vk.CubeDyn, _vk.PriorCubeDyn, _vk.Sky, _vk.Bake]) vk.Destroy(i);
         }
         _vk = new CasterVkState();
     }
@@ -254,6 +288,11 @@ public sealed unsafe partial class CasterPass
             vk.Destroy(s.PriorCubes);
             s.PriorCubes = default;
         }
+        if (!s.PriorCubeDyn.IsNull)
+        {
+            vk.Destroy(s.PriorCubeDyn);
+            s.PriorCubeDyn = default;
+        }
         if (s.NewWorld)
         {
             s.NewWorld = false;
@@ -263,9 +302,24 @@ public sealed unsafe partial class CasterPass
             Array.Clear(CubeDynPage);
             CubeCount = 0;
             _invalidate = true;
+            if (!s.SunDyn.IsNull)
+            {
+                vk.Destroy(s.SunDyn);
+                s.SunDyn = default;
+                s.DynSize = s.DynLayers = 0;
+                s.SunDynIdle = 0;
+                Array.Clear(_sunDynValid);
+                Array.Clear(SunDynMask);
+            }
+            if (!s.CubeDyn.IsNull)
+            {
+                vk.Destroy(s.CubeDyn);
+                s.CubeDyn = default;
+                s.CubeDynSize = s.CubeDynPages = 0;
+            }
             // Keep at most the initial tier. VkReserveCubes will size larger arrays from
             // this world's occupied span, without copying faces from the previous world.
-            if (s.CubePages > LocalCubePages(1, 0, _cubeLights) && !s.Cubes.IsNull)
+            if (s.CubePages > LocalCubePages(1, 0, _cubeLights, _cubeSize) && !s.Cubes.IsNull)
             {
                 log.Info($"CasterPass: [cube-edge] retiring {s.CubePages} local shadow pages");
                 vk.Destroy(s.Cubes);
@@ -273,6 +327,26 @@ public sealed unsafe partial class CasterPass
                 s.CubeSize = s.CubePages = 0;
             }
         }
+        if (!s.SunDyn.IsNull)
+        {
+            bool sunDynActive = FrameInputs.HasSun && !FrameInputs.Interior && CascadeCount > 0;
+            if (sunDynActive)
+            {
+                sunDynActive = false;
+                for (int i = 0; i < _cascades; i++) if (SunDynMask[i] > 0f) { sunDynActive = true; break; }
+            }
+            if (sunDynActive) s.SunDynIdle = 0;
+            else if (++s.SunDynIdle >= SunDynIdleFrames)
+            {
+                vk.Destroy(s.SunDyn);
+                s.SunDyn = default;
+                s.DynSize = s.DynLayers = 0;
+                s.SunDynIdle = 0;
+                Array.Clear(_sunDynValid);
+                Array.Clear(SunDynMask);
+            }
+        }
+        else s.SunDynIdle = 0;
         s.Baked = s.Chunks = 0;
         s.GrassStatic = s.GrassDyn = 0;
         if (!CasterGatherVk.Ensure(vk, log)) { s.Failed = true; return false; }
@@ -304,9 +378,20 @@ public sealed unsafe partial class CasterPass
         var s = _vk;
         if (!VkArmed || s.Cmds == null) return false;
         ImageId img = VkMapOf(map);
-        if (img.IsNull) return false;
-        s.Cmds.BeginRenderPass(new RenderPassDesc(default, new DepthAttachment(img, 0, layer, LoadOp.Clear, StoreOp.Store, GlDepth.Clear)));
-        s.Cmds.EndRenderPass();
+        return !img.IsNull && VkClearLayers(s.Cmds, img, new Span<int>(ref layer));
+    }
+
+    /// <summary>Layers <paramref name="layers"/> of <paramref name="img"/> cleared to the far plane, recorded by Rust
+    /// (<c>cx_alloy::caster::layers</c>): sorted in place, one transfer clear per contiguous run. True with no layer;
+    /// false when Rust refused the recording.</summary>
+    private static bool VkClearLayers(CommandList cl, ImageId img, Span<int> layers)
+    {
+        RustAlloyCasterLayersOut o = default;
+        byte rec;
+        fixed (int* p = layers) rec = RustHost.cxrs_alloy_caster_clears(img.Value, p, layers.Length, GlDepth.Clear, &o);
+        if (rec == RustHost.PassIdle) return true;
+        if (rec != RustHost.PassRecorded) return false;
+        cl.AppendRust(o.Bytes);
         return true;
     }
 
@@ -344,6 +429,7 @@ public sealed unsafe partial class CasterPass
         CasterVkState s = _vk;
         if (s.Dev != vk) return;
         s.Failed = false;
+        RustHost.cxrs_alloy_programs_drop(vk.Handle, RustHost.PassCaster);
         VkFreeContentPipes(vk, s);
         s.PendingContent.Clear();
         // Caster stages are embedded-only (never splice content overrides), so intact pipelines stay live.
@@ -373,9 +459,8 @@ public sealed unsafe partial class CasterPass
 
     private static bool VkEnsureCuts(VkBackend vk, CasterVkState s)
     {
-        int align = Math.Max(vk.UniformAlign, 16);
-        int stride = Math.Max(Math.Max(s.Plain?.Bytes ?? 0, s.Mask?.Bytes ?? 0), 16);
-        stride = (stride + align - 1) & ~(align - 1);
+        int stride = RustHost.cxrs_alloy_caster_cut_stride(s.Plain?.Bytes ?? 0, s.Mask?.Bytes ?? 0, vk.UniformAlign);
+        if (stride <= 0) return false;
         s.CutStride = stride;
         long need = (long)stride * CutKinds;
         if (s.Cuts.IsNull || need > s.CutCap)
@@ -390,8 +475,10 @@ public sealed unsafe partial class CasterPass
     private static void VkCastFree(VkBackend vk, ref VkCastProg? p)
     {
         if (p == null) return;
-        foreach (PipelineId pipe in p.Pipes.Values) vk.Destroy(pipe);
-        p.Pipes.Clear();
+        // its pipelines are Rust's, and go with it ahead of the modules they were made of
+        if (p.Rust != 0 && p.RustDev == vk.Handle) RustHost.cxrs_alloy_colour_prog_remove(vk.Handle, p.Rust);
+        p.Rust = 0;
+        p.RustDev = 0;
         vk.Destroy(p.Vs);
         vk.Destroy(p.Fs);
         p = null;
@@ -439,8 +526,8 @@ public sealed unsafe partial class CasterPass
     {
         VkProgramText t = VkCastText(vs, fs);
         if (t.Error != null) { log.Always($"CasterPass: the Vulkan {label} program did not translate -- {t.Error}"); return null; }
-        byte[]? vb = VulkanToolchain.Compile(VkBackend.Translate(t.Vs), $"vk {label} vs", ShaderKind.VertexShader, out string ve);
-        byte[]? fb = VulkanToolchain.Compile(VkBackend.Translate(t.Fs), $"vk {label} fs", ShaderKind.FragmentShader, out string fe);
+        byte[]? vb = VulkanToolchain.Compile(VkBackend.Translate(t.Vs), $"vk {label} vs", ShaderStage.Vertex, out string ve);
+        byte[]? fb = VulkanToolchain.Compile(VkBackend.Translate(t.Fs), $"vk {label} fs", ShaderStage.Fragment, out string fe);
         if (vb == null || fb == null)
         {
             log.Always($"CasterPass: the Vulkan {label} program did not compile -- {(vb == null ? ve : fe)}");
@@ -467,33 +554,40 @@ public sealed unsafe partial class CasterPass
         return p;
     }
 
-    /// <summary>The three cut kinds' loose blocks for this frame -- the dither block and the env-alpha flag each kind
-    /// asks for -- into the device's copy, once per flush.</summary>
-    private static void VkCutBlocks(CommandList cl)
+    /// <summary>The three cut kinds' loose blocks for this frame -- the dither each kind asks for and the env-alpha
+    /// flag -- into the device's copy, once per flush, recorded by Rust (<c>cx_alloy::caster::layers</c>). False when
+    /// Rust refused them (a block past the masked program's layout), and the flush bakes nothing.</summary>
+    private static bool VkCutBlocks(CommandList cl)
     {
         var s = _vk;
-        int stride = s.CutStride;
-        Span<byte> all = stackalloc byte[stride * CutKinds];
-        all.Clear();
-        for (int k = 0; k < CutKinds; k++)
-        {
-            var kind = (CasterCut)k;
-            Span<byte> one = all.Slice(k * stride, stride);
-            // the three loose members a masked stage reads; the solid stage declares none and reads this block never
-            if (s.Mask!.AtDither >= 0) MemoryMarshal.Write(one[s.Mask.AtDither..], DitherFor(kind));
-            if (s.Mask.AtEnv >= 0) MemoryMarshal.Write(one[s.Mask.AtEnv..], kind == CasterCut.EnvAlpha ? 1 : 0);
-        }
-        cl.UpdateBuffer(s.Cuts, 0, all);
+        var c = new RustAlloyCasterCuts { Cuts = s.Cuts, Stride = s.CutStride, AtDither = s.Mask!.AtDither, AtEnv = s.Mask.AtEnv };
+        for (int k = 0; k < CutKinds; k++) c.Dither[k] = DitherFor((CasterCut)k);
+        RustAlloyCasterLayersOut o = default;
+        if (RustHost.cxrs_alloy_caster_cuts(&c, &o) != RustHost.PassRecorded) return false;
+        cl.AppendRust(o.Bytes);
+        return true;
     }
 
     /// <summary>The queued views on Vulkan, one layered pass per distinct target. False = nothing usable was
     /// recorded, so the caller publishes nothing this frame.</summary>
-    private static bool VkFlushLayered(CommandList cl, int n)
+    private static bool VkFlushLayered(CommandList cl, int n, bool trace)
     {
         var s = _vk;
         if (!VkArmed || _vk.Dev is not VkBackend vk) return false;
-        VkCutBlocks(cl);
-        VkPrepareContentCasters(cl);
+        if (!VkCutBlocks(cl))
+        {
+            s.Failed = true;
+            _log?.Always("CasterPass: Rust REFUSED the Vulkan caster cut blocks -- no Alloy shadow is baked this session");
+            return false;
+        }
+        VkPrepareContentCasters(vk, cl);
+        AlloyRenderer.VkRustCasterBinds(out s.FrameBinds);
+        if (VkRustCast(vk, s.Plain!) == 0 || VkRustCast(vk, s.Mask!) == 0)
+        {
+            s.Failed = true;
+            _log?.Always("CasterPass: Rust REFUSED a Vulkan caster depth program -- no Alloy shadow is baked this session");
+            return false;
+        }
         // one chunk ceiling for the frame, so every chunk's dispatch sizes the layered buffers alike
         int chunk = Math.Min(Math.Max(1, MaxLayerCmds / Math.Max(_gDrawN, 1)), MaxBakeViews);
         Span<CasterMap> seen = stackalloc CasterMap[8];
@@ -507,7 +601,19 @@ public sealed unsafe partial class CasterPass
             seen[nt++] = _qMap[k];
         }
         for (int t = 0; t < nt; t++)
+        {
+            if (trace)
+            {
+                cl.EndLabel();
+                cl.BeginLabel(ShadowTargetLabel(seen[t]));
+            }
             if (!VkFlushTarget(vk, cl, seen[t], n, chunk)) return false;
+        }
+        if (trace)
+        {
+            cl.EndLabel();
+            cl.BeginLabel("shadow finish"u8);
+        }
         if (!s.Live)
         {
             s.Live = true;
@@ -526,30 +632,20 @@ public sealed unsafe partial class CasterPass
         cl.ReadImages(maps);
     }
 
-    /// <summary>The queued layers folded into ascending contiguous runs, duplicates dropped. Returns the run count;
-    /// -1 = more runs than <paramref name="first"/> holds, which the caller must refuse.</summary>
-    private static int ClearRuns(Span<int> layers, Span<int> first, Span<int> count)
-    {
-        layers.Sort();
-        int runs = 0;
-        for (int i = 0; i < layers.Length; i++)
-        {
-            if (i > 0 && layers[i] == layers[i - 1]) continue;
-            if (runs > 0 && layers[i] == first[runs - 1] + count[runs - 1]) { count[runs - 1]++; continue; }
-            if (runs == first.Length || runs == count.Length) return -1;
-            first[runs] = layers[i];
-            count[runs] = 1;
-            runs++;
-        }
-        return runs;
-    }
-
     /// <summary>One target's queued views: the stale layers cleared by one transfer clear per contiguous run, then one
     /// layered pass per chunk over the whole array, the stages routing by <c>gl_Layer</c> out of the chunk's view
     /// table. A layered attachment clears every layer at once, fresh ones included, so the stale set cannot be a
     /// pass's own clear -- but it needs as many clears as it has gaps, not one per layer.</summary>
     private static bool VkFlushTarget(VkBackend vk, CommandList cl, CasterMap map, int n, int chunk)
     {
+        if (map == CasterMap.CubeDyn)
+        {
+            int needPages = 0;
+            for (int k = 0; k < n; k++)
+                if (_qMap[k] == CasterMap.CubeDyn)
+                    needPages = Math.Max(needPages, _qLayer[k] / CubeFaces + 1);
+            if (needPages > 0 && !VkReserveCubeDyn(cl, needPages)) return false;
+        }
         ImageId img = VkMapOf(map);
         if (img.IsNull) return false;
         int size = 0, views = 0;
@@ -560,10 +656,7 @@ public sealed unsafe partial class CasterPass
             size = _qSize[k];
             _clrLayer[views++] = _qLayer[k];
         }
-        int runs = ClearRuns(_clrLayer.AsSpan(0, views), _clrFirst, _clrCount);
-        if (runs < 0) return false;
-        for (int r = 0; r < runs; r++)
-            cl.ClearDepthLayers(new ClearDepthCmd(img, _clrFirst[r], _clrCount[r], GlDepth.Clear));
+        if (!VkClearLayers(cl, img, _clrLayer.AsSpan(0, views))) return false;
         _vk.Baked += views;
         if ((_vk.Said & (1 << (int)map)) == 0)
         {
@@ -583,12 +676,9 @@ public sealed unsafe partial class CasterPass
             bool ok;
             fixed (CasterViewRec* vs = _viewStage)
                 ok = CasterGatherVk.DispatchLayer(vk, cl, vs, vn, sets == 1 << CasterGather.SetDynamic, chunk);
-            if (!ok) return false;
-            cl.BeginRenderPass(new RenderPassDesc(default, new DepthAttachment(img, 0, -1, LoadOp.Load, StoreOp.Store, GlDepth.Clear)));
-            cl.SetViewport(0, 0, size, size);
-            if (!MeshArena.VkEbo.IsNull) cl.BindIndexBuffer(MeshArena.VkEbo, IndexType.U16, 0);
-            VkDrawLayered(cl, vn, sets, clamp);
-            cl.EndRenderPass();
+            if (!ok || !VkRecordChunk(vk, cl, img, size, vn, sets, clamp, CasterGatherVk.LayerCommands, CasterGatherVk.LayerCounts,
+                                       CasterGatherVk.Views))
+                return false;
             _vk.Chunks++;
         }
         return true;
@@ -605,10 +695,11 @@ public sealed unsafe partial class CasterPass
 
     /// <summary>Stage loose and <c>CxEngine</c> UBO slices for every content caster twin in the current staging,
     /// ahead of the layered render passes.</summary>
-    private static void VkPrepareContentCasters(CommandList cl)
+    private static void VkPrepareContentCasters(VkBackend vk, CommandList cl)
     {
         CasterVkState s = _vk;
         s.PreparedContent.Clear();
+        s.NBinds = s.NSampled = s.NImages = 0;
         for (int g = 0; g < _gGroups; g++)
         {
             if (!IsContentStage(_gStage[g])) continue;
@@ -617,92 +708,10 @@ public sealed unsafe partial class CasterPass
             if (s.PreparedContent.ContainsKey(key)) continue;
             if (AlloyRenderer.VkContentCasterPrepare(cl, feat, dither, _mapSize, out ShaderId vs, out ShaderId fs,
                                                      out int epoch, out string label, out int looseAt, out int engAt, out bool compiling))
-                s.PreparedContent[key] = new PreparedContent(vs, fs, epoch, label, looseAt, engAt);
+                s.PreparedContent[key] = new PreparedContent(vs, fs, epoch, label, looseAt, engAt, VkContentBind(vk, s, feat, looseAt, engAt));
             else if (compiling)
                 s.PendingContent.Add(feat);
         }
-    }
-
-    /// <summary>The layered pass's batch loop: the program and its cut block bound only where they changed
-    /// (masked casters sample per-draw bindless handles from <c>CxTexH</c>), then one indirect-count draw per
-    /// batch for all the chunk's views.</summary>
-    private static void VkDrawLayered(CommandList cl, int vn, int sets, bool clamp)
-    {
-        var s = _vk;
-        int boundFmt = -1, boundMode = -1, boundTex = -1, boundCut = -1;
-        PipelineId pipe = default;
-        for (int g = 0; g < _gGroups; g++)
-        {
-            if (BatchIdle(g, sets)) { _mdiSkipped++; continue; }
-            int fmt = _gVao[g] - AlloyRenderer.DbVaoBase;
-            if ((uint)fmt >= MeshArena.Formats || MeshArena.VkVbo((MeshArena.Fmt)fmt).IsNull) { _mdiSkipped++; continue; }
-            int mode = StageOf(g);
-            if (IsContentStage(mode))
-            {
-                int feat = _gContent[g];
-                int cut = (int)_gCut[g];
-                int dither = DitherFor((CasterCut)cut);
-                if (s.PreparedContent.TryGetValue((feat, dither), out PreparedContent pc)
-                    && VkTryDrawCaster(feat, in pc, fmt, clamp, out PipelineId cPipe))
-                {
-                    if (cPipe.IsNull) { _mdiSkipped++; continue; }
-                    if (mode != boundMode || cut != boundCut || feat != boundTex)
-                    {
-                        AlloyRenderer.VkBindContentCaster(cl, feat, pc.LooseAt, pc.EngAt, CasterGatherVk.Views);
-                        boundMode = mode; boundCut = cut; boundTex = feat;
-                    }
-                    if (cPipe != pipe) { cl.SetPipeline(cPipe); pipe = cPipe; }
-                    if (fmt != boundFmt) { cl.BindVertexBuffer(MeshArena.VkVbo((MeshArena.Fmt)fmt)); boundFmt = fmt; }
-                    var cPush = new VkContentPush { AlphaCut = Threshold((CasterCut)cut) };
-                    cl.PushConstants(0, MemoryMarshal.AsBytes(new ReadOnlySpan<VkContentPush>(in cPush)));
-                    cl.DrawIndexedIndirect(CasterGatherVk.LayerCommands, (long)_gStart[g] * vn * CasterGather.CmdBytes,
-                                           _gLen[g] * vn, CasterGatherVk.LayerCounts, (long)g * sizeof(uint));
-                    _mdiCalls++;
-                    continue;
-                }
-                if (mode == StageContentBlend) { _mdiSkipped++; continue; }
-                mode = StageSolid;
-            }
-            VkCastProg p = mode == StageMask ? s.Mask! : s.Plain!;
-            PipelineId want = VkCastPipeline(p, fmt, clamp);
-            if (want.IsNull) { _mdiSkipped++; continue; }
-            int cutPlain = mode == StageSolid ? 0 : (int)_gCut[g];
-            if (mode != boundMode || cutPlain != boundCut || boundTex != 0)
-            {
-                VkCastBind(cl, p, cutPlain);
-                boundMode = mode; boundCut = cutPlain; boundTex = 0;
-            }
-            if (want != pipe) { cl.SetPipeline(want); pipe = want; }
-            if (fmt != boundFmt) { cl.BindVertexBuffer(MeshArena.VkVbo((MeshArena.Fmt)fmt)); boundFmt = fmt; }
-            var push = new VkCutPush { AlphaCut = mode == StageSolid ? -1f : Threshold((CasterCut)cutPlain) };
-            cl.PushConstants(CutPushAt, MemoryMarshal.AsBytes(new ReadOnlySpan<VkCutPush>(in push)));
-            cl.DrawIndexedIndirect(CasterGatherVk.LayerCommands, (long)_gStart[g] * vn * CasterGather.CmdBytes,
-                                   _gLen[g] * vn, CasterGatherVk.LayerCounts, (long)g * sizeof(uint));
-            _mdiCalls++;
-        }
-    }
-
-    /// <summary>Full fixed push block (<see cref="VkGlsl.Push"/>) for content caster twins so unused fields
-    /// (<c>uSolid</c>, <c>uDecal</c>) are always zeroed rather than inheriting prior command-buffer state.</summary>
-    [StructLayout(LayoutKind.Sequential)]
-    private struct VkContentPush
-    {
-        public int DrawBase;
-        public float AlphaCut;
-        public int SsaoOn;
-        public float AoDirect;
-        public int Decal;
-        public int Solid;
-        public int OitGob;
-        public float Pull;
-    }
-
-    /// <summary>The slice of the translated push block a caster depth stage writes, staged at
-    /// <see cref="CutPushAt"/>.</summary>
-    [StructLayout(LayoutKind.Sequential)]
-    private struct VkCutPush
-    {
-        public float AlphaCut;
     }
 
     /// <summary>Where the cut sits in the translated push block: every member of <c>VkGlsl.Push</c> is four bytes,
@@ -710,42 +719,104 @@ public sealed unsafe partial class CasterPass
     /// the only member a caster depth stage names; the rest stay at the zero no draw here writes.</summary>
     private static readonly int CutPushAt = Array.FindIndex(VkGlsl.Push, static x => x.Name == "uAlphaCut") * sizeof(float);
 
-    /// <summary>One program's set 0: the records, bones and bindless handle table the stages read, the chunk's
-    /// view table, and the cut kind's loose block, each where the program declares it.</summary>
-    private static void VkCastBind(CommandList cl, VkCastProg p, int cut)
+    /// <summary>Depth program <paramref name="p"/> as Rust holds it on <paramref name="vk"/>, handed over the first
+    /// time; 0 when Rust refused it. Cold: once per program and device.</summary>
+    private static ulong VkRustCast(VkBackend vk, VkCastProg p)
     {
-        var s = _vk;
-        Span<BufferBinding> ubo = stackalloc BufferBinding[4];
-        Span<BufferBinding> ssbo = stackalloc BufferBinding[8];
-        Span<ImageBinding> sampled = stackalloc ImageBinding[4];
-        int nu = 0, ns = 0, nt = 0;
-        foreach (VkOpaque o in p.Opaques)
+        if (p.RustDev == vk.Handle) return p.Rust;
+        p.Rust = AlloyRenderer.VkRustCastProg(vk, p.Vs, p.Fs, p.Opaques, p.Label);
+        p.RustDev = vk.Handle;
+        return p.Rust;
+    }
+
+    /// <summary>Content twin <paramref name="feat"/>'s bind for this flush, its own images after the ones before it;
+    /// -1 when Rust holds no program for it.</summary>
+    private static int VkContentBind(VkBackend vk, CasterVkState s, int feat, int looseAt, int engAt)
+    {
+        int ns = s.NSampled, ni = s.NImages;
+        if (!AlloyRenderer.VkRustContentCaster(vk, feat, ref s.Sampled, ref ns, ref s.Images, ref ni, out ulong prog, out int looseLen))
+            return -1;
+        if (s.NBinds == s.Binds.Length) Array.Resize(ref s.Binds, s.Binds.Length * 2);
+        s.Binds[s.NBinds] = new RustAlloyCasterBind
         {
-            if (o.Set != 0) continue;
-            switch (o.Kind)
+            Prog = prog, LooseAt = looseAt, LooseLen = looseLen, EngineAt = engAt,
+            OwnAt = s.NSampled, OwnN = ns - s.NSampled, ImagesAt = s.NImages, ImagesN = ni - s.NImages,
+        };
+        s.NSampled = ns;
+        s.NImages = ni;
+        return s.NBinds++;
+    }
+
+    /// <summary>One chunk's layered pass, recorded by Rust (<c>cx_alloy::caster</c>): every batch one indirect-count
+    /// draw for all the chunk's views, the solid and masked programs bound at their cut block and a content twin with
+    /// its own set where it answered. The shim resolves which twins answered (their pipelines are its own, linked off
+    /// the frame thread) and hands the rest over in one call, the gather's <paramref name="commands"/>, <paramref name="counts"/>
+    /// and <paramref name="views"/> drawn from. False when Rust refused the recording (said by it).</summary>
+    private static bool VkRecordChunk(VkBackend vk, CommandList cl, ImageId img, int size, int vn, int sets, bool clamp,
+                                      BufferId commands, BufferId counts, BufferId views)
+    {
+        CasterVkState s = _vk;
+        int n = _gGroups;
+        if (s.Batches.Length < n) s.Batches = new RustAlloyCasterBatch[Math.Max(n, s.Batches.Length * 2)];
+        RustAlloyCasterBatch[] bs = s.Batches;
+        for (int g = 0; g < n; g++)
+        {
+            int fmt = _gVao[g] - AlloyRenderer.DbVaoBase;
+            bool hasFmt = (uint)fmt < MeshArena.Formats && !MeshArena.VkVbo((MeshArena.Fmt)fmt).IsNull;
+            int stage = StageOf(g);
+            CasterCut cut = _gCut[g];
+            ref RustAlloyCasterBatch b = ref bs[g];
+            b = new RustAlloyCasterBatch
             {
-                case VkBindKind.UniformBlock:
-                    ubo[nu++] = o.Binding == UboSlots.Loose && p.Bytes > 0
-                              ? new BufferBinding(o.Binding, s.Cuts, (long)cut * s.CutStride, p.Bytes)
-                              : new BufferBinding(o.Binding, AlloyRenderer.VkZeroUbo);
-                    break;
-                case VkBindKind.StorageBlock:
-                    ssbo[ns++] = new BufferBinding(o.Binding, o.Binding switch
-                    {
-                        SsboSlots.Draw => AlloyRenderer.VkDrawRecords,
-                        SsboSlots.Bones => AlloyRenderer.VkBones,
-                        SsboSlots.TexH => AlloyRenderer.VkTexH,
-                        SsboSlots.ViewTbl => CasterGatherVk.Views,
-                        _ => AlloyRenderer.VkZeroSsbo,
-                    });
-                    break;
-                default:
-                    sampled[nt++] = new ImageBinding(o.Binding, AlloyRenderer.VkStandIn2D);
-                    break;
+                Start = _gStart[g], Len = _gLen[g], DynN = _gDynN[g], Bind = -1, AlphaCut = Threshold(cut),
+                Fmt = hasFmt ? (sbyte)fmt : (sbyte)-1, Stage = (byte)stage, Cut = (byte)cut,
+            };
+            // a twin is asked for only where it would draw, so an idle batch starts no link
+            if (IsContentStage(stage) && hasFmt && !BatchIdle(g, sets)
+                && s.PreparedContent.TryGetValue((_gContent[g], DitherFor(cut)), out PreparedContent pc) && pc.Bind >= 0
+                && VkTryDrawCaster(_gContent[g], in pc, fmt, clamp, out PipelineId twin))
+            {
+                b.Twin = 1;
+                b.Pipe = twin;
+                b.Bind = pc.Bind;
             }
         }
-        VkBindTally.Count(VkBindBy.Casters);
-        cl.BindSet(0, new BindSet(ubo[..nu], ssbo[..ns], sampled[..nt], default));
+        var f = new RustAlloyCasterFrame
+        {
+            Depth = new DepthAttachment(img, 0, -1, LoadOp.Load, StoreOp.Store, GlDepth.Clear),
+            Size = size, Views = vn, Sets = sets,
+            Index = MeshArena.VkEbo, Commands = commands, Counts = counts, ViewTbl = views, ViewSlot = SsboSlots.ViewTbl,
+            Cuts = s.Cuts, CutStride = s.CutStride, CutPushAt = CutPushAt,
+            Plain = s.Plain!.Rust, Mask = s.Mask!.Rust, PlainBytes = s.Plain.Bytes, MaskBytes = s.Mask.Bytes,
+            Arena = AlloyRenderer.VkArenaBuffer, EngineBytes = AlloyRenderer.EngineBytes,
+            Clamp = clamp ? (byte)1 : (byte)0,
+        };
+        for (int k = 0; k < MeshArena.Formats; k++)
+        {
+            f.Layouts[k] = s.Layouts[k];
+            f.Vertices[k] = MeshArena.VkVbo((MeshArena.Fmt)k);
+        }
+        RustAlloyCasterOut o = default;
+        byte rec;
+        fixed (RustAlloyCasterBatch* pb = bs)
+        fixed (RustAlloyCasterBind* pd = s.Binds)
+        fixed (ImageBinding* ps = s.Sampled)
+        fixed (ImageBinding* pi = s.Images)
+        fixed (RustAlloyFrameBinds* pf = &s.FrameBinds)
+        {
+            var lists = new RustAlloyCasterLists
+            {
+                Batches = pb, Binds = pd, Sampled = ps, Images = pi,
+                NBatches = n, NBinds = s.NBinds, NSampled = s.NSampled, NImages = s.NImages,
+            };
+            rec = RustHost.cxrs_alloy_caster_record(vk.Handle, &f, &lists, pf, &o);
+        }
+        if (rec != RustHost.PassRecorded) return false;
+        cl.AppendRust(o.Bytes);
+        _mdiCalls += o.Drawn;
+        _mdiSkipped += o.Skipped;
+        VkBindTally.Count(VkBindBy.Casters, o.Binds);
+        return true;
     }
 
     /// <summary>Under the loading hold: each depth program's unclamped pipeline, a lamp cube's, for every arena format
@@ -758,37 +829,16 @@ public sealed unsafe partial class CasterPass
         foreach (VkCastProg? p in (ReadOnlySpan<VkCastProg?>)[s.Plain, s.Mask])
         {
             if (p == null) continue;
+            ulong h = VkRustCast(vk, p);
+            if (h == 0) continue;
             for (int f = 0; f < MeshArena.Formats; f++)
             {
                 if (MeshArena.VkVbo((MeshArena.Fmt)f).IsNull || s.Layouts[f].IsNull) continue;
-                VkCastPipeline(p, f, clamp: false);
+                RustHost.cxrs_alloy_caster_pipeline(vk.Handle, h, s.Layouts[f].Value, f, 0);
                 if (AlloyRenderer.VkPrewarmSpent(since)) return false;
             }
         }
         return true;
-    }
-
-    /// <summary>Program <paramref name="p"/>'s depth-only pipeline for arena format <paramref name="fmt"/>, with the
-    /// clamp a directional view needs, made on first ask. Null id when the device refused it.</summary>
-    private static PipelineId VkCastPipeline(VkCastProg p, int fmt, bool clamp)
-    {
-        int key = fmt | (clamp ? 1 << 8 : 0);
-        if (p.Pipes.TryGetValue(key, out PipelineId id)) return id;
-        var s = _vk;
-        var d = new PipelineDesc
-        {
-            Vs = p.Vs, Fs = p.Fs, Layout = s.Layouts[fmt], Topo = Topology.Triangles,
-            // #292: cull OFF, deliberately unlike the colour pass -- which face is the front one is the LIGHT's
-            // question here, and culling would let the light through a single-sided wall it stands behind
-            Raster = new RasterState(CullMode.None, DepthClamp: clamp),
-            Depth = new DepthState(true, true, GlDepth.NearerOrEqual),
-            Label = $"vk {p.Label} {(MeshArena.Fmt)fmt}{(clamp ? " clamped" : "")}",
-        };
-        d.Targets.Depth = Format.D32F;
-        d.Targets.Samples = 1;
-        id = s.Dev!.CreatePipeline(in d);
-        p.Pipes[key] = id;
-        return id;
     }
 
     /// <summary>Resolve a custom content caster pipeline without stalling the frame thread outside the loading hold.
@@ -926,14 +976,13 @@ public sealed unsafe partial class CasterPass
     }
 
     /// <summary>Grow in tiers so a single new torch cannot force a new allocation every frame.
-    /// The budget is a count of cubes, each with six depth layers.</summary>
-    internal static int LocalCubePages(int used, int held, int limit)
-    {
-        if (used <= held) return held;
-        int pages = 8;
-        while (pages < used) pages *= 2;
-        return Math.Min(limit, pages);
-    }
+    /// Delegates to Verus-verified Rust (<c>caster_local_cube_pages_sized</c>).</summary>
+    internal static int LocalCubePages(int used, int held, int limit, int faceSize = 512)
+        => RustHost.P18PassLightCasterLocalCubePagesSized(used, held, limit, faceSize);
+
+    /// <summary>Heap-aware cube array tiering for small local VRAM heaps (<c>caster_local_cube_pages_for_heap</c>).</summary>
+    internal static int LocalCubePagesForHeap(int used, int held, int limit, int faceSize, long heapMib)
+        => RustHost.P18PassLightCasterLocalCubePagesForHeap(used, held, limit, faceSize, heapMib);
 
     /// <summary>Reserve before the first clear or bake. On growth keep existing depth, including
     /// every fading slot the receiver can still sample. No readback and no change to the light ranking.</summary>
@@ -943,7 +992,8 @@ public sealed unsafe partial class CasterPass
         if (!VkArmed || s.Cmds == null) return false;
         bool sameSize = !s.Cubes.IsNull && s.CubeSize == _cubeSize;
         if (sameSize && s.CubePages >= span) return true;
-        int pages = LocalCubePages(span, sameSize ? s.CubePages : 0, _cubeLights);
+        int pages = LocalCubePagesForHeap(span, sameSize ? s.CubePages : 0, _cubeLights, _cubeSize,
+            AlloyRenderer.VramTotalMib);
         ImageId next = default;
         int size = 0, count = 0;
         if (VkArray(ref next, ref size, ref count, ImageKind.CubeArray, _cubeSize, pages,
@@ -963,12 +1013,59 @@ public sealed unsafe partial class CasterPass
                 }
             }
         }
-        else Array.Clear(_cubeBaked);
+        else { Array.Clear(_cubeBaked); RustHost.P18PassLightCasterClearCubeBaked(); }
         s.CubeCopyPending |= copiedAny;
         s.PriorCubes = s.Cubes;
         s.Cubes = next;
         s.CubeSize = size;
         s.CubePages = count;
+        return true;
+    }
+
+    private static int CubeDynTierPages(int need, int held, int limit)
+    {
+        if (limit <= 0 || need <= 0) return 0;
+        if (need > limit) need = limit;
+        if (held >= need && held <= limit) return held;
+        int tier = ((need + CubeDynTier - 1) / CubeDynTier) * CubeDynTier;
+        return Math.Min(tier, limit);
+    }
+
+    /// <summary>Reserve the moving-caster cube array in <see cref="CubeDynTier"/>-page tiers, copying already-valid
+    /// mover pages on growth so skipped/held mover shadows survive a tier bump.</summary>
+    private static bool VkReserveCubeDyn(CommandList cl, int span)
+    {
+        var s = _vk;
+        if (!VkArmed || s.Dev == null || _cubeDynPages <= 0) return false;
+        int limit = Math.Min(_cubeDynPages, MaxCubes);
+        bool sameSize = !s.CubeDyn.IsNull && s.CubeDynSize == _cubeDynSize;
+        if (sameSize && s.CubeDynPages >= span && s.CubeDynPages <= limit) return true;
+        int pages = CubeDynTierPages(span, sameSize ? s.CubeDynPages : 0, limit);
+        if (pages <= 0) return false;
+        ImageId next = default;
+        int size = 0, count = 0;
+        if (VkArray(ref next, ref size, ref count, ImageKind.CubeArray, _cubeDynSize, pages,
+                    "vk mover cubes", copySrc: true).IsNull) return false;
+
+        if (sameSize)
+        {
+            int copyPages = Math.Min(s.CubeDynPages, count);
+            for (int p = 0; p < copyPages && p < _dynPageValid.Length; p++)
+            {
+                if (!_dynPageValid[p]) continue;
+                for (int face = 0; face < CubeFaces; face++)
+                {
+                    var r = new ImageRegion(0, 0, 0, p * CubeFaces + face);
+                    cl.CopyImage(new CopyImageCmd(s.CubeDyn, r, next, r, size, size, 1));
+                }
+            }
+        }
+        else Array.Clear(_dynPageValid);
+        if (!s.PriorCubeDyn.IsNull) s.Dev.Destroy(s.PriorCubeDyn);
+        s.PriorCubeDyn = s.CubeDyn;
+        s.CubeDyn = next;
+        s.CubeDynSize = size;
+        s.CubeDynPages = count;
         return true;
     }
 
@@ -985,8 +1082,7 @@ public sealed unsafe partial class CasterPass
             CasterMap.SunDyn => VkArray(ref s.SunDyn, ref s.DynSize, ref s.DynLayers, ImageKind.Tex2DArray,
                                         _mapSize, _cascades, "vk sun movers"),
             CasterMap.Cubes => s.Cubes,
-            CasterMap.CubeDyn => VkArray(ref s.CubeDyn, ref s.CubeDynSize, ref s.CubeDynPages, ImageKind.CubeArray,
-                                         _cubeDynSize, _cubeDynPages, "vk mover cubes"),
+            CasterMap.CubeDyn => s.CubeDyn,
             CasterMap.Sky => VkArray(ref s.Sky, ref s.SkySize, ref s.SkyLayers, ImageKind.Tex2DArray, SkyView.MapSize, 1, "vk sky view"),
             CasterMap.Bake => VkArray(ref s.Bake, ref s.BakeSize, ref s.BakeCubes, ImageKind.CubeArray, s.BakeSizeWant, s.BakeWant,
                                       "vk lightmap bake cubes"),

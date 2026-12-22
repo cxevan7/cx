@@ -14,8 +14,8 @@ internal static class MapKnobs
 
     internal static readonly KnobGroup G;
     internal static readonly Knob<bool> Enabled, Minimap, Rotate, Lock, ClickThrough;
-    internal static readonly Knob<bool> Coords, Transitions, Trail, Grid, EdgeIndicators, ClickWalk, AboveNui;
-    internal static readonly Knob<string> Shape, LabelPos, Clock, Anim, MinimapKey;
+    internal static readonly Knob<bool> Coords, Trail, Grid, CameraCone, EdgeIndicators, ClickWalk, AboveNui;
+    internal static readonly Knob<string> Shape, LabelPos, Clock, Anim, MinimapKey, MinimapAnchor;
     internal static readonly Knob<float> MinimapSize, MinimapZoom, Opacity, MoveFade, Scale, FullOpacity;
     internal static readonly TextStyle Text;
 
@@ -51,7 +51,7 @@ internal static class MapKnobs
             changed: MapService.Relayout).AllowServer();
         MinimapZoom = G.Slider("minimapzoom", "Minimap zoom", 1.0f, 8.0f, 0.25f, 3.0f, "x",
             help: "Scale of the persistent minimap in pixels per metre. Also adjustable with the mouse wheel over the minimap.").AllowServer();
-        Opacity = G.Slider("opacity", "Minimap opacity", 0.25f, 1.0f, 0.05f, 0.92f, "",
+        Opacity = G.Slider("opacity", "Minimap opacity", 0.25f, 1.0f, 0.05f, 0.92f, "", Tier.Advanced,
             help: "Overall opacity of the persistent minimap when idle.").AllowServer();
         MoveFade = G.Slider("movefade", "Opacity while moving", 0.25f, 1.0f, 0.05f, 0.85f, "", Tier.Advanced,
             help: "Multiplier applied to minimap opacity while your character is moving, returning to full opacity when hovered.").AllowServer();
@@ -59,6 +59,8 @@ internal static class MapKnobs
             help: "Prevents accidentally dragging or resizing the persistent minimap.");
         ClickThrough = G.Toggle("clickthrough", "Click-through minimap", false, Tier.Advanced,
             help: "Lets mouse clicks pass through the minimap to the 3D world. Hold Alt to temporarily interact with the minimap.");
+        MinimapAnchor = G.Dropdown("mm_anchor", "Minimap anchor", UiAnchor.ModeKeys, UiAnchor.ModeAuto, UiAnchor.ModeLabels,
+            tier: Tier.Advanced, help: UiAnchor.AnchorHelp, changed: MapService.ReanchorMinimap).AllowServer();
         MinimapKey = G.KeyBind("minimapkey", "Toggle minimap key",
             help: "Optional key or modifier+mouse chord to quickly show or hide the persistent minimap.",
             changed: MapService.RefreshKeys, chords: true);
@@ -75,29 +77,44 @@ internal static class MapKnobs
             new[] { "Local time", "Server time", "Module time", "Off" },
             parse: ParseClock,
             help: "Clock shown on the minimap: your local system time (default), server-pushed time with automatic timescale progression (falls back to module time), NWN module time, or off.").AllowServer();
-        Transitions = G.Toggle("transitions", "Show explored transitions", true,
-            help: "Marks doors and triggers with area transitions once their tile has been explored.").AllowServerDisableOnly();
         Trail = G.Toggle("trail", "Show breadcrumb trail", false,
             help: "Draws a fading trail of your recent footsteps within the current area.").AllowServerDisableOnly();
+        CameraCone = G.Toggle("cameracone", "Show camera view cone", true,
+            help: "Draws the camera's field-of-view cone on the full area map.").AllowServer();
         Grid = G.Toggle("grid", "Show tile grid", false, Tier.Advanced,
             help: "Draws subtle 10-metre tile boundaries over explored tiles on the full map.").AllowServer();
         EdgeIndicators = G.Toggle("edgeindicators", "Off-screen rim indicators", true, Tier.Advanced,
             help: "Shows directional pips along the minimap border pointing toward off-screen party members and server markers.").AllowServer();
         ClickWalk = G.Toggle("clickwalk", "Ctrl+Click to walk on map", true, Tier.Advanced,
             help: "Allows Ctrl+Clicking (or right-click Walk Here) on the map to walk toward that point.").AllowServerDisableOnly();
-        AboveNui = G.Toggle("abovenui", Window.AboveNuiLabel, false, help: Window.AboveNuiHelp).AllowServer();
+        AboveNui = G.Toggle("abovenui", Window.AboveNuiLabel, false,
+            help: "Applies to the full area map: draws it over the server's NUI windows and takes the clicks where they overlap. Off, a NUI window covers it. The persistent minimap always stays behind native and CX panels.").AllowServer();
         Scale = G.Slider("scale", "Full map scale", 0.75f, 2f, 0.05f, 1f, "x",
             help: "Scales the full area map window chrome and controls relative to the game's UI scale.",
             changed: MapService.Relayout).AllowServer();
         FullOpacity = G.Slider("fullopacity", "Full map opacity", 0.25f, 1f, 0.05f, 0.97f, "", Tier.Advanced,
             help: "Background opacity of the full area map and pin editor windows.").AllowServer();
 
+        static bool MinimapOn() => Minimap.V;
+        Shape.ShowIf = MinimapOn;
+        LabelPos.ShowIf = MinimapOn;
+        Rotate.ShowIf = MinimapOn;
+        MinimapSize.ShowIf = MinimapOn;
+        MinimapZoom.ShowIf = MinimapOn;
+        Opacity.ShowIf = MinimapOn;
+        MoveFade.ShowIf = MinimapOn;
+        Lock.ShowIf = MinimapOn;
+        ClickThrough.ShowIf = MinimapOn;
+        Clock.ShowIf = MinimapOn;
+        EdgeIndicators.ShowIf = MinimapOn;
+        MinimapAnchor.ShowIf = MinimapOn;
+
         G.Section("Text");
         Text = new TextStyle(G, "the area map", sized: false, changed: MapService.Relayout, tier: Tier.ChatOnly);
 
         FullPlacement = new WindowPlacement(G, sized: true, defaultW: 700f, defaultH: 540f, minW: 380f, minH: 300f);
         X = FullPlacement.X; Y = FullPlacement.Y; W = FullPlacement.W!; H = FullPlacement.H!; Placed = FullPlacement.Placed;
-        MinimapPlacement = new WindowPlacement(G, prefix: "mm_");
+        MinimapPlacement = new WindowPlacement(G, prefix: "mm_", anchor: MinimapAnchor);
         MmX = MinimapPlacement.X; MmY = MinimapPlacement.Y; MmPlaced = MinimapPlacement.Placed;
         Sidebar = G.Toggle("sidebar", "sidebar", false, Tier.Hidden);
         FullZoom = G.Slider("zoom", "zoom", 0f, 16f, 0.1f, 0f, tier: Tier.Hidden);

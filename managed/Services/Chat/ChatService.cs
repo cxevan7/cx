@@ -41,6 +41,10 @@ public sealed unsafe partial class ChatService : IExtenderService
     {
         _log = log;
         UiCategory.Declare();
+        // The chat windows as a snap target for every other window's move, and their move or resize as a reason to show
+        // the grid; both before the self-checks, and with the chatbox off too (the sources then answer nothing).
+        WindowSnap.Register(WindowSnap.Order.Chat, WriteChatSnapRects);
+        WindowSnap.RegisterPlacing(AnyWindowPlacing);
         SelfCheckGuard.Run("ChatService", log, () =>
         {
             ChatWindow.SelfCheck(log);
@@ -72,6 +76,8 @@ public sealed unsafe partial class ChatService : IExtenderService
             InputWindowApprovedExamples.SelfCheck(log);
             ClickThroughApprovedExamples.SelfCheck(log);
             WindowPickerApprovedExamples.SelfCheck(log);
+            FocusLossApprovedExamples.SelfCheck(log);
+            ChatScrollApprovedExamples.SelfCheck(log);
             VoiceMenuRegressions.SelfCheck(log);
             ChatSaveRegressions.SelfCheck(log);
             ChatStore.SelfCheck(log);
@@ -89,6 +95,7 @@ public sealed unsafe partial class ChatService : IExtenderService
         InitRender(log, hooks);        // own SwapBuffers -> draw the window (bakes the atlas)
         InitEditControl(log);          // commands, history, player resolver
         InitRustHooks(hooks);          // all inbound tap, minor latch, suppression & opener hooks live in cx_host
+        ChatKnobs.TellName.Changed = RelabelTells;
         _ = SymbolMap.Require(log, "Chat desktop notifications", SymbolMap.SdlGetKeyboardFocus);   // unresolved: never notifies
     }
 
@@ -146,7 +153,7 @@ public sealed unsafe partial class ChatService : IExtenderService
             // anywhere in it (nwserver SendServerToPlayerChatMessage case 4), so the name comes from what we sent.
             string tellRecip = (channel & InboundChannel.Tell) != 0 && _playerResolver?.LocalIngestId() == playerId
                 ? TellTarget.TakeEcho(raw) : "";
-            string speaker = hasPortrait != 0 || (channel & InboundChannel.Tell) != 0 ? _playerResolver?.NameOf(playerId) ?? "" : "";
+            string speaker = hasPortrait != 0 || (channel & InboundChannel.Tell) != 0 ? _playerResolver?.PlayerNameOf(playerId) ?? "" : "";
             var line = new ChatLine(channel, speaker, playerId, portraitRef,
                 ColorRunParser.Parse(raw), DateTime.UtcNow, raw, GameNow(), tellRecip);
             // Tells are rare + this path is cold: log each one up to the TellLog burst. Never the text:
@@ -214,6 +221,9 @@ public sealed unsafe partial class ChatService : IExtenderService
 
     /// <summary>Swap the layout the hit-test and input read, handing back the one it replaces: a self-check's fixture seam.</summary>
     internal static ChatLayout? UseLayout(ChatLayout? layout) { ChatLayout? was = _layout; _layout = layout; return was; }
+
+    /// <summary>Swap the roster tells are resolved against, handing back the one it replaces: a self-check's fixture seam.</summary>
+    internal static IPlayerResolver? UsePlayerResolver(IPlayerResolver? roster) { IPlayerResolver? was = _playerResolver; _playerResolver = roster; return was; }
 
     /// <summary>The lines the live chat holds, tells included.</summary>
     internal static int LineCount => _store.Count;

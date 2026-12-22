@@ -1,205 +1,137 @@
 using System;
-using System.Collections.Generic;
-using CX.Framework;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using CX.Rhi;
+using System.Text;
+using CX.Framework;
 using CX.Services.Plugins.Host;
-using Vortice.Vulkan;
-using static Vortice.Vulkan.Vulkan;
 
 namespace CX.Graphics.Rhi;
 
-/// <summary>The device as plugins meet it: the extensions and features <see cref="VulkanHost"/>'s requests add to the
-/// instance and the device, the handles it hands out while the device lives, and a plugin upscaler
-/// (<see cref="UpscaleHost"/>) standing in for FSR on the <see cref="UpscaleCmd"/> FSR takes.</summary>
+/// <summary>Fork-owned: the plugin services' bridge over <c>cx_vk</c>. cx.vulkan's extension requests go to Rust before
+/// the probe and their grants come back with the device, whose raw handles plugins then get; a cx.upscale upscaler
+/// takes the device's <c>Upscale</c> commands through Rust's record call. Kept out of the upstream files so a merge
+/// meets four calls (the probe, the device made, the device going, FSR asked for).</summary>
 internal sealed unsafe partial class VkBackend
 {
-    /// <summary>Plugins asked for <c>bufferDeviceAddress</c> and the device was opened with it.</summary>
-    private bool _plugAddresses;
+    [DllImport(Lib)] private static extern int cxrs_vk_plugin_want(byte device, uint vendor, uint features, byte* names, nuint len);
+    [DllImport(Lib)] private static extern int cxrs_vk_plugin_granted(int id, byte* why, nuint cap, nuint* whyLen);
+    [DllImport(Lib)] private static extern void cxrs_vk_plugin_forget();
+    [DllImport(Lib)] private static extern byte cxrs_vk_dev_raw(IntPtr dev, RawDeviceFfi* @out);
+    [DllImport(Lib)] private static extern byte cxrs_vk_fx_upscale_plugin(IntPtr dev, delegate* unmanaged[Cdecl]<void*, CxUpscaleRecordData*, byte*, int, int> f, void* user);
 
-    /// <summary><paramref name="names"/> as NUL-terminated bytes, kept only where <paramref name="has"/> offers one and none of
-    /// <paramref name="taken"/> (the list's own, NUL-terminated) already names it.</summary>
-    private static byte[][] Offered(string[] names, Func<byte[], bool> has, params byte[][] taken)
+    private const string Lib = "cxrs";   // VkNative.Lib, which is private there
+
+    /// <summary><c>cx_vk::device::plugin::RawDevice</c>.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RawDeviceFfi
     {
-        var keep = new List<byte[]>();
-        foreach (string s in names)
+        public ulong Instance, Physical, Device, Queue;
+        public uint Family, Vendor, ApiVersion, Features;
+        public ulong Gipa, Gdpa;
+    }
+
+    /// <summary>The Rust ids of cx.vulkan's requests, by request, once handed over (one process: requests close at init).</summary>
+    private sealed class PlugWantState
+    {
+        public int[]? Ids;
+    }
+
+    private static readonly PlugWantState _plugWant = new();
+
+    /// <summary>cx.vulkan's requests to Rust ahead of an instance (the probe's, the device's): handed again only when
+    /// more were made since.</summary>
+    private static void PlugWant()
+    {
+        PlugWantState s = _plugWant;
+        var reqs = VulkanHost.Requests;
+        if (s.Ids != null && s.Ids.Length == reqs.Count) return;
+        cxrs_vk_plugin_forget();
+        s.Ids = new int[reqs.Count];
+        for (int i = 0; i < reqs.Count; i++)
         {
-            byte[] b = System.Text.Encoding.ASCII.GetBytes(s + "\0");
-            bool dup = false;
-            foreach (byte[] t in taken) dup |= t.AsSpan().SequenceEqual(b);
-            foreach (byte[] k in keep) dup |= k.AsSpan().SequenceEqual(b);
-            if (!dup && has(b)) keep.Add(b);
+            VulkanHost.Request r = reqs[i];
+            byte[] blob = Encoding.UTF8.GetBytes(string.Join('\0', r.Names) + "\0");
+            fixed (byte* b = blob)
+                s.Ids[i] = cxrs_vk_plugin_want(r.Device ? (byte)1 : (byte)0, r.Vendor, r.Features, b, (nuint)blob.Length);
         }
-        return keep.ToArray();
     }
 
-    /// <summary>Does the device carry <c>bufferDeviceAddress</c>?</summary>
-    private bool BufferDeviceAddress(VkPhysicalDevice d)
-    {
-        var f12 = new VkPhysicalDeviceVulkan12Features();
-        var f2 = new VkPhysicalDeviceFeatures2 { pNext = &f12 };
-        _vki.vkGetPhysicalDeviceFeatures2(d, &f2);
-        return f12.bufferDeviceAddress;
-    }
-
-    /// <summary>The instance extensions plugins asked for, appended to <paramref name="ci"/>'s list where the loader offers
-    /// them and the list does not already hold them; each request is answered. The returned list must outlive
-    /// <c>vkCreateInstance</c>.</summary>
-    private static PlugExtList PlugWidenInstance(ref VkInstanceCreateInfo ci)
-    {
-        byte[][] taken = Names(ci.ppEnabledExtensionNames, ci.enabledExtensionCount);
-        var extra = new List<byte[]>();
-        IReadOnlyList<VulkanHost.Request> reqs = VulkanHost.Requests;
-        for (int id = 0; id < reqs.Count; id++)
-        {
-            VulkanHost.Request r = reqs[id];
-            if (r.Device) continue;
-            byte[][] ok = Offered(r.Names, n => InstanceHas(n), [.. taken, .. extra]);
-            extra.AddRange(ok);
-            VulkanHost.Grant(id, ok.Length, Missing(r.Names, n => InstanceHas(n), "the Vulkan loader"));
-        }
-        return PlugWiden(ref ci.ppEnabledExtensionNames, ref ci.enabledExtensionCount, [.. extra]);
-    }
-
-    /// <summary>The names of <paramref name="names"/> <paramref name="has"/> lacks, as a reason, or "" when none.</summary>
-    private static string Missing(string[] names, Func<byte[], bool> has, string who)
-    {
-        var missing = new List<string>();
-        foreach (string w in names) if (!has(System.Text.Encoding.ASCII.GetBytes(w + "\0"))) missing.Add(w);
-        return missing.Count == 0 ? "" : $"{who} does not offer {string.Join(", ", missing)}";
-    }
-
-    /// <summary>The device extensions plugins asked for and this GPU takes, each request answered and said on cx.log: one
-    /// for another vendor, or whose features or every name the device lacks, is dropped whole. Sets
-    /// <see cref="_plugAddresses"/>. <paramref name="taken"/> is the device list CX builds itself.</summary>
-    private byte[][] PlugPlanDevice(VkPhysicalDevice phys, byte[][] taken, ExtenderLog log)
-    {
-        VkPhysicalDeviceProperties props;
-        _vki.vkGetPhysicalDeviceProperties(phys, &props);
-        bool bda = BufferDeviceAddress(phys);
-        var extra = new List<byte[]>();
-        IReadOnlyList<VulkanHost.Request> reqs = VulkanHost.Requests;
-        for (int id = 0; id < reqs.Count; id++)
-        {
-            VulkanHost.Request r = reqs[id];
-            if (!r.Device) continue;
-            string why;
-            int granted = 0;
-            if (r.Vendor != 0 && props.vendorID != r.Vendor) why = $"this GPU's vendor is 0x{props.vendorID:x4}, the request is for 0x{r.Vendor:x4}";
-            else if ((r.Features & VulkanHost.FeatureBufferDeviceAddress) != 0 && !bda) why = "the driver lacks bufferDeviceAddress -- update it";
-            else
-            {
-                byte[][] had = [.. taken, .. extra];
-                byte[][] ok = Offered(r.Names, n => HasExt(_vki, phys, n), had);
-                granted = ok.Length + Held(r.Names, had);
-                if (granted == 0) why = "the driver offers none of them -- update it";
-                else
-                {
-                    why = Missing(r.Names, n => HasExt(_vki, phys, n), "the driver");
-                    extra.AddRange(ok);
-                    _plugAddresses |= (r.Features & VulkanHost.FeatureBufferDeviceAddress) != 0;
-                }
-            }
-            VulkanHost.Grant(id, granted, why);
-            log.Always(granted > 0 ? $"VkBackend: plugin {r.Plugin}'s {granted} device extension(s) on{(why.Length > 0 ? $" ({why})" : "")}"
-                                   : $"VkBackend: plugin {r.Plugin}'s device extensions are off: {why}");
-        }
-        return [.. extra];
-    }
-
-    /// <summary>How many of <paramref name="names"/> <paramref name="list"/> already holds.</summary>
-    private static int Held(string[] names, byte[][] list)
-    {
-        int n = 0;
-        foreach (string s in names)
-        {
-            byte[] b = System.Text.Encoding.ASCII.GetBytes(s + "\0");
-            foreach (byte[] t in list) if (t.AsSpan().SequenceEqual(b)) { n++; break; }
-        }
-        return n;
-    }
-
-    /// <summary>The NUL-terminated names of a create-info's extension list.</summary>
-    private static byte[][] Names(byte** list, uint n)
-    {
-        var names = new byte[n][];
-        for (uint k = 0; k < n; k++)
-        {
-            ReadOnlySpan<byte> name = MemoryMarshal.CreateReadOnlySpanFromNullTerminated(list[k]);
-            names[k] = new byte[name.Length + 1];
-            name.CopyTo(names[k]);
-        }
-        return names;
-    }
-
-    /// <summary>Points <paramref name="list"/> at a native copy of itself with <paramref name="extra"/> appended; the copy
-    /// lives until the returned owner is disposed. No change when there is nothing to add.</summary>
-    private static PlugExtList PlugWiden(ref byte** list, ref uint n, byte[][] extra)
-    {
-        var owner = new PlugExtList();
-        if (extra.Length == 0) return owner;
-        byte** wide = (byte**)owner.Alloc((nuint)((n + (uint)extra.Length) * (uint)sizeof(byte*)));
-        for (uint k = 0; k < n; k++) wide[k] = list[k];
-        uint had = n;
-        foreach (byte[] e in extra)
-        {
-            bool dup = false;
-            for (uint k = 0; k < had && !dup; k++) dup = MemoryMarshal.CreateReadOnlySpanFromNullTerminated(list[k]).SequenceEqual(e.AsSpan(0, e.Length - 1));
-            if (dup) continue;   // CX's own list already holds it
-            byte* b = (byte*)owner.Alloc((nuint)e.Length);
-            Marshal.Copy(e, 0, (IntPtr)b, e.Length);
-            wide[n++] = b;
-        }
-        list = wide;
-        return owner;
-    }
-
-    /// <summary>The native blocks a widened extension list holds, freed together. Device creation only: cold.</summary>
-    private sealed class PlugExtList : IDisposable
-    {
-        private readonly List<IntPtr> _blocks = new();
-        public void* Alloc(nuint bytes) { void* p = NativeMemory.Alloc(bytes); _blocks.Add((IntPtr)p); return p; }
-        public void Dispose() { foreach (IntPtr p in _blocks) NativeMemory.Free((void*)p); _blocks.Clear(); }
-    }
-
-    /// <summary>The device is whole: its handles go to plugins and <c>vulkan.ready</c> fires.</summary>
+    /// <summary>The device is whole: each request's grant back to cx.vulkan (and the log), then its handles to plugins and
+    /// <c>vulkan.ready</c>. Cold: once per device.</summary>
     private void PlugUp()
     {
-        FsrDevice d = FfxDevice();
-        VkPhysicalDeviceProperties props;
-        _vki.vkGetPhysicalDeviceProperties(_phys, &props);
+        int[] ids = _plugWant.Ids ?? [];
+        var reqs = VulkanHost.Requests;
+        byte* why = stackalloc byte[WhyCap];
+        for (int i = 0; i < ids.Length && i < reqs.Count; i++)
+        {
+            nuint len = 0;
+            int n = ids[i] < 0 ? 0 : cxrs_vk_plugin_granted(ids[i], why, WhyCap, &len);
+            string text = ids[i] < 0 ? "refused before the device" : VkNative.Utf8(why, len < WhyCap ? len : WhyCap);
+            VulkanHost.Grant(i, Math.Max(n, 0), text);
+            VulkanHost.Request r = reqs[i];
+            _log.Always($"VkBackend: plugin {r.Plugin}'s {(r.Device ? "device" : "instance")} extensions: {Math.Max(n, 0)} of {r.Names.Length} enabled"
+                        + (text.Length > 0 ? $" -- {text}" : ""));
+        }
+        RawDeviceFfi d;
+        if (cxrs_vk_dev_raw(_dev, &d) != 0) { _log.Always("VkBackend: the device's handles were refused -- plugins get no device"); return; }
         VulkanHost.Up(this, new CxVulkanDeviceInfo
         {
-            Instance = (void*)_inst.Handle, PhysicalDevice = (void*)_phys.Handle, Device = (void*)_device.Handle,
-            Queue = (void*)_queue.Handle, QueueFamily = _family, VendorId = props.vendorID, ApiVersion = ApiFloor.Value,
-            Features = _plugAddresses ? VulkanHost.FeatureBufferDeviceAddress : 0u,
-            GetInstanceProcAddr = d.Gipa, GetDeviceProcAddr = d.Gdpa,
+            Instance = (void*)d.Instance, PhysicalDevice = (void*)d.Physical, Device = (void*)d.Device, Queue = (void*)d.Queue,
+            QueueFamily = d.Family, VendorId = d.Vendor, ApiVersion = d.ApiVersion, Features = d.Features,
+            GetInstanceProcAddr = (void*)d.Gipa, GetDeviceProcAddr = (void*)d.Gdpa,
         });
     }
 
-    /// <summary>The device's plugin upscaler: the one <see cref="PluginUpscaleReady"/> last asked for (-1 when FSR was),
-    /// the sizes it was readied for, and its refusal, which holds for the device's life.</summary>
+    /// <summary>The device is idle and still whole: <c>vulkan.lost</c>, then the plugin upscaler let go.</summary>
+    private void PlugDown()
+    {
+        VulkanHost.Down(this);
+        _plugUp.Active = -1;
+        _plugUp.HandedTo = -1;
+    }
+
+    /// <summary>Frames a new size must hold before a plugin upscaler is readied for it (FSR's own wait, in frames).</summary>
+    private const int PlugSettleFrames = 3;
+
+    /// <summary>The device's plugin upscaler: the one <see cref="PluginUpscaleReady"/> last asked for (-1 when FSR was), the
+    /// one Rust records with, the sizes it was readied for and a new size waiting to hold, and its refusal, which holds
+    /// for the device's life.</summary>
     private sealed class PlugUpscaleState
     {
-        public int Active = -1, Readied = -1;
-        public readonly SizeSettle Settle = new();
-        public (int, int, int, int) Sizes;
+        public int Active = -1, Readied = -1, HandedTo = -1;
+        public (int, int, int, int) Sizes, Pending;
+        public int Held;
         public string? Refused;
     }
 
     private readonly PlugUpscaleState _plugUp = new();
 
-    /// <summary>Is plugin upscaler <paramref name="up"/> ready for frames up to <paramref name="maxW"/> x <paramref name="maxH"/>
-    /// upscaled to <paramref name="displayW"/> x <paramref name="displayH"/>? Null when it is; otherwise why not. The
-    /// plugin hears a new size once it has held, as FSR's context is replaced.</summary>
-    internal string? PluginUpscaleReady(int up, int maxW, int maxH, int displayW, int displayH)
+    /// <summary>The plugin upscaler (or FSR, -1) Rust's <c>Upscale</c> commands go to from now on.</summary>
+    private void PlugHandOff(int up)
     {
         PlugUpscaleState s = _plugUp;
-        if (s.Refused != null) return s.Refused;
         s.Active = up;
+        if (s.HandedTo == up) return;
+        if (cxrs_vk_fx_upscale_plugin(_dev, up >= 0 ? &PlugRecord : null, (void*)(nint)up) == 0) s.HandedTo = up;
+    }
+
+    /// <summary>Is plugin upscaler <paramref name="up"/> ready for frames up to <paramref name="maxW"/> x <paramref name="maxH"/>
+    /// upscaled to <paramref name="displayW"/> x <paramref name="displayH"/>? Null when it is; otherwise why not, or
+    /// <see cref="Settling"/> while a new size has not held.</summary>
+    internal string? PluginUpscaleReady(int up, int maxW, int maxH, int displayW, int displayH)
+    {
+        if (!OnThread("PluginUpscaleReady")) return LastFault;
+        PlugUpscaleState s = _plugUp;
+        if (s.Refused != null) return s.Refused;
+        PlugHandOff(up);
         var size = (maxW, maxH, displayW, displayH);
-        if (s.Readied == up && s.Sizes == size) { s.Settle.Clear(); return null; }
-        if (s.Readied == up && !s.Settle.Held(size)) return Settling;
+        if (s.Readied == up && s.Sizes == size) { s.Held = 0; return null; }
+        if (s.Readied == up)
+        {
+            if (s.Pending != size) { s.Pending = size; s.Held = 0; }
+            if (++s.Held < PlugSettleFrames) return Settling;
+        }
         if (UpscaleHost.Ready(up, maxW, maxH, displayW, displayH, out string why) != 0)
         {
             s.Refused = why;
@@ -208,6 +140,7 @@ internal sealed unsafe partial class VkBackend
         }
         s.Readied = up;
         s.Sizes = size;
+        s.Held = 0;
         return null;
     }
 
@@ -218,47 +151,46 @@ internal sealed unsafe partial class VkBackend
     /// what it frees. False off the device's thread.</summary>
     internal bool RetireForPlugin(delegate* unmanaged[Cdecl]<void*, void> fn, void* user)
     {
-        if (Environment.CurrentManagedThreadId != _thread) return false;
-        nint f = (nint)fn, u = (nint)user;
-        Later(() => ((delegate* unmanaged[Cdecl]<void*, void>)f)((void*)u));
+        if (!OnOwnThread) return false;
+        PlugRetireState r = _plugRetire;
+        int slot = r.Free.Count > 0 ? r.Free.Pop() : r.Calls.Count;
+        if (slot == r.Calls.Count) r.Calls.Add(default);
+        r.Calls[slot] = ((nint)fn, (nint)user);
+        WhenPassed(FreeStamp, r.Run, slot);
         return true;
     }
 
-    /// <summary>One plugin upscale recorded into the frame's command buffer: the inputs in SHADER_READ_ONLY and the output in
-    /// GENERAL, as FSR takes them. Per frame: nothing allocates unless the plugin refuses.</summary>
-    private bool UpscalePlugin(UpscaleCmd c)
+    /// <summary>cx.upscale's retired calls by slot, and the slots free again.</summary>
+    private sealed class PlugRetireState
     {
-        PlugUpscaleState s = _plugUp;
-        if (!_images.TryGet(c.Color.Value, out VkImg color) || !_images.TryGet(c.Depth.Value, out VkImg depth)
-            || !_images.TryGet(c.Motion.Value, out VkImg motion) || !_images.TryGet(c.Output.Value, out VkImg output))
-            return Fault("Upscale: a stale image");
-        if ((output.Desc.Use & ImageUse.Storage) == 0) return Fault($"Upscale into {output.Desc.Label}, which is not a storage image");
-        Transition(color, VkImageLayout.ShaderReadOnlyOptimal, false);
-        Transition(depth, VkImageLayout.ShaderReadOnlyOptimal, false);
-        Transition(motion, VkImageLayout.ShaderReadOnlyOptimal, false);
-        Transition(output, VkImageLayout.General);
-        Flush();
-        var r = new CxUpscaleRecordData
+        public readonly System.Collections.Generic.List<(nint Fn, nint User)> Calls = [];
+        public readonly System.Collections.Generic.Stack<int> Free = new();
+        public readonly Action<int, bool> Run;
+        public PlugRetireState() => Run = (slot, _) =>
         {
-            Cmd = (void*)_cmd.Handle, Color = Plug(color), Depth = Plug(depth), Motion = Plug(motion), Output = Plug(output),
-            JitterX = c.JitterX, JitterY = c.JitterY, MvScaleX = c.MvScaleX, MvScaleY = c.MvScaleY,
-            RenderW = (uint)c.RenderW, RenderH = (uint)c.RenderH, OutputW = (uint)output.Desc.W, OutputH = (uint)output.Desc.H,
-            FrameMs = c.FrameMs, NearZ = c.Near, FarZ = c.Far, FovY = c.FovY, Reset = c.Reset ? 1u : 0u,
+            (nint fn, nint user) = Calls[slot];
+            Calls[slot] = default;
+            Free.Push(slot);
+            // a device gone first still runs it: the plugin frees what it made, on a device now idle
+            if (fn != 0) ((delegate* unmanaged[Cdecl]<void*, void>)fn)((void*)user);
         };
-        byte* why = stackalloc byte[UpscaleHost.WhyBytes];
-        int e = UpscaleHost.Record(s.Active, &r, why);
-        output.Written = true;
-        // the plugin may have bound its own pipelines and sets on the compute point, which disturbs the bindless set there
-        BindBindless();
-        if (e == UpscaleHost.Refuse)
-        {
-            s.Refused = UpscaleHost.Why(why, e);
-            _log.Always($"VkBackend: {UpscaleHost.Label(s.Active)} refused: {s.Refused}");
-            return true;   // the frame keeps its un-upscaled colour this once; the next asks FSR
-        }
-        return e == 0 || Fault($"Upscale: {UpscaleHost.Label(s.Active)}'s record returned {e}: {UpscaleHost.Why(why, e)}");
     }
 
-    private static CxUpscaleImageData Plug(VkImg i)
-        => new() { Image = i.Image.Handle, View = i.View.Handle, Format = (int)Of(i.Desc.Fmt), Width = (uint)i.Desc.W, Height = (uint)i.Desc.H };
+    private readonly PlugRetireState _plugRetire = new();
+
+    /// <summary>Rust's record call for the upscaler in charge: the plugin records into the frame's command buffer. A
+    /// stand-down is noted here (the frame keeps its unscaled colour, the next asks FSR) and answered 0; any other
+    /// non-zero is the plugin's fault, which Rust logs with <paramref name="why"/>. Per frame: no allocation unless it refuses.</summary>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int PlugRecord(void* user, CxUpscaleRecordData* r, byte* why, int cap)
+    {
+        int up = (int)(nint)user;
+        if (cap < UpscaleHost.WhyBytes || VulkanHost.Backend is not { } vk) return UpscaleHost.Refuse;
+        int e = UpscaleHost.Record(up, r, why);
+        if (e != UpscaleHost.Refuse) return e;
+        PlugUpscaleState s = vk._plugUp;
+        s.Refused = UpscaleHost.Why(why, e);
+        vk._log.Always($"VkBackend: {UpscaleHost.Label(up)} refused: {s.Refused}");
+        return 0;
+    }
 }

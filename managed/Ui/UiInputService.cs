@@ -119,6 +119,7 @@ public sealed unsafe class UiInputService : IExtenderService
             OnCursorPickInputs = (nuint)(delegate* unmanaged[Cdecl]<byte*, int*, void>)&CbCursorPickInputs,
             OnFocusChanged = (nuint)(delegate* unmanaged[Cdecl]<byte, nint, void>)&CbFocusChanged,
             OnKeyDiagProbe = (nuint)(delegate* unmanaged[Cdecl]<uint, int, byte, byte, byte, byte, void>)&CbKeyDiagProbe,
+            OnSnapModChanged = (nuint)(delegate* unmanaged[Cdecl]<int, int, void>)&CbSnapModChanged,
         };
         RustHost.UiInputInit(hooks, in cbs);
     }
@@ -193,9 +194,10 @@ public sealed unsafe class UiInputService : IExtenderService
         ThemeTransition.NotePointer(mx, my);
         UiHost.Clicks = clicks;
         bool ours = MenuWindowAt(mx, my);
+        bool radial = RustHost.UiVanillaRadialOpen();
         if (KeyDiag)
-            _log?.Info($"[keydiag] mouse btn={btn} at ({mx},{my}) owner={UiHost.AnyKeyboardOwner} kbmode={RustHost.UiKeyboardModeActive()} held={EngineModifiers.Describe()} gui=0x{gui:x} ({GuiTag(gui)}) menuOurs={ours}");
-        PointerOutcome press = RoutePress(btn, mx, my, new PressUnder(gui != IntPtr.Zero, ours));
+            _log?.Info($"[keydiag] mouse btn={btn} at ({mx},{my}) owner={UiHost.AnyKeyboardOwner} kbmode={RustHost.UiKeyboardModeActive()} held={EngineModifiers.Describe()} gui=0x{gui:x} ({GuiTag(gui)}) menuOurs={ours} radial={radial}");
+        PointerOutcome press = RoutePress(btn, mx, my, new PressUnder(gui != IntPtr.Zero, ours, radial));
         if (press == PointerOutcome.Taken) return 1;
         if (press == PointerOutcome.Unclaimed && envClear != 0 && !UiHost.AnyKeyboardOwner && !UiHost.AnySuppressChords)
         {
@@ -224,7 +226,12 @@ public sealed unsafe class UiInputService : IExtenderService
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static byte CbCursorProbe(int mx, int my)
-        => UiHost.HitTest(mx, my) != null ? (byte)1 : (byte)0;
+        => CursorOverUi(mx, my, RustHost.UiVanillaGuiAt(GuiPressMask) != IntPtr.Zero) ? (byte)1 : (byte)0;
+
+    /// <summary>Whether the CX cursor probe claims the pointer: true when a live CX window sits under it,
+    /// except when an engine GUI panel covers an <see cref="UiLayer.UnderGui"/> window.</summary>
+    internal static bool CursorOverUi(int mx, int my, bool vanillaGui)
+        => UiHost.HitTest(mx, my) is { } w && (!vanillaGui || RustHost.UiOverGuiWindow((byte)w.Band, true));
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static void CbCursorPickInputs(byte* outTargetMode, int* outHeld)
@@ -242,20 +249,35 @@ public sealed unsafe class UiInputService : IExtenderService
         if (focused == 0) OnFocusLost();
     }
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void CbSnapModChanged(int mx, int my)
+    {
+        if (WindowFrame.AnyMovedPlacing && UiHost.HasPointerGrab)
+            UiHost.DispatchGrabMotion(mx, my);
+    }
+
     // ---- Shared Arbiter / Esc / Pointer Routing (used directly by SelfChecks too) ----
 
     internal static bool PumpKeyDown(uint key, int mods) => PumpKeyDown(key, mods, new LiveEsc());
 
     internal static bool PumpKeyDown<T>(uint key, int mods, in T under) where T : struct, IEscUnder
     {
-        if (key == SdlEscape && StockFirst(under)) return false;
-        if (key == SdlEscape && CX.Services.NuiItems.ItemDragService.Dragging)
+        if (key == SdlEscape)
         {
-            CX.Services.NuiItems.ItemDragService.OnCancel();
-            return true;
+            if (StockFirst(under)) return false;
+            if (CX.Services.NuiItems.ItemDragService.Dragging)
+            {
+                CX.Services.NuiItems.ItemDragService.OnCancel();
+                return true;
+            }
+            if (under.NuiEdit) return false;
+            if (UiHost.DispatchEscapeAboveNui(mods)) return true;
+            if (UiHost.DispatchEscapeKeyboardOwnerBelowNui(mods)) return true;
+            if (EscClosesNui(under.Nuklear)) return true;
+            return UiHost.DispatchEscapeBelowNui(mods);
         }
+        if (KnobPanelService.PeekEats(key)) return true;
         if (UiHost.AnyKeyboardOwner || under.NuiEdit) return false;
-        if (key == SdlEscape && EscClosesNui(under.Nuklear)) return true;
         return UiHost.DispatchKeyPumpSwallow(key, mods);
     }
 
@@ -265,19 +287,19 @@ public sealed unsafe class UiInputService : IExtenderService
     {
         if (nuiEdit) return false;
         if (key == SdlEscape && StockFirst(under)) return CX.Alloy.Db.EditSelect.OnKey(key, mods);
+        if (KnobPanelService.PeekEats(key)) return true;
         return UiHost.DispatchKey(key, mods) || CX.Alloy.Db.EditSelect.OnKey(key, mods);
     }
 
     private static bool StockFirst<T>(in T under) where T : struct, IEscUnder
-        => RustHost.UiStockFirst(under.StockModal, under.Cutscene, UiHost.AnyKeyboardOwner, under.EngineKeyboard);
+        => RustHost.UiStockFirst(under.StockModal, under.Cutscene, UiHost.AnyKeyboardOwner, under.EngineKeyboard, under.Targeting);
 
     private static bool EscClosesNui(IntPtr nuklear)
     {
-        Window? top = null;
-        (float X, float Y, float W, float H) area = default;
-        foreach (Window w in UiHost.Windows)
-            if (!w.UnderScreenFade && (top == null || w.Order > top.Order) && w.EscArea?.Invoke() is { } a) { top = w; area = a; }
-        return top != null && top.Band < UiLayer.AboveNui && EscNui.CloseOver(nuklear, area.X, area.Y, area.W, area.H);
+        if (!UiHost.TopEscArea(out (float X, float Y, float W, float H)? primary, out (float X, float Y, float W, float H)? secondary))
+            return false;
+        if (secondary is { } s && EscNui.CloseOver(nuklear, s.X, s.Y, s.W, s.H)) return true;
+        return primary is { } p && EscNui.CloseOver(nuklear, p.X, p.Y, p.W, p.H);
     }
 
     internal interface IEscUnder
@@ -287,9 +309,10 @@ public sealed unsafe class UiInputService : IExtenderService
         IntPtr Nuklear { get; }
         bool NuiEdit { get; }
         bool EngineKeyboard { get; }
+        bool Targeting { get; }
     }
 
-    internal readonly record struct EscUnder(bool StockModal, bool Cutscene, IntPtr Nuklear, bool NuiEdit = false, bool EngineKeyboard = false) : IEscUnder;
+    internal readonly record struct EscUnder(bool StockModal, bool Cutscene, IntPtr Nuklear, bool NuiEdit = false, bool EngineKeyboard = false, bool Targeting = false) : IEscUnder;
 
     private readonly struct LiveEsc : IEscUnder
     {
@@ -298,6 +321,7 @@ public sealed unsafe class UiInputService : IExtenderService
         public IntPtr Nuklear => RustHost.UiNuklearCtx();
         public bool NuiEdit => RustHost.UiNuiEditFocused();
         public bool EngineKeyboard => RustHost.UiKeyboardModeActive();
+        public bool Targeting => CX.Services.Camera.TargetFire.Live() != IntPtr.Zero;
     }
 
     internal interface IPointerUnder
@@ -305,15 +329,17 @@ public sealed unsafe class UiInputService : IExtenderService
         bool Nui { get; }
         bool Gui { get; }
         bool MenuOurs { get; }
+        bool EngineRadial { get; }
     }
 
-    internal readonly record struct PointerUnder(bool Nui, bool Gui, bool MenuOurs) : IPointerUnder;
+    internal readonly record struct PointerUnder(bool Nui, bool Gui, bool MenuOurs, bool EngineRadial = false) : IPointerUnder;
 
-    private readonly struct PressUnder(bool gui, bool ours) : IPointerUnder
+    private readonly struct PressUnder(bool gui, bool ours, bool engineRadial) : IPointerUnder
     {
         public bool Nui => RustHost.UiNuiHovered();
         public bool Gui => gui;
         public bool MenuOurs => ours;
+        public bool EngineRadial => engineRadial;
     }
 
     private readonly struct AtPointer(int mask) : IPointerUnder
@@ -321,6 +347,7 @@ public sealed unsafe class UiInputService : IExtenderService
         public bool Nui => RustHost.UiNuiHovered();
         public bool Gui => RustHost.UiVanillaGuiAt(mask) != IntPtr.Zero;
         public bool MenuOurs => MenuWindowUnderPointer();
+        public bool EngineRadial => RustHost.UiVanillaRadialOpen();
     }
 
     internal enum PointerOutcome { Taken, Engine, Unclaimed }
@@ -330,6 +357,9 @@ public sealed unsafe class UiInputService : IExtenderService
         UiHost.TakePointerGrab(btn);
         ClearNuiButton(btn);
         ClearEngineButton(btn);
+        // The vanilla radial (CRadialMenu) renders in sceneGUI_Overlay above every CX layer and
+        // reads pointer input through CGuiMan's mouse capture rather than GuiObjectHitCheck.
+        if (under.EngineRadial) { MarkEngineButton(btn); UiHost.Blur(); return PointerOutcome.Engine; }
         bool cxOver = UiHost.OverGuiAt(mx, my);
         if (UiHost.DispatchMouseButton(true, btn, mx, my, captureOnly: true)) return PointerOutcome.Taken;
         if (under.Nui && btn == SdlButtonLeft) { CX.Services.Nui.HeldImageService.OnPress(); CX.Services.NuiItems.ItemDragService.OnPress(mx, my); CX.Services.Nui.NuiModelView.OnPress(); CX.Services.Nui.NuiHapticsService.OnPress(mx, my); }
@@ -350,23 +380,34 @@ public sealed unsafe class UiInputService : IExtenderService
 
     internal static PointerOutcome RouteMotion<T>(int mx, int my, in T under) where T : struct, IPointerUnder
     {
+        if (under.EngineRadial) return PointerOutcome.Engine;
         if (UiHost.HasPointerGrab)
             return UiHost.DispatchGrabMotion(mx, my) ? PointerOutcome.Taken : PointerOutcome.Unclaimed;
         if (HasNuiButtonHeld) return PointerOutcome.Engine;
         if (HasNonLeftEngineButtonHeld) return PointerOutcome.Engine;
+        bool overEngineGui = under.Gui && !under.MenuOurs;
         if (HasEngineButtonHeld)
         {
             // Left-mouse engine drag (e.g. vanilla scrollbar or store item drag): let hover update without swallowing motion.
-            UiHost.DispatchMouseMotion(mx, my);
+            UiHost.DispatchMouseMotion(mx, my, overGuiOnly: overEngineGui);
             return PointerOutcome.Engine;
         }
         if (under.Nui)
             return UiHost.DispatchMouseMotion(mx, my, captureOnly: true) ? PointerOutcome.Taken : PointerOutcome.Engine;
+        if (overEngineGui)
+            return UiHost.DispatchMouseMotion(mx, my, overGuiOnly: true) ? PointerOutcome.Taken : PointerOutcome.Engine;
         return UiHost.DispatchMouseMotion(mx, my) ? PointerOutcome.Taken : PointerOutcome.Unclaimed;
     }
 
     internal static PointerOutcome RouteRelease<T>(byte btn, int mx, int my, in T under) where T : struct, IPointerUnder
     {
+        if (under.EngineRadial)
+        {
+            UiHost.TakePointerGrab(btn);
+            ClearNuiButton(btn);
+            ClearEngineButton(btn);
+            return PointerOutcome.Engine;
+        }
         if (UiHost.TakePointerGrab(btn) is { } grabbed)
         {
             ClearNuiButton(btn);
@@ -390,6 +431,7 @@ public sealed unsafe class UiInputService : IExtenderService
 
     internal static PointerOutcome RouteWheel<T>(int dy, float x, float y, in T under) where T : struct, IPointerUnder
     {
+        if (under.EngineRadial) return PointerOutcome.Engine;
         if (UiHost.DispatchMouseWheel(dy, captureOnly: true, x, y)) return PointerOutcome.Taken;
         if (under.Nui) return CX.Services.Nui.NuiModelView.OnWheel(dy) ? PointerOutcome.Taken : PointerOutcome.Engine;
         if (under.Gui && !under.MenuOurs) return UiHost.OfferWheelOverGui(dy, x, y) ? PointerOutcome.Taken : PointerOutcome.Engine;
@@ -397,7 +439,9 @@ public sealed unsafe class UiInputService : IExtenderService
     }
 
     internal static void HoverMoved<T>(int mx, int my, in T under) where T : struct, IPointerUnder
-        => UiHost.HoverFocusAt(mx, my, under.Nui);
+    {
+        if (!under.EngineRadial) UiHost.HoverFocusAt(mx, my, under.Nui);
+    }
 
     internal static int CursorFor(int id, bool overUi, bool targetMode, int held)
         => RustHost.UiCursorFor(id, overUi, targetMode, held);

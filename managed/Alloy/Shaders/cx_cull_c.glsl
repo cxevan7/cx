@@ -10,6 +10,8 @@ layout(std430, binding = 14) buffer CxCullRej              { uint uRejBuf[]; };
 struct CxCullBoxRec { vec4 lo; vec4 hi; };
 layout(std430, binding = 15) readonly buffer CxCullBox     { CxCullBoxRec uBox[]; };
 #include "cx_cullblk.glsl"
+// MeshLod.LeafRadius: a leaf-card level is picked by distance alone, as if the part were a sphere this size
+const float CX_LEAF_RADIUS = 12.5;
 layout(binding = 12) uniform sampler2D uPyramid;   // TextureSlots.HiZ: Vulkan has no sampler uniform to set
 
 // One pyramid tap, addressed through the LEVEL-0 grid rather than the level's own.
@@ -78,6 +80,23 @@ bool CxOccluded(vec3 bLo, vec3 bHi)
     return near * 0.5 + 0.5 > d;
 }
 
+/// The depth of bank under `h` metres above the fog's origin: its share (whole to uFogBank.z, then thinning by e
+/// every uFogBank.w) summed from the origin up.
+float CxCullBankDepth(float h)
+{
+    float f = uFogBank.z, s = uFogBank.w;
+    return h <= f ? h : f + s * (1.0 - exp(-(h - f) / s));
+}
+
+/// The least share of the bank a ray keeps from an eye `eye` metres above the fog's origin to a draw whose top is
+/// `top` above it: the top's own share where the ray climbs, the mean along it where it falls -- the wall thickens
+/// toward the far end, the lower one, so the mean never overstates what hides the draw.
+float CxCullBank(float top, float eye)
+{
+    if (top >= eye) return exp(-max(top - uFogBank.z, 0.0) / uFogBank.w);
+    return (CxCullBankDepth(eye) - CxCullBankDepth(top)) / (eye - top);
+}
+
 void main()
 {
     uint i = gl_GlobalInvocationID.x;
@@ -97,6 +116,10 @@ void main()
     vec4 s = uSph[slot];
     vec4 bMin = uBox[slot].lo;
     vec4 bMax = uBox[slot].hi;
+    uint boxFlags = bMax.w > 0.5 ? uint(bMax.w + 0.5) : 0u;
+    bool isSmallProp = (boxFlags & 1u) != 0u;
+    bool isCharacter = (boxFlags & 2u) != 0u;
+    bool isPlayer = (boxFlags & 4u) != 0u;
     bool keep = true;
     bool hiz = false;
 
@@ -142,7 +165,7 @@ void main()
         // additive draw is routinely larger on screen than its bounding radius (bloomed sprite).
         if (keep && !isBlended)
         {
-            float effLodPx = (bMax.w > 0.5 && uSmallPx > 0.0) ? max(uLodPx, uSmallPx) : uLodPx;
+            float effLodPx = (isSmallProp && uSmallPx > 0.0) ? max(uLodPx, uSmallPx) : uLodPx;
             if (CxSubPixel(s.xyz, s.w, effLodPx)) keep = false;
         }
         if ((hasBox ? bHi.z : s.z + s.w) < uClipZ) keep = false;
@@ -151,7 +174,15 @@ void main()
         // #341: past the fog's opaque distance AND entirely below the eye -- see CullPass.FogCull
         // for why both. The distance is the fog's own metric (CxFogFactor), and the radius is
         // subtracted so a sphere reaching back inside the fog is kept whole.
-        if (keep && uFogCull > 0.0 && (hasBox ? bHi.z : s.z + s.w) < uCullEye.z)
+        float top = hasBox ? bHi.z : s.z + s.w;
+        if (keep && uFogCull > 0.0 && uFogBank.w > 0.0 && uFogOrigin.w > 0.0)
+        {
+            // the volumetric fog thins with height, so the distance it hides a draw at grows with the draw's top
+            float share = CxCullBank(top - uFogOrigin.z, uCullEye.z - uFogOrigin.z);
+            float reach = max(uFogCull, uFogBank.x + uFogBank.y / max(share, 1e-4));
+            if (length(s.xyz - uFogOrigin.xyz) - s.w > reach) keep = false;
+        }
+        else if (keep && uFogCull > 0.0 && top < uCullEye.z)
         {
             float d = uFogOrigin.w > 0.0 ? length(s.xyz - uFogOrigin.xyz) : (uVP * vec4(s.xyz, 1.0)).w;
             if (d - s.w > uFogCull) keep = false;
@@ -173,14 +204,23 @@ void main()
     if (!keep) return;
     uint cnt = uSrc[b];
     uint first = uSrc[b + 1u];
-    if (uLodPx1 > 0.0 && uLodScale > 0.0 && s.w < 1e29 && (uSrc[b + 6u] != 0u || uSrc[b + 8u] != 0u))
+    // A level's count is the low 24 bits; above it rides a leaf-card level's gain (CullPass.Pack), 0 for a
+    // simplified one. The draw takes the gain of the level picked as its baseInstance, which is how its stages
+    // learn it (cx_ownlit_v.glsl): a draw on its base run, or on a simplified one, carries 0.
+    uint cnt1 = uSrc[b + 6u] & 0xffffffu, cnt2 = uSrc[b + 8u] & 0xffffffu;
+    uint gain1 = uSrc[b + 6u] >> 24u, gain2 = uSrc[b + 8u] >> 24u;
+    uint gain = 0u;
+    bool skipLod = isPlayer && uPlayerFull != 0;
+    float lodPx1 = skipLod ? 0.0 : (isCharacter ? uCharLodPx1 : uLodPx1);
+    float lodPx2 = skipLod ? 0.0 : (isCharacter ? uCharLodPx2 : uLodPx2);
+    if (lodPx1 > 0.0 && uLodScale > 0.0 && s.w < 1e29 && (cnt1 != 0u || cnt2 != 0u))
     {
         float dist = length(s.xyz - uCullEye.xyz);
         if (dist > 0.0)
         {
-            float px = 2.0 * s.w * uLodScale / dist;
-            if (px < uLodPx2 && uSrc[b + 8u] != 0u) { cnt = uSrc[b + 8u]; first = uSrc[b + 9u]; }
-            else if (px < uLodPx1 && uSrc[b + 6u] != 0u) { cnt = uSrc[b + 6u]; first = uSrc[b + 7u]; }
+            float px = 2.0 * ((gain1 | gain2) != 0u ? CX_LEAF_RADIUS : s.w) * uLodScale / dist;
+            if (px < lodPx2 && cnt2 != 0u) { cnt = cnt2; first = uSrc[b + 9u]; gain = gain2; }
+            else if (px < lodPx1 && cnt1 != 0u) { cnt = cnt1; first = uSrc[b + 7u]; gain = gain1; }
         }
     }
     uint o = uSrc[b + 5u] + atomicAdd(uCnt[batch], 1u);
@@ -189,6 +229,6 @@ void main()
     uCmd[c + 1u] = 1u;        // instanceCount
     uCmd[c + 2u] = first;     // firstIndex (at selected LOD)
     uCmd[c + 3u] = uSrc[b + 2u];   // baseVertex
-    uCmd[c + 4u] = 0u;        // baseInstance
+    uCmd[c + 4u] = gain;      // baseInstance: the picked level's gain
     uOut[o] = slot;
 }

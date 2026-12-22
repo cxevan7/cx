@@ -387,6 +387,7 @@ internal static unsafe partial class TexRegistry
                 BumpInvalidateLocked();
                 MarkDependents(i);
                 _maskWatch[i] = true;
+                _resetSource[i] = true;
                 reloaded = true;
             }
             _resetApplied.Clear();
@@ -396,6 +397,10 @@ internal static unsafe partial class TexRegistry
         _cubeCache.ByName.Clear();
         OverrideReset.Apply(_resetApplied, reloaded);
     }
+
+    /// <summary>Slots a reset reloaded whose next located file is still to be named on a <c>texreset:</c> line.
+    /// Cleared when the reload is located, fails to locate, or the slot retires.</summary>
+    private static readonly bool[] _resetSource = new bool[MaxSlots];
 
     /// <summary>Slots whose next landing or failure changes what a caster masks with: a reset's reloads, and the
     /// diffuse a material reset named afresh. Cleared when it lands, fails or retires.</summary>
@@ -540,8 +545,9 @@ internal static unsafe partial class TexRegistry
     }
 
     /// <summary>Bumped only when an already-settled (Resident/Failed) slot's handle or validity can change globally
-    /// (reset, retire, idle release, drop handle, clone, context loss, or retry resurrection). New allocations and
-    /// loading arrivals never bump it because waiting records carry stamp 0 and receive <see cref="MarkDependents"/>.</summary>
+    /// (reset, retire, drop handle, clone, context loss, or retry resurrection). New allocations, loading arrivals,
+    /// and refcount-0 idle transitions never bump it because waiting records carry stamp 0 and idle slots have zero
+    /// live references.</summary>
     private sealed class InvalidateSerialState { public int Value = 1; }
     private static readonly InvalidateSerialState _invalidSerial = new();
     internal static int InvalidateSerial => System.Threading.Volatile.Read(ref _invalidSerial.Value);
@@ -578,7 +584,6 @@ internal static unsafe partial class TexRegistry
                 if (_handle[o.Slot] != 0) { _dyingHandles.Enqueue(_handle[o.Slot]); _handle[o.Slot] = 0; }
                 SyncSlotLocked(o.Slot);
                 SyncTableLocked();
-                BumpInvalidateLocked();
             }
         }
     }
@@ -597,11 +602,13 @@ internal static unsafe partial class TexRegistry
     /// retire. <see cref="DrawRecipe.Reclassify"/> re-asks its classes only when this moved.</summary>
     internal static int CoverageSerial;
 
-    /// <summary>Bumped (under <see cref="_lock"/>) wherever ANY answer a record feed reads off a slot can change
-    /// -- GL name, bindless handle, kind, env-map bit, validity. The renderer stamps it per ownership slot and
-    /// skips re-resolving on a frame it did not move, so a write that forgets to bump it leaves records sampling a
-    /// dead handle. Writers: Acquire, Retire, Land, Fail, DropHandle, Begin's kind discovery, ContextLost.</summary>
-    internal static int TableSerial = 1;
+    /// <summary>Moves wherever ANY answer a record feed reads off a slot can change -- GL name, bindless handle,
+    /// kind, env-map bit, `.txi` blend/decal word, validity -- and readers memo on it, so a write that forgets to
+    /// move it leaves records sampling a dead handle. The value is the Rust table's serial, copied under
+    /// <see cref="_lock"/> by <see cref="SyncTableLocked"/>: a change the table does not see itself moves it through
+    /// <see cref="BumpSerialLocked"/>, never here, or the table's next transition repeats a serial already shown.</summary>
+    internal static int TableSerial => System.Threading.Volatile.Read(ref _tableSerial);
+    private static int _tableSerial = 1;
 
     /// <summary>Unlink a slot from the table: its index entry, its dependents, its generation and its free-list
     /// place. The name goes to the graveyard for the drain, since a delete belongs in the frame and this is the

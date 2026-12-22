@@ -2,6 +2,7 @@ using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using CX.Alloy.Mdl;
+using CX.Framework;
 
 namespace CX.Alloy.Db;
 
@@ -227,11 +228,11 @@ public static unsafe partial class DbAnim
         ComposeIndexCore(i, placeChildren);
     }
 
-    private static bool ComposeIndexCore(int i, bool placeChildren)
+    private static bool ComposeIndexCore(int i, bool placeChildren, bool forceCompose = false)
     {
         // The generation dedups within one pass; staleness is the authority, so a setter that ran after this
         // object was composed -- anybody's setter -- is still honoured.
-        if (_composeAt[i] == _poseGen && !Stale(i))
+        if (!forceCompose && _composeAt[i] == _poseGen && !Stale(i))
         {
             if (placeChildren && (_flags[i] & ObjAnim.ChildrenDue) != 0)
             {
@@ -250,7 +251,17 @@ public static unsafe partial class DbAnim
         _fromRot[i] = SceneDb.ObjRot[i];
         _fromScale[i] = SceneDb.ObjScale[i];
         _fromAttach[i] = attach;
+        bool wasMoved = (_flags[i] & ObjAnim.Moved) != 0;
         _flags[i] &= ~ObjAnim.Moved;
+        if (wasMoved)
+        {
+            if (HasSkinWork(i) || (SceneDb.ObjFlags[i] & ObjFlag.Creature) != 0) MarkSkinDue(i);
+            if (Grafted(i))
+            {
+                int root = TreeRoot(SceneDb.Objects.IdAt(i)).Index;
+                if (root != i && HasSkinWork(root)) MarkSkinDue(root);
+            }
+        }
         _composed++;
         _composeIdle.TotalComposes++;
         _census.Composes[(int)_census.Cause]++;
@@ -335,14 +346,7 @@ public static unsafe partial class DbAnim
     /// a part tree is placed at the object's origin and not at the bound's centre. <see cref="ModelDef.Radius"/>
     /// is used when the bounds are empty.</summary>
     private static float Bound(ModelDef m)
-    {
-        Vector3 a = m.BMin, b = m.BMax;
-        float x = MathF.Max(MathF.Abs(a.X), MathF.Abs(b.X));
-        float y = MathF.Max(MathF.Abs(a.Y), MathF.Abs(b.Y));
-        float z = MathF.Max(MathF.Abs(a.Z), MathF.Abs(b.Z));
-        float r = MathF.Sqrt(x * x + y * y + z * z);
-        return r > 0f ? r : m.Radius;
-    }
+        => RustHost.P18DbSceneXformBoundRadius(m.BMin, m.BMax, m.Radius);
 
     /// <summary>The one placement term <c>Part::GetWorld</c> does not carry: the engine's gob loop in
     /// <c>Scene::AddPartsToDrawBuckets</c> @0x4751d0 climbs the attach chain and multiplies each ancestor's
@@ -478,16 +482,7 @@ public static unsafe partial class DbAnim
     /// <see cref="Quaternion.CreateFromRotationMatrix"/> would answer norm <c>sqrt(s)</c>; the attach solver
     /// writes this into <c>ObjRot</c>, where a non-unit one scales the attached piece a second time.</summary>
     internal static Quaternion RotOf(in Matrix4x4 m)
-    {
-        float s = ScaleOf(m);
-        if (!(s > 1e-12f)) return Quaternion.Identity;
-        float k = 1f / s;
-        var b = new Matrix4x4(m.M11 * k, m.M12 * k, m.M13 * k, 0f,
-                              m.M21 * k, m.M22 * k, m.M23 * k, 0f,
-                              m.M31 * k, m.M32 * k, m.M33 * k, 0f,
-                              0f, 0f, 0f, 1f);
-        return Quaternion.Normalize(Quaternion.CreateFromRotationMatrix(b));
-    }
+        => RustHost.P18DbSceneXformRotOf(in m);
 
     /// <summary>The parent-relative rotation that composes to <paramref name="world"/> under
     /// <paramref name="parentWorld"/>: a part's world is its local times its parent's, which is

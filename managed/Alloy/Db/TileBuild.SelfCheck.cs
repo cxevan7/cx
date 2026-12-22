@@ -22,9 +22,8 @@ public static partial class TileBuildCheck
         TileBuild.ResetAll();
         TileBuild.BorderWindow(false);
         TileBuild.InitGrid(default, 8, 8, 0, cellSize: 10f);
-        // The height step is the TILESET's, not InitBSP's float. The zero case is a loud refusal rather than
-        // a silent default, and is deliberately NOT exercised here: it would print a REFUSED line that reads
-        // like a real one.
+        // The height step is the TILESET's, not InitBSP's float. Zero is a legal step (a flat tileset);
+        // ZeroStepCheck covers it, and the values that are not a step, below.
         TileBuild.SetTileset(Height);
         check.Expect(TileBuild.HeightTransition == Height, "the tileset's height step is what places a raised tile");
 
@@ -170,6 +169,7 @@ public static partial class TileBuildCheck
         ParsedLightCheck(check);
         TwinMergeCheck(check);
         BoundaryStitchCheck(check);
+        ZeroStepCheck(check);
 
         TileBuild.ResetAll();
         TileBuild.Forget(def);
@@ -266,6 +266,41 @@ public static partial class TileBuildCheck
         fadePart.Mesh!.TileFade = 1;
         ModelDef fadeProp = MakeModel("cxtest_fow_fade_prop",
             Quad("base", 1, 0, "cx_prop_a", -0.5f, -0.5f, 0.5f, 0.5f, 0f), fadePart);
+        // A water-sheet shaped static: one collapsed quad under the root, one under the <model>a node.
+        ModelDef sheetProp = MakeModel("cxtest_fow_sheet",
+            Quad("rim", 1, 0, "cx_prop_a", -0.5f, -0.5f, 0.5f, 0.5f, 0f),
+            new NodeDef { Name = "cxtest_fow_sheeta", Index = 2, Parent = 0, Kind = NodeKind.Dummy, Children = [3] },
+            Quad("sheet", 3, 2, "cx_prop_b", -0.5f, -0.5f, 0.5f, 0.5f, 1f));
+        sheetProp.Nodes[0].Children = [1, 2];
+        ModelDef sheetNear = Sheet("cxtest_fow_sheet_px", 10f), sheetFar = Sheet("cxtest_fow_sheet_nx", -10f);
+        ModelDef Sheet(string name, float dx)
+        {
+            NodeDef q = Quad("sheet", 3, 2, "cx_prop_b", -0.5f, -0.5f, 0.5f, 0.5f, 1f);
+            q.Position = new Vector3(dx, 0f, 0f);
+            ModelDef m = MakeModel(name,
+                Quad("rim", 1, 0, "cx_prop_a", -0.5f, -0.5f, 0.5f, 0.5f, 0f),
+                new NodeDef { Name = name + "a", Index = 2, Parent = 0, Kind = NodeKind.Dummy, Children = [3] }, q);
+            m.Nodes[0].Children = [1, 2];
+            return m;
+        }
+        static float KeptReveal(DbId s)
+        {
+            for (int k = 0; k < SceneDb.ObjPartCount[s.Index]; k++)
+            {
+                int pk = SceneDb.ObjPartFirst[s.Index] + k;
+                if (SceneDb.PartParent[pk] >= 0 && SceneDb.PartKindOf[pk] == PartKind.Mesh) return SceneDb.PartReveal[pk];
+            }
+            return -1f;
+        }
+        static float RimReveal(DbId s)
+        {
+            for (int k = 0; k < SceneDb.ObjPartCount[s.Index]; k++)
+            {
+                int pk = SceneDb.ObjPartFirst[s.Index] + k;
+                if (SceneDb.PartParent[pk] < 0 && SceneDb.PartKindOf[pk] != PartKind.Dummy) return SceneDb.PartReveal[pk];
+            }
+            return -1f;
+        }
         try
         {
             Vector3 c = TileBuild.CellPos(AX, AY, 0);
@@ -277,6 +312,13 @@ public static partial class TileBuildCheck
             // 1. Placeable and flame spawned BEFORE SetFoggedByWar.
             DbId beforeProp = TileBuild.PlaceStatic(default, propOld, c + new Vector3(1.5f, -2f, 0f), Quaternion.Identity);
             DbId otherProp = TileBuild.PlaceStatic(default, propOld, cOther + new Vector3(1f, 1f, 0f), Quaternion.Identity);
+            // Origins exactly on the tile's corners: the high corner is this cell's, the low corner the diagonal neighbour's.
+            DbId highCorner = TileBuild.PlaceStatic(default, propOld, c + new Vector3(5f, 5f, 0f), Quaternion.Identity);
+            DbId lowCorner = TileBuild.PlaceStatic(default, propOld, c + new Vector3(-5f, -5f, 0f), Quaternion.Identity);
+            DbId sheet = TileBuild.PlaceStatic(default, sheetProp, c + new Vector3(2f, 2f, 0f), Quaternion.Identity);
+            // origin on the fogged cell, sheet over the explored neighbour -- and the mirror of it
+            DbId sheetOut = TileBuild.PlaceStatic(default, sheetNear, c + new Vector3(2f, 2f, 0f), Quaternion.Identity);
+            DbId sheetIn = TileBuild.PlaceStatic(default, sheetFar, cOther + new Vector3(-2f, -2f, 0f), Quaternion.Identity);
             DbId flame = SceneDb.Objects.Alloc();
             DbFeed.InitObject(flame.Index);
             SceneDb.ObjKindOf[flame.Index] = ObjKind.Model;
@@ -300,6 +342,20 @@ public static partial class TileBuildCheck
                          "a tile flame on a fogged tile receives PartReveal == 0");
             check.Expect(SceneDb.PartReveal[pOther] == 1f,
                          "a static placeable on an explored neighbour tile stays fully revealed");
+            check.Expect(SceneDb.PartReveal[SceneDb.ObjPartFirst[highCorner.Index]] == 0f
+                         && SceneDb.PartReveal[SceneDb.ObjPartFirst[lowCorner.Index]] == 1f,
+                         "a static whose origin is a tile corner belongs to the cell below that corner, as the engine files it");
+
+            // CX fogs a static's <model>a subtree too (vanilla leaves it lit, which shows unexplored cells), each
+            // part by the cell under its own centre: the collapsed rim goes by the origin cell.
+            check.Expect(KeptReveal(sheet) == 0f && KeptReveal(sheetOut) == 1f && KeptReveal(sheetIn) == 0f,
+                         "a static's <model>a part is fogged by the cell under it, not by the origin cell "
+                         + $"(own={KeptReveal(sheet)} over-explored={KeptReveal(sheetOut)} over-fogged={KeptReveal(sheetIn)})");
+            check.Expect(RimReveal(sheetOut) == 0f && RimReveal(sheetIn) == 1f,
+                         "a spanning static's collapsed parts still go by its origin cell");
+            DbId sheetAfter = TileBuild.PlaceStatic(default, sheetFar, cOther + new Vector3(2f, 2f, 0f), Quaternion.Identity);
+            check.Expect(KeptReveal(sheetAfter) == 0f,
+                         "a <model>a part spawned over an already-fogged neighbour cell starts unrevealed");
 
             // 2. Placeable spawned AFTER the cell is already fogged.
             DbId afterProp = TileBuild.PlaceStatic(default, propOld, c + new Vector3(-2f, 1.5f, 0f), Quaternion.Identity);
@@ -328,6 +384,8 @@ public static partial class TileBuildCheck
             check.Expect(SceneDb.TileReveal[t] == 1f && SceneDb.PartReveal[pBefore] == 1f
                          && SceneDb.PartReveal[pAfter] == 1f && SceneDb.PartReveal[pFlame] == 1f,
                          "fully exploring a tile restores static placeables and flames to reveal == 1");
+            check.Expect(KeptReveal(sheetIn) == 1f && KeptReveal(sheetAfter) == 1f,
+                         "exploring a cell reveals the <model>a parts other cells' statics hang over it");
 
             // 5. Camera roof fade reaches tilefade-1 parts on a static placeable without fading non-fade parts.
             DbId fadeStatic = TileBuild.PlaceStatic(default, fadeProp, c, Quaternion.Identity);
@@ -353,6 +411,9 @@ public static partial class TileBuildCheck
             TileBuild.Forget(propOld);
             TileBuild.Forget(propNew);
             TileBuild.Forget(fadeProp);
+            TileBuild.Forget(sheetProp);
+            TileBuild.Forget(sheetNear);
+            TileBuild.Forget(sheetFar);
         }
     }
 
@@ -676,6 +737,118 @@ public static partial class TileBuildCheck
     }
 
     private static bool Near(Vector3 a, Vector3 b) => (a - b).Length() < 1e-3f;
+
+    /// <summary>A tileset whose <c>Transition</c> is 0 is flat, not broken: <c>CNWTileSet::LoadTileSet</c> stores the
+    /// parsed float unchecked and every engine reader multiplies by it. With the step 0 a tile places, and its
+    /// walkmesh answers both floor probes <c>CNWCCreature::ComputeZValue</c> casts (the hint window a metre either
+    /// side of the creature's z, then top-down from 90 to -9); a miss leaves the engine's 9.0 sentinel, the "Z
+    /// bump". A step of 5 then 0 reads back 0, and NaN, an infinity or a negative still refuse.
+    /// Oracle: the engine's own arithmetic, position = step x index, so 0 x anything is the ground plane.</summary>
+    private static void ZeroStepCheck(Checker check)
+    {
+        TileBuild.ResetAll();
+        TileBuild.InitGrid(default, 8, 8, 0, 10f);
+
+        TileBuild.SetTileset(Height);
+        TileBuild.SetTileset(0f);
+        check.Expect(TileBuild.HeightKnown && TileBuild.HeightTransition == 0f,
+            $"a step of {Height} then a flat tileset's 0 reads back 0, and known (got {TileBuild.HeightTransition}, "
+          + $"known {TileBuild.HeightKnown})");
+        check.Expect(!TileBuild.Stats().Contains("HEIGHT STEP UNSET", StringComparison.Ordinal),
+            "a zero step is not reported unset");
+        check.Expect(TileBuild.CellPos(AX, AY, 3).Z == 0f, "a raised height index on a flat tileset is still z 0");
+
+        DbId scene = SceneDb.Scenes.Alloc();
+        SceneDb.SceneIsWorld[scene.Index] = true;
+        ModelDef flat = FlatTileModel();
+        TileBuild.Forget(flat);
+        Vector3 at = TileBuild.CellPos(AX, AY, 0);
+        int t = TileBuild.Place(scene, flat, at, 0, 0);
+        check.Expect(t >= 0, "a tile places with a zero height step");
+        if (t >= 0)
+        {
+            DbId obj = SceneDb.TileObj[t];
+            // Off the cell centre and off the quad's diagonal, so the hit is inside one face, not on an edge.
+            float x = at.X + 1.3f, y = at.Y - 2.1f;
+            check.Expect(FloorAt(scene, x, y, at.Z + 1f, at.Z - 1f, out HitResult r) && r.Obj == obj
+                         && MathF.Abs(r.Point.Z) < 0.01f,
+                $"the hint-window probe ({at.Z + 1f} to {at.Z - 1f}) lands on the tile's walkmesh at z 0 "
+              + $"(hit {r.Kind}, z={r.Point.Z:F2})");
+            check.Expect(FloorAt(scene, x, y, 90f, -9f, out r) && r.Obj == obj && MathF.Abs(r.Point.Z) < 0.01f,
+                $"the top-down probe (90 to -9) lands on the tile's walkmesh at z 0 (hit {r.Kind}, z={r.Point.Z:F2})");
+        }
+
+        // Not a step: refused out loud, and the step is UNKNOWN rather than the last tileset's. The Place gate
+        // reads HeightKnown alone; it is not driven here, because its REFUSED line is said once a session and
+        // a self-check saying it first would silence the real one.
+        foreach (float bad in new[] { float.NaN, -1f, float.PositiveInfinity, float.NegativeInfinity })
+        {
+            TileBuild.SetTileset(0f);
+            TileBuild.SetTileset(bad, "[self-check, on purpose] TileBuild.SetTileset");
+            check.Expect(!TileBuild.HeightKnown && TileBuild.HeightTransition == 0f,
+                $"a step of {bad} is refused and leaves the step unknown, not the previous tileset's");
+        }
+        check.Expect(TileBuild.Stats().Contains("HEIGHT STEP UNSET", StringComparison.Ordinal),
+            "a refused step is reported unset");
+
+        TileBuild.ResetAll();
+        TileBuild.Forget(flat);
+        SceneDb.SceneObjects[scene.Index]?.Clear();
+        SceneDb.SceneIsWorld[scene.Index] = false;
+        SceneDb.Scenes.Free(scene);
+        TileBuild.SetTileset(Height);
+    }
+
+    /// <summary>A floor cast as <c>ComputeZValue</c> makes one: a vertical segment against statics and walkmesh
+    /// only, the z = 0 ground plane off so it cannot stand in for the tile's own floor.</summary>
+    private static bool FloorAt(DbId scene, float x, float y, float top, float bottom, out HitResult r)
+    {
+        HitQuery q = HitQuery.Ray(scene, new Vector3(x, y, top), new Vector3(x, y, bottom));
+        q.Objects = false;
+        q.Ground = false;
+        return HitTest.Cast(q, out r);
+    }
+
+    /// <summary>A flat tile whose floor is its own <c>aabb</c> node, as tiles with an in-model walkmesh ship: one
+    /// 10x10 quad at z 0 on surfacemat row 1 (Dirt), with the two-leaf tree <c>PartAABB</c> walks.</summary>
+    private static ModelDef FlatTileModel()
+    {
+        var def = new ModelDef { Name = "cxtest_flat", Classification = HitTest.ClassTile };
+        var mesh = new MeshDef
+        {
+            Positions = [new Vector3(-5f, -5f, 0f), new Vector3(5f, -5f, 0f), new Vector3(5f, 5f, 0f), new Vector3(-5f, 5f, 0f)],
+            Normals = [Vector3.UnitZ, Vector3.UnitZ, Vector3.UnitZ, Vector3.UnitZ],
+            Indices = [0, 1, 2, 0, 2, 3],
+            Textures = ["null", "", "", ""],
+            Faces =
+            [
+                new FaceDef { V0 = 0, V1 = 1, V2 = 2, Surface = 1, Adj0 = -1, Adj1 = -1, Adj2 = -1,
+                              PlaneNormal = Vector3.UnitZ, PlaneDistance = 0f },
+                new FaceDef { V0 = 0, V1 = 2, V2 = 3, Surface = 1, Adj0 = -1, Adj1 = -1, Adj2 = -1,
+                              PlaneNormal = Vector3.UnitZ, PlaneDistance = 0f },
+            ],
+        };
+        Rebound(mesh);
+        var root = new NodeDef { Name = "cxtest_flat", Index = 0, Parent = -1, Kind = NodeKind.Dummy, Children = [1] };
+        var walk = new NodeDef
+        {
+            Name = "cxtest_flata", Index = 1, Parent = 0, Kind = NodeKind.Aabb, Mesh = mesh,
+            Aabb = new AabbDef
+            {
+                Tree =
+                [
+                    new AabbNode { BMin = mesh.BMin, BMax = mesh.BMax, Left = 1, Right = 2, Face = -1 },
+                    new AabbNode { BMin = mesh.BMin, BMax = mesh.BMax, Left = -1, Right = -1, Face = 0 },
+                    new AabbNode { BMin = mesh.BMin, BMax = mesh.BMax, Left = -1, Right = -1, Face = 1 },
+                ],
+            },
+        };
+        def.Nodes = [root, walk];
+        foreach (NodeDef n in def.Nodes) def.NodeByName[n.Name] = n.Index;
+        def.BMin = mesh.BMin;
+        def.BMax = mesh.BMax;
+        return def;
+    }
 
     /// <summary>A hand-built tile model: a 10x10 floor and a 4-high wall on two different textures (so they
     /// bucket apart), a third node that an animation names (so it does NOT merge), a second node on the

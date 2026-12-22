@@ -75,7 +75,7 @@ internal static class TypingBarApprovedExamples
             check.Expect(at == 8, $"E6 a click between the visible h and i puts the caret at 8, got {at}");
         }
 
-        // Given a long line in the typing bar and an earlier line sent
+        // Given Up-arrow history is switched on, a long line in the typing bar and an earlier line sent
         // When the player presses Up
         // Then the earlier sent line comes back into the bar
         {
@@ -83,8 +83,33 @@ internal static class TypingBarApprovedExamples
             const string Earlier = "abcd efgh ijkl mnop sent";
             edit.LoadHistory(new[] { Earlier });
             edit.Load("abcd efgh ijkl mnop");
-            ChatService.ArrowKey(edit, -1);
-            check.Expect(edit.Text == Earlier, $"E7 Up on a long line brings back the earlier line (it starts with the typed one, as chat.histsearch asks), got \"{edit.Text}\"");
+            bool was = ChatKnobs.HistRecall.V;
+            ChatKnobs.HistRecall.V = true;
+            try
+            {
+                ChatService.ArrowKey(edit, -1);
+                check.Expect(edit.Text == Earlier, $"E7 Up on a long line brings back the earlier line (it starts with the typed one, as chat.histsearch asks), got \"{edit.Text}\"");
+            }
+            finally { ChatKnobs.HistRecall.V = was; }
+        }
+
+        // Given Up-arrow history is switched off and an earlier line sent
+        // When the player presses Up, then Down
+        // Then the line they are typing stays as it is
+        {
+            var edit = new EditBuffer();
+            edit.LoadHistory(new[] { "sent earlier" });
+            edit.Load("typing now");
+            bool was = ChatKnobs.HistRecall.V;
+            ChatKnobs.HistRecall.V = false;
+            try
+            {
+                ChatService.ArrowKey(edit, -1);
+                bool upKept = edit.Text == "typing now";
+                ChatService.ArrowKey(edit, 1);
+                check.Expect(upKept && edit.Text == "typing now", $"E7b with chat.histrecall off, Up and Down leave the typed line alone, got \"{edit.Text}\"");
+            }
+            finally { ChatKnobs.HistRecall.V = was; }
         }
 
         // Given the newest message sits at the bottom of a chat window

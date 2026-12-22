@@ -2,12 +2,12 @@
 # Cross-build the Windows leg on Linux (#48 M1): version.dll, the NativeAOT image itself, with
 # funchook, the UI font and the export-forwarding proxy all linked in, and CX-57's audio runtime beside it.
 # Needs clang-cl, lld-link, llvm-lib, cmake, the .NET SDK, and a Windows 10 SDK + MSVC lib/include
-# tree (`nix develop .#win` fetches both; SDK / MSVC in the environment or local.env name your own). Nothing here is
+# tree (`nix develop -f . win` fetches both; SDK / MSVC in the environment or local.env name your own). Nothing here is
 # supported by Microsoft; it works
 # because ILC emits COFF on any host and lld-link links it.
 set -e
 cd "$(dirname "$0")"
-# llvm-rc preprocesses with the clang on PATH. Under nix develop that is the cc-wrapper, whose hardening adds
+# llvm-rc preprocesses with the clang on PATH. In the Nix dev shell that is the cc-wrapper, whose hardening adds
 # -fPIC, and clang refuses -fPIC for a Windows target.
 export NIX_HARDENING_ENABLE=
 mkdir -p build
@@ -76,12 +76,18 @@ clang-cl -c -O2 -MT -GS- $WINC native/cxthunk.c -Fo:build/cxthunk_win.obj
 clang-cl -c -O2 -MT -GS- $WINC -Ithird_party/monocypher third_party/monocypher/monocypher.c -Fo:build/monocypher_win.obj
 clang-cl -c -O2 -MT -GS- $WINC -Ithird_party/monocypher third_party/monocypher/monocypher-ed25519.c -Fo:build/monocypher-ed25519_win.obj
 llvm-lib -out:build/cxsig.lib build/monocypher_win.obj build/monocypher-ed25519_win.obj
-# Verified Rust worker core (rust/cx_ffi): static CRT (/MT) to match NativeAOT, offline sysroot from nix develop .#win.
-[ -n "${RUST_WIN_SYSROOT:-}" ] || { echo "!! RUST_WIN_SYSROOT is unset -- run inside nix develop .#win" >&2; exit 1; }
+# Verified Rust worker core (rust/cx_ffi): static CRT (/MT) to match NativeAOT, offline sysroot from `nix develop -f . win`.
+# The crates.io crates come from the same shell's vendor (tools/cargo-src.sh). They need only core and alloc, all
+# the sysroot holds; RUSTFLAGS reaches target crates only when --target is given, so build scripts and proc
+# macros (bytemuck_derive) still build against the host std.
+[ -n "${RUST_WIN_SYSROOT:-}" ] || { echo "!! RUST_WIN_SYSROOT is unset -- run inside nix develop -f . win" >&2; exit 1; }
+[ -n "${CX_CARGO_VENDOR:-}" ] || { echo "!! CX_CARGO_VENDOR is unset -- run inside nix develop -f . win" >&2; exit 1; }
+# shellcheck source=tools/cargo-src.sh
+. tools/cargo-src.sh
 echo ">> building Rust core (cx_rs.lib, x86_64-pc-windows-msvc cross)..."
 RUSTFLAGS="--sysroot $RUST_WIN_SYSROOT -C target-feature=+crt-static" \
-  cargo build --manifest-path rust/Cargo.toml --target-dir build/rust-target --release --offline --quiet \
-    --target x86_64-pc-windows-msvc -p cx_ffi
+  cargo build --manifest-path rust/Cargo.toml --target-dir build/rust-target "${CX_CARGO_SRC[@]}" --release --offline --quiet \
+    --target x86_64-pc-windows-msvc -p cx_ffi "${CX_CARGO_SHIP[@]}"
 cp build/rust-target/x86_64-pc-windows-msvc/release/cx_rs.lib build/cx_rs.lib
 # #673: xatlas for version.dll, the same flags as build.sh's (see there); /MT to match NativeAOT's static CRT.
 if [ ! -f build/cxatlas.lib ] || [ native/xatlas/xatlas.cpp -nt build/cxatlas.lib ] || [ native/cxatlas.cpp -nt build/cxatlas.lib ]; then
@@ -89,6 +95,20 @@ if [ ! -f build/cxatlas.lib ] || [ native/xatlas/xatlas.cpp -nt build/cxatlas.li
   clang-cl -c -O2 -MT -GS- -EHs-c- -GR- -DNDEBUG -DXA_MULTITHREADED=0 $WINC native/xatlas/xatlas.cpp -Fo:build/xatlas_win.obj
   clang-cl -c -O2 -MT -GS- -EHs-c- -GR- -DNDEBUG -DXA_MULTITHREADED=0 $WINC native/cxatlas.cpp -Fo:build/cxatlas_win.obj
   llvm-lib -out:build/cxatlas.lib build/xatlas_win.obj build/cxatlas_win.obj
+fi
+
+# Vendored meshoptimizer (see build.sh); /MT to match NativeAOT's static CRT.
+meshopt_srcs=(native/meshoptimizer/vcacheoptimizer.cpp native/meshoptimizer/overdrawoptimizer.cpp native/meshoptimizer/vfetchoptimizer.cpp native/meshoptimizer/simplifier.cpp native/cxmeshopt.cpp)
+if [ ! -f build/cxmeshopt.lib ] || [ native/cxmeshopt.cpp -nt build/cxmeshopt.lib ] || [ native/meshoptimizer/simplifier.cpp -nt build/cxmeshopt.lib ]; then
+  echo ">> building meshoptimizer (cxmeshopt.lib, clang-cl cross)..."
+  mkdir -p build/meshopt_win
+  objs=()
+  for src in "${meshopt_srcs[@]}"; do
+    base=$(basename "$src" .cpp)
+    clang-cl -c -O2 -MT -GS- -EHs-c- -GR- -DNDEBUG -DMESHOPTIMIZER_ALLOC_EXPORT $WINC "$src" -Fo:"build/meshopt_win/$base.obj"
+    objs+=("build/meshopt_win/$base.obj")
+  done
+  llvm-lib -out:build/cxmeshopt.lib "${objs[@]}"
 fi
 
 # CX-394: FSR 3.1 (see build.sh), the same sources and shaders; MSVC's CRT has the names native/ffx/compat.h fills in.
@@ -107,17 +127,11 @@ if [ ! -f build/cxfsr.lib ] || [ native/ffx/cxfsr.cpp -nt build/cxfsr.lib ] || [
 fi
 
 # CX-57: the pinned audio runtime -- OpenAL Soft's own Win64 release build and Steam Audio's phonon.dll, shipped
-# beside version.dll (see build.sh for why OpenAL is a separate file) -- and the mixer, linked in.
+# beside version.dll (see build.sh for why OpenAL is a separate file). The mixer is Rust (cx_host's sound_core).
+# OpenAL's source is for packaging/licenses.sh, which copies its notices.
 python3 tools/deps.py openal-src build/deps
 python3 tools/deps.py openal-win build/deps/win
 python3 tools/deps.py steamaudio build/deps/sa
-OAL=build/deps/openal-soft-1.25.2
-if [ ! -f build/cxaudio.lib ] || [ native/cxaudio.cpp -nt build/cxaudio.lib ]; then
-  echo ">> building the audio core (cxaudio.lib, clang-cl cross)..."
-  clang-cl -c -std:c++17 -O2 -MT -GS- -EHs-c- -GR- -DNDEBUG $WINC -Ithird_party/steamaudio -I"$OAL/include" \
-    native/cxaudio.cpp -Fo:build/cxaudio_win.obj
-  llvm-lib -out:build/cxaudio.lib build/cxaudio_win.obj
-fi
 
 # #456: the Windows symbol gate runs BEFORE the build, not as a report nobody reads. It checks every Nm row
 # names a real export, every At row lands in the image, and -- the clause the #456 crash bought -- that every
@@ -148,15 +162,18 @@ rm -rf "$OUT" && mkdir -p "$OUT"
 cp build/win/cx_managed.dll "$OUT/version.dll"
 cp build/deps/win/soft_oal.dll "$OUT/cx_openal.dll"
 cp build/deps/sa/phonon.dll "$OUT/phonon.dll"
-# CX-320: the Vulkan toolchain's native halves, dropped in build/win/ by the publish above (NuGet
-# runtimes/win-x64/native). They ship beside version.dll, the way the audio runtime does. Named, not
-# globbed: a publish that stops copying one has to fail here rather than ship an install missing it.
+# CX-320: the Vulkan toolchain's native halves. They ship beside version.dll, the way the audio runtime does.
+# The win shell fetches them out of their NuGet packages (default.nix, CX_VK_NATIVE_WIN); without it the
+# publish above drops them in build/win/ (NuGet runtimes/win-x64/native). Named, not globbed: a source that
+# stops providing one has to fail here rather than ship an install missing it.
+vk_native=${CX_VK_NATIVE_WIN:-build/win}
 for lib in shaderc_shared.dll vma.dll; do
-  [ -f "build/win/$lib" ] || { echo "!! build/win/$lib is missing -- the Vulkan toolchain packages did not restore" >&2; exit 1; }
+  [ -f "$vk_native/$lib" ] || { echo "!! $vk_native/$lib is missing -- the Vulkan toolchain libraries did not restore" >&2; exit 1; }
   want=$(awk -v f="$lib" '$2 == f { print $1; exit }' tools/nuget-native.sha256)
   [ -n "$want" ] || { echo "!! tools/nuget-native.sha256 has no entry for $lib" >&2; exit 1; }
-  printf '%s  %s\n' "$want" "build/win/$lib" | sha256sum -c - >/dev/null || { echo "!! build/win/$lib SHA-256 mismatch against tools/nuget-native.sha256" >&2; exit 1; }
-  cp "build/win/$lib" "$OUT/"
+  printf '%s  %s\n' "$want" "$vk_native/$lib" | sha256sum -c - >/dev/null || { echo "!! $vk_native/$lib SHA-256 mismatch against tools/nuget-native.sha256" >&2; exit 1; }
+  # The store copy is read-only; the staged one stays writable like the rest of the folder.
+  cp "$vk_native/$lib" "$OUT/" && chmod u+w "$OUT/$lib"
 done
 BUILDS=$(awk -F'\t' '$1 == "name" { printf "%s%s", sep, $2; sep = ", " }' managed/Framework/Builds/*.tsv)
 sed "s/@VERSION@/$CX_VERSION/g; s/@BUILDS@/$BUILDS/g" packaging/README-win.txt > "$OUT/README.txt"

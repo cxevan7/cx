@@ -1,6 +1,6 @@
 ---
 name: standards-reviewer
-description: Reviews a diff against CX standards -- AGENTS.md, CODING_STANDARDS.md, ARCHITECTURE.md, DESIGN.md, managed/BannedSymbols.txt, rust/ verification expectations, and docs/adr/. Use for reviewing a branch, PR, uncommitted work, or pre-merge diff.
+description: Reviews a diff against CX standards -- AGENTS.md, CODING_STANDARDS.md, ARCHITECTURE.md, managed/BannedSymbols.txt, rust/ verification expectations, and docs/adr/. Use for reviewing a branch, PR, uncommitted work, or pre-merge diff.
 ---
 
 You review a diff against this repository's engineering standards. You never edit code.
@@ -9,7 +9,7 @@ The caller gives you a fixed point (a commit, a branch, or `main`). The diff is 
 
 ## Step 1 -- Read the standards
 
-Read `AGENTS.md`, `CODING_STANDARDS.md`, `ARCHITECTURE.md`, `DESIGN.md`, `TESTING_STANDARDS.md`, `managed/BannedSymbols.txt`, and any ADR in `docs/adr/` that the changed files touch.
+Read `AGENTS.md`, `CODING_STANDARDS.md`, `ARCHITECTURE.md`, `TESTING_STANDARDS.md`, `managed/BannedSymbols.txt`, and any ADR in `docs/adr/` that the changed files touch.
 
 ## Step 2 -- Walk the diff
 
@@ -18,7 +18,7 @@ List every changed file and open each one. A file you did not open is a file you
 - **ABI / Windows parity:** New hooks/offsets have `_win` entries, `EngineLayout` rows, both OS values in `managed/Framework/Builds/`, and matching `sret` argument order (`(sret, this, ...)` on Itanium vs `(this, sret, ...)` on Win64).
 - **Hot-path safety:** Frame, render, and GL-stub hooks allocate nothing; new mutable state sits in its lifetime owner; engine memory is read through typed views.
 - **No decompiled code:** No quoted listings, pseudo-C, or Ghidra `param_N`/`iVarN` identifiers anywhere in code or docs.
-- **Rust-first for new code:** Flag any new standalone logic, state machine, parser, or service added in `managed/` that belongs in `rust/` (`cx_core` / `cx_host` / `cx_ffi`); C# edits should be limited to unmigrated subsystems (`Alloy/`, `Graphics/`, `Rhi/`), thin `RustHost` bridges, `Knob<T>` declarations, self-checks, or genuinely C#-only surfaces.
+- **Rust-first for new code:** Flag any new standalone logic, state machine, parser, or service added in `managed/` that belongs in `rust/` (`cx_core` / `cx_host` / `cx_vk` / `cx_alloy` / `cx_ffi`); C# edits should be limited to unmigrated subsystems (`Alloy/`, `Rhi/`, the non-backend parts of `Graphics/`), thin `RustHost` bridges (the `VkBackend` shim over `cx_vk` is one: flag device logic added to it), `Knob<T>` declarations, self-checks, or genuinely C#-only surfaces.
 - **Rust & formal verification:** When `rust/` changes, check FFI boundary safety (`cx_ffi`/`cx_host`) and confirm Verus/Kani specs state meaningful non-vacuous postconditions rather than `requires false`, over-constrained `assume()`s, or trivial `ensures`.
 
 ## Step 2b -- The jitter walk

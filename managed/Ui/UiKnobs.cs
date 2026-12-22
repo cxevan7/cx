@@ -19,9 +19,11 @@ internal static class UiKnobs
     /// <summary>The UI's Default weight, 100 to 900, and Default style, Normal or Italic: what text that asks for no
     /// weight or style of its own draws at.</summary>
     internal static readonly Knob<int> FontWeight, FontStyle;
-    /// <summary><see cref="HoverFocus"/> is read by <see cref="UiHost"/>; the two snapping toggles and
-    /// <see cref="GridPx"/> are applied to <c>ChatWindow</c>'s snap statics by the quickbar tick.</summary>
-    internal static readonly Knob<bool> HoverFocus, Snap, EdgeSnap, TextEdit, Streaming, HideHudCursor;
+    /// <summary><see cref="HoverFocus"/> is read by <see cref="UiHost"/>; the snapping toggles and
+    /// <see cref="GridPx"/> are applied to <see cref="WindowSnap"/> once a frame by <see cref="WindowSnap.Sync"/>.</summary>
+    internal static readonly Knob<bool> HoverFocus, Snap, EdgeSnap, NativeMove, TextEdit, Streaming, HideHudCursor;
+    /// <summary>Serialized saved screen positions for moved built-in native game panels (<c>key=x,y;...</c>).</summary>
+    internal static readonly Knob<string> NativePos;
     /// <summary>Every CX tooltip's dwell, fade times, and background opacity, read live by <see cref="Tooltip"/>.</summary>
     internal static readonly Knob<float> TipDelay, TipFadeIn, TipFadeOut, TipOpacity;
     /// <summary>Draw tooltips on stock game windows with CX's own tooltip box instead of the built-in bubble.</summary>
@@ -32,6 +34,14 @@ internal static class UiKnobs
     internal static readonly Knob<bool> Transition, Sounds, StockWindowSounds;
     /// <summary>Settings panel (<see cref="KnobPanel"/>) scale and background opacity.</summary>
     internal static readonly Knob<float> SettingsScale, SettingsOpacity;
+    /// <summary>Where the settings panel opens: the place its title bar was last dragged to, kept at its distance to
+    /// the nearest anchor point (Auto) across resizes and clamped on screen; centred until the first move and after
+    /// its reset button.</summary>
+    internal static readonly WindowPlacement SettingsPlacement;
+    /// <summary>While a settings slider is dragged, the panel fades to its title bar and that row.</summary>
+    internal static readonly Knob<bool> SeeThrough;
+    /// <summary>Held while the settings panel is open: the panel hides and lets go of the pointer and keys.</summary>
+    internal static readonly Knob<string> PeekKey;
     /// <summary>The custom palette's colour per <see cref="Role"/>, index-aligned; editable while <see cref="Palette"/> is custom.</summary>
     internal static readonly Knob<uint>[] CustomRgb;
     /// <summary>The id the custom palette saves under (<c>cxpal_&lt;id&gt;</c>).</summary>
@@ -105,11 +115,26 @@ internal static class UiKnobs
         G.Place("Interface", "Windows & HUD", 205, "Windows & tooltips");
         G.Section("Windows");
         EdgeSnap = G.Toggle("edgesnap", "Snap to screen edges", true,
-                            help: "Dragged CX windows snap cleanly to screen edges and to each other.").AllowServer();
+                            help: "Dragged CX, server, and built-in game windows snap cleanly to screen edges and to each other. Hold Shift while dragging to disable snapping.").AllowServer();
+        NativeMove = G.Toggle("nativemove", "Movable game panels", false,
+                              help: "Drag built-in game panels to reposition them with edge and grid snapping. Hold Alt to drag from anywhere on a panel. Turning this off returns panels to their default positions.",
+                              changed: NativePanelsBridge.SyncEnabled).AllowServer();
+        G.Button("nativereset", "Reset game panel positions", NativePanelsBridge.Reset, Tier.User,
+                 help: "Returns all moved built-in game panels to their default positions.");
+        NativePos = G.Text("nativepos", "Native panel positions", "", Tier.Hidden,
+                           changed: NativePanelsBridge.SyncSavedPositions);
         SettingsScale = G.Slider("settingsscale", "Settings panel scale", 0.75f, 2f, 0.05f, 1f, "x",
                                  help: "Scales the CX Settings panel relative to the game's UI scale.").AllowServer();
         SettingsOpacity = G.Slider("settingsopacity", "Settings panel opacity", 0.25f, 1f, 0.05f, 0.97f, "",
                                    help: "Background opacity of the CX Settings panel.").AllowServer();
+        SettingsPlacement = new WindowPlacement(G, prefix: "settings");
+        G.Button("settingsrecentre", "Reset settings panel position", KnobPanelService.ResetPlacement, Tier.User,
+                 help: "Moves the CX Settings panel back to the middle of the screen. Dragging it by its title bar remembers the new place.");
+        SeeThrough = G.Toggle("seethrough", "See-through while dragging", true,
+                              help: "While you drag a slider in the CX Settings panel, everything but its title bar and that slider fades away, so you can watch the change on screen.");
+        PeekKey = G.KeyBind("peekkey", "Peek key", def: "Space", buttons: false,
+                            help: "Hold this key while the CX Settings panel is open to hide it and see the game; let go and it comes back as it was. Typing in a field types the key instead.");
+        PeekKey.KeyScope = "settings";
         HideHudCursor = G.Toggle("hidehudcursor", "Hide cursor with HUD", false, changed: RustHost.MouseLookSyncAction,
                                  help: "Hides the mouse cursor when you toggle the HUD off with H. Reappears automatically in dialogs, menus, or when unfocused.").AllowServer();
         TextEdit = G.Toggle("textedit", "Modern text box editing", true,
@@ -117,7 +142,7 @@ internal static class UiKnobs
         HoverFocus = G.Toggle("hoverfocus", "Focus window on hover", false, Tier.Advanced,
                               help: "Moves keyboard focus to a CX window when your pointer rests on it, without needing to click.").AllowServer();
         Snap = G.Toggle("snap", "Snap windows to grid", false, Tier.Advanced,
-                        help: "Shows an alignment grid while moving or resizing CX windows and snaps them to it.").AllowServer();
+                        help: "Shows an alignment grid while moving or resizing CX, server, or built-in game windows and snaps them to it. Hold Shift while dragging to disable snapping.").AllowServer();
         GridPx = G.Dropdown("gridpx", "Grid spacing", new[] { 25, 50, 75, 100, 150, 200 }, 50, tier: Tier.Advanced,
                             help: "Distance between alignment grid lines, in pixels.").AllowServer();
         G.Section("Tooltips");
@@ -150,20 +175,21 @@ internal static class UiCategory
 {
     internal static void Declare()
     {
-        _ = CX.Services.Chat.Core.ChatKnobs.G; _ = CX.Services.Chat.Core.SnippetKnobs.G; _ = CX.Services.Dialog.DialogKnobs.G; _ = CX.Services.Nameplate.NameplateKnobs.G;
+        _ = CX.Services.Chat.Core.ChatKnobs.G; _ = CX.Services.Chat.Core.SnippetKnobs.G; _ = CX.Services.ChatLog.ChatLogKnobs.G; _ = CX.Services.Dialog.DialogKnobs.G; _ = CX.Services.Nameplate.NameplateKnobs.G;
         _ = CX.Services.CombatText.CombatTextKnobs.G; _ = CX.Services.Inventory.InventoryKnobs.G; _ = CX.Services.Spellbook.SpellbookKnobs.G; _ = CX.Services.Map.MapKnobs.G; _ = CX.Services.Quickbar.QuickbarKnobs.G;
         _ = CX.Services.Radial.RadialKnobs.G; _ = CX.Services.Perf.FpsKnobs.G; _ = CX.Services.Nui.NuiKnobs.G;
+        _ = CX.Services.ActionQueue.ActionQueueKnobs.G; _ = CX.Services.Effects.EffectsKnobs.G;
         _ = UiKnobs.G;
     }
 
-    /// <summary>Off-device, read-only (a set would arm the writer against the user's real file): the twelve groups
+    /// <summary>Off-device, read-only (a set would arm the writer against the user's real file): the UI groups
     /// declare in the fixed order above, the typeface row offers the registry's names, the font ladder is 6-32, and
     /// every re-keyed row binds under its current name with its stated default.</summary>
     internal static void SelfCheck(ExtenderLog log)
     {
         var check = new Checker(log, "UiCategory.SelfCheck");
         Declare();
-        string[] order = { "chat", "snippets", "dialog", "nameplate", "combattext", "inventory", "spellbook", "map", "quickbar", "radial", "fps", "nui", "ui" };
+        string[] order = { "chat", "snippets", "chatlog", "dialog", "nameplate", "combattext", "inventory", "spellbook", "map", "quickbar", "radial", "fps", "nui", "actionqueue", "activeeffects", "ui" };
         int at = -1;
         var all = KnobGroup.All;
         foreach (string g in order)
@@ -189,8 +215,14 @@ internal static class UiCategory
           && KnobGroup.Find("nameplate.portraitframe") is Knob<bool> { Default: true, Tier: Tier.Advanced },
           "nameplate styling knobs bind with expected defaults and tiers");
         check.Expect(KnobGroup.Find("dialog.placed") is Knob<bool> { Tier: Tier.Hidden } && KnobGroup.Find("dialog.x") is Knob<float> { Tier: Tier.Hidden }, "the dialog rect is Hidden state");
-        check.Expect(KnobGroup.Find("quickbar.compass") is Knob<bool> { Default: true } && KnobGroup.Find("quickbar.align") is Knob<int> { Default: 1 }, "quickbar.compass shows by default; align defaults to centre");
+        check.Expect(KnobGroup.Find("quickbar.compass") is Knob<bool> { Default: true, EffectiveCategory: "Interface", EffectiveSubmenu: "Map", EffectiveTitle: "Compass" }
+          && KnobGroup.Find("quickbar.align") is Knob<int> { Default: 1 }, "quickbar.compass shows by default, as a row of the Map submenu; align defaults to centre");
         check.Expect(KnobGroup.Find("combattext.enabled") is Knob<bool> { Default: true } && KnobGroup.Find("combattext.bannersize") is Knob<float> { Default: 1.3f }, "combattext rows bind");
+        check.Expect(KnobGroup.Find("actionqueue.size") is Knob<int> { Default: 40, Tier: Tier.User, EffectiveCategory: "Interface", EffectiveSubmenu: "Action Queue" }
+          && KnobGroup.Find("activeeffects.size") is Knob<int> { Default: 40, Tier: Tier.User, EffectiveCategory: "Interface", EffectiveSubmenu: "Effects List" }
+          && KnobGroup.Find("actionqueue.preview") is Knob<bool> { Default: false, Tier: Tier.User }
+          && KnobGroup.Find("activeeffects.preview") is Knob<bool> { Default: false, Tier: Tier.User },
+          "the HUD panels have their own Interface submenus, one icon size, and a preview that starts off");
         var live = CommandRegistry.Global;
         foreach (string dead in new[] { "/np", "/ct", "/qbar", "/compass" }) check.Expect(!live.Knows(dead), $"{dead} is gone");
         check.Expect(KnobGroup.Find("ui.look") is Knob<string> { Default: Theme.LookNative } && KnobGroup.Find("ui.palette") is Knob<string> { Default: "slate" },
@@ -202,6 +234,10 @@ internal static class UiCategory
           "ui.stocksounds is an Advanced toggle defaulting off, shown when ui.sounds is on");
         check.Expect(KnobGroup.Find("ui.stocktips") == UiKnobs.StockTips && !UiKnobs.StockTips.Default && UiKnobs.StockTips.Tier == Tier.User,
           "ui.stocktips is a User toggle defaulting off");
+        check.Expect(KnobGroup.Find("ui.nativemove") == UiKnobs.NativeMove && !UiKnobs.NativeMove.Default && UiKnobs.NativeMove.Tier == Tier.User,
+          "ui.nativemove is a User toggle defaulting off");
+        check.Expect(KnobGroup.Find("ui.nativepos") == UiKnobs.NativePos && UiKnobs.NativePos.Tier == Tier.Hidden,
+          "ui.nativepos is Hidden state");
         Theme.SelfCheck(log);
         ThemeTransition.SelfCheck(log);
         PaletteText.SelfCheck(log);

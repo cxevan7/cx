@@ -135,7 +135,7 @@ public static partial class SceneDb
         // Every LINK on the list, live or not: a dead handle whose index has been recycled is exactly the one
         // that rings it, and the walk stops at a dead link rather than reading past it.
         DbId at = ObjSeamAppendHead[parent.Index];
-        for (int n = 0; n < PieceWalkCap && !at.IsNull; n++)
+        for (int n = 0; n < PieceWalkCap && !at.IsNull && (uint)at.Index < MaxObjects; n++)
         {
             if (at.Index == piece.Index)
             {
@@ -212,6 +212,11 @@ public static partial class SceneDb
         ObjSeamAppendNext[index] = default;
         ObjSeamAppendOwner[index] = default;
     }
+
+    /// <summary>True when object slot <paramref name="index"/> currently owns at least one appended or reference
+    /// piece.</summary>
+    internal static bool HasPieces(int index)
+        => (uint)index < MaxObjects && !ObjSeamAppendHead[index].IsNull;
 
     /// <summary>Are all of a record index's link columns clear -- it owns nothing, and is in no owner's
     /// list? What a recycled index must start as.</summary>

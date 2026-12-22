@@ -3,12 +3,21 @@
 !!! info "Good to know first"
     You should recognize a Neverwinter Nights `.mtr` material file. Reading [Alloy and Vulkan](alloy-and-vulkan.md) first helps explain how materials sit beneath shaders.
 
-NWN uses `.mtr` material files to describe how a surface should be drawn. CX extends `.mtr` files with optional `parameter` lines for weather response, surface footprints, physically based (PBR) surface properties, and smooth alpha cut-outs.
+NWN uses `.mtr` material files to describe how a surface should be drawn. CX extends `.mtr` files with optional `parameter` lines for weather response, surface footprints, fluid water flow, physically based (PBR) surface properties, and smooth alpha cut-outs.
 
 **One file works everywhere:** You can put stock NWN fields and CX parameters in the same `.mtr`. The vanilla client silently ignores unknown `parameter` lines, while Alloy reads them. Parameter names are case-insensitive.
 
 !!! tip "Start with `.mtr` before touching shaders"
     If you only want a surface to look more metallic, rougher, shinier, or stay dry in the rain, a single `.mtr` line can do it — no custom shader needed.
+
+## How Alloy shades stock materials
+
+You do not need to edit existing `.mtr` files for them to benefit from Alloy. Stock `Specularity`, `Roughness`, `Metallicness`, `CustomSpecularColor`, `texture2` (spec), and `texture3` (roughness) keep their vanilla meaning, while Alloy adds energy-conserving rough highlights, grazing reflections, crevice occlusion, directional ambient shading, and highlight anti-aliasing.
+
+- **Reflections & metalness:** Every surface reflects the scene in proportion to `spec × specularColor`. When `Metallicness` is omitted, the engine reads a spec-map pixel *s* as partly metal on the curve `metal = 25s² / (1 + 24s²)` (0.05 ≈ 6%, 0.1 ≈ 20%, 0.2 ≈ 50%, 0.5 ≈ 90%). Keep matte surfaces near `s = 0`.
+- **Tangents & texture slots:** A model compiled without tangents draws with `fslit`, which skips `texture2`–`texture5` in both vanilla and Alloy. Add `renderhint NormalAndSpecMapped` (in the model or `.mtr`) or name a custom shader pair to read them. In Alloy, a normal map (`texture1`) still draws on any model.
+- **Parallax tuning:** `DisplacementOffset` and `DisplacementMultiplier` tune height-map relief (`texture4`) only when a `.mtr` names **both** `customShaderVS` and `customShaderFS`, matching vanilla. A multiplier of `0` counts as `1`.
+- **Untextured/default materials:** A model with no `.mtr`, no `Specularity`, and no spec or roughness map keeps vanilla's generated look head-on with no extra grazing sheen.
 
 ## Weather opt-outs
 
@@ -27,7 +36,7 @@ parameter int CxRainWetness 0
 Good to know:
 
 - `parameter float` (`0` / `1`) is also accepted. If a line appears more than once, the last one wins.
-- **Runtime NWScript toggle:** Override either flag per object at runtime with `SetMaterialShaderUniformInt(oObj, "CxSnowCover", 0)` or `SetMaterialShaderUniformInt(oObj, "CxRainWetness", 0)` (`1` re-enables; clearing/resetting restores the `.mtr` default).
+- **Runtime NWScript toggle:** Override either flag per object at runtime with `SetMaterialShaderUniformInt(oObj, "<material>", "CxSnowCover", 0)` or `SetMaterialShaderUniformInt(oObj, "<material>", "CxRainWetness", 0)` (`1` re-enables; clearing/resetting restores the `.mtr` default). NWN:EE strips underscores and silently drops calls whose material string is empty — always pass a non-empty material string (e.g. `"cx"` or the material's resref).
 - **Independent of PBR:** Opting out of weather does not convert a stock material into a physical (`Cx*`) PBR material.
 - **Surface-only:** Shadows and overhead shelter still work normally. Static ground decals with either opt-out stay above ground weather so rain or snow underneath won't bury them.
 
@@ -58,7 +67,7 @@ parameter int CxFootprints 5   // force mud-style footprints
 Good to know:
 
 - `parameter float` is also accepted, parameter names are case-insensitive, and if `CxFootprints` appears more than once the last line wins.
-- **Runtime NWScript toggle:** Override per object at runtime with `SetMaterialShaderUniformInt(oObj, "CxFootprints", n)` (pass `""` to reset back to the `.mtr` default).
+- **Runtime NWScript toggle:** Override per object at runtime with `SetMaterialShaderUniformInt(oObj, "<material>", "CxFootprints", n)` (pass `""` to reset back to the `.mtr` default). Always pass a non-empty material string (NWN:EE silently drops empty material names).
 - **Independent of PBR:** Declaring `CxFootprints` does not convert a stock material into a physical (`Cx*`) PBR material, and coexists independently with `CxOrm`.
 - **Decals:** Static ground decals declaring `CxFootprints` stay out of the deferred decal layer so their override applies to the decal itself instead of inheriting the terrain beneath it.
 
@@ -84,9 +93,54 @@ CX reads glTF-style physically based parameters alongside stock `.mtr` fields:
 | `parameter float CxEmissiveStrength 8` | `0`–`100` | `1` | HDR multiplier on the self-illumination map (`texture5`). |
 | `parameter int NWN_ALPHA_MODE 2` | `2` | — | Draws cut-out textures with alpha-to-coverage instead of a hard `0.2` alpha cutoff (ideal for hair cards, fur, foliage, and chains). |
 
+### Combining `Cx*` factors with `CxOrm`
+
+Declaring `CxMetallic`, `CxRoughness`, or `CxOrm 1` marks a material as **physical PBR**, so its `Cx*` values win over stock ones under Alloy (keep stock parameters alongside them for vanilla players). Factors multiply the corresponding channel of `texture11` (R occlusion, G roughness, B metalness); a factor with no map or a map with no factor works on its own.
+
+- **Two deliberate differences from glTF:** omitted metalness defaults to **dielectric (`0`)** instead of full metal, and omitted roughness keeps the **stock roughness**.
+- **Minimum roughness:** values below about `0.14` draw as `0.14` so mirrors do not overflow HDR in direct sunlight.
+- **AO scope:** `texture11`'s R channel darkens **ambient light only**, never the sun, lamps, or baked light.
+
+**Examples:**
+
+```text
+// Steel blade with leather grip from a Substance / Blender glTF export
+customshaderVS vslit_nm
+customshaderFS fslit_nm
+parameter float Specularity 0.6
+parameter float Roughness 0.2
+parameter float Metallicness 0.8
+parameter int   CxOrm 1
+texture0 w_sword_d
+texture1 w_sword_n
+texture2 w_sword_s
+texture11 w_sword_orm
+```
+
+```text
+// Velvet cloak (grazing sheen)
+parameter float CxSheenColor 0.45 0.1 0.15
+parameter float CxSheenRoughness 0.6
+
+// Varnished table (glossy clearcoat)
+parameter float CxClearcoat 0.8
+parameter float CxClearcoatRoughness 0.15
+```
+
+### Alpha-to-coverage notes (`NWN_ALPHA_MODE 2`)
+
+Coverage draws at 2×, 4×, or 8× MSAA (`alloy.a2c`, default `4×`) and writes depth so stacked strands sort without blending; shadows keep the `0.2` cutout. When `alloy.a2c` is off, the material draws as a normal cutout. `transparency 1` alongside `NWN_ALPHA_MODE 2` is safe (vanilla still blends it), and a `transparency 1` material whose custom fragment shader writes alpha after `ApplyStandardShader()` keeps its own `discard` with solid interiors and blended edges.
+
+- **Testing stacked equal-alpha cards:** `alloy.a2cmask 1` gives each triangle its own sample mask (diagnostic/testing toggle, not a player setting).
+- **Performance note:** coverage pixels shade outside the deferred lighting pass, so using `NWN_ALPHA_MODE 2` on whole tree canopies is expensive.
+
+## Extra material texture slots (`texture7`–`texture10`)
+
+`texture7`–`texture10` are the engine's last four material stages. Alloy's built-in shading ignores them, but custom shader pairs (`customShaderVS` / `customShaderFS`) can sample them as `texUnit7`–`texUnit10` with `texture7Bound`–`texture10Bound` flags (delivered via bindless handles). `texture11` remains dedicated to AO/ORM.
+
 ## Fluid & river flow
 
-When Alloy's [Fluid Simulation](fluid-simulation.md) (`water.fluid`) is enabled, water materials can opt into flowing rivers, rapids, calm pools, or forced ocean swells using `cx_fluid_*` parameters and an optional `texture12` RG flowmap:
+When Alloy's [Fluid Simulation](fluid-simulation.md) (`water.fluid`) is enabled, water materials can opt into flowing rivers, rapids, calm pools, forced ocean swells, or thick viscous liquids (blood, tar, mud) using `cx_fluid_*` parameters and an optional `texture12` RG flowmap:
 
 ```text
 parameter float cx_fluid_flow 0.65 -0.75 1.15
@@ -94,11 +148,27 @@ parameter int cx_fluid_flow_space 0
 parameter int cx_fluid_mode 0
 parameter float cx_fluid_turbulence 0.55
 parameter float cx_fluid_foam 0.75
+parameter float cx_fluid_viscosity 0.0
+parameter float cx_fluid_thickness 0.0
+parameter float cx_fluid_clarity 1.0
+parameter float cx_fluid_texture 0.0
 ```
 
-See [Fluid Simulation — Opt-in river and flow materials](fluid-simulation.md#opt-in-river-and-flow-materials-mtr) for the full parameter reference, flow spaces (`channel`, `local`, `world`, `uv`), and `texture12` flowmap layout.
+A material does not need to be water in vanilla NWN:EE for this. On a stock-shader material any `cx_fluid_*` parameter makes CX draw it as a fluid surface; on a material with its own `customshaderVS`/`customshaderFS`, add `parameter int cx_fluid_surface 1`. Vanilla ignores these lines and keeps drawing the material as it was. `cx_fluid_texture` (or `cx_fluid_thickness`) makes the fluid's body that material's own diffuse texture rather than a water-coloured tint. These lines shape a fluid surface but do not switch the simulation on: that is `water.fluid`, from the player, an area variable, or a server. See [Fluid surfaces that are not water in vanilla](fluid-simulation.md#fluid-surfaces-that-are-not-water-in-vanilla).
 
-For the full materials specification — including examples and how every parameter interacts with stock `.mtr` texture slots — see [`docs/spec/materials.md`](https://github.com/nwncxee/cx/blob/main/docs/spec/materials.md).
+See [Fluid Simulation — Per-body water overrides (`cx_water.2da`)](fluid-simulation.md#per-body-water-overrides-cx_water2da-preferred) to tune individual rivers, ponds, and pools separately when they share a `.mtr`, and [Opt-in river and flow materials](fluid-simulation.md#opt-in-river-and-flow-materials-mtr-fallback) for the `.mtr` fallback parameter reference, flow spaces (`channel`, `local`, `world`, `uv`), and `texture12` flowmap layout.
+
+!!! note "Looking for wave buoyancy?"
+    Wave buoyancy is never configured in `.mtr` files — so objects sharing a texture can float or stay pinned independently. Use per-instance `SetMaterialShaderUniformInt/Vec4(oObj, "cx", "CxBuoyancy", ...)` (dynamic objects), `placeables.2da` `CxBuoyancy` (`ModelName` + `LowGore`, static & dynamic), or `cx_water.2da` `Buoyancy` (per water body). See [Fluid Simulation — Wave buoyancy and floating placeables](fluid-simulation.md#wave-buoyancy-and-floating-placeables-cxbuoyancy-placeables2da-cx_water2da).
+
+## Comparing materials in-game
+
+With chat commands enabled (`general.commands`), these commands help verify `.mtr` behavior side by side:
+
+- `/light brdf 0` / `/light brdf 1` — toggle modern PBR shading off (exact stock shading, ignoring `Cx*` lines) vs on.
+- `/light ambientdir` — control how strongly ambient light takes direction from the scene.
+- `/light specaa` — toggle specular highlight smoothing.
+- `/ao map 0` / `/alloy viz 54` — disable or visualize the `texture11` AO channel directly.
 
 For map values, texture compression, model compilation and the faults that recur, see the [PBR & Asset Standard](pbr-asset-standard.md).
 

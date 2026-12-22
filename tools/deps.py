@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """CX-57: the pinned audio runtime, and FSR's SDK source, fetched once and checked by sha256. The pins are in
-tools/deps.json, which flake.nix reads too.
+tools/deps.json, which default.nix reads too.
 
     tools/deps.py <name> <dest>
 
@@ -8,7 +8,7 @@ Unpacks the named archive's wanted members under <dest> (idempotent: a stamp fil
 The archives cache in $CX_DEPS_CACHE (default ~/.cache/cx-deps), so a clean build does not re-download 180 MB.
 
   openal-src   OpenAL Soft 1.25.2 source (LGPL-2.1): the Linux libopenal.so.1 is built from it, and its AL
-               headers (efx-presets.h included) are what native/cxaudio.c compiles against on both OSes.
+               headers (efx-presets.h included) are what cx_host's sound_core mirrors.
   openal-win   the upstream Win64 soft_oal.dll of the same release, shipped as cx_openal.dll.
   steamaudio   Steam Audio 4.8.1 (Apache-2.0): libphonon.so / phonon.dll only -- the headers are vendored in
                third_party/steamaudio.

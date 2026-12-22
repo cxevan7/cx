@@ -2,7 +2,7 @@
 #define CX_WX_TRACK
 // Footprints on snow, sand, dirt, mud, and CxFootprints-forced surfaces (Weather.Tracks): one world-tiling RGBA32F
 // texture the CPU stamps at each real foot contact.
-//   x = depth 0..1
+//   x = depth 0..1 (or -1.0 for a 1-texel sentinel halo around stamped prints so CxTrack can early-out in 1 fetch)
 //   y = when it was pressed (uWxRun.z's clock)
 //   z = packed integer tag: (tileX + 512) | ((tileY + 512) << 10) | (kind << 20)
 //       kind: 0 = weather snow, 1 = terrain snow, 2 = sand, 3 = dirt, 4 = mud
@@ -37,10 +37,8 @@ const float CX_WX_TRACK_DENT = 0.075;
 const float CX_WX_TRACK_DARK = 0.26;
 
 // zTest false reads every print whatever its height: the snow layer stands over the ground the print was pressed on
-float CxTrackTexelAt(ivec2 g, bool zTest, float worldZ, inout float bestDepth, inout int bestKind)
+float CxTrackEval(vec4 t, ivec2 tile, bool zTest, float worldZ, inout float bestDepth, inout int bestKind)
 {
-    ivec2 tile = ivec2(floor(vec2(g) / float(CX_TRACK_SIZE)));
-    vec4 t = texelFetch(uWxTrack, g - tile * CX_TRACK_SIZE, 0);
     if (t.x <= 0.0) return 0.0;
     int tag = int(t.z);
     int tx = (tag & CX_TRACK_TILE_MASK) - CX_TRACK_TILE_BIAS;
@@ -56,12 +54,18 @@ float CxTrackTexelAt(ivec2 g, bool zTest, float worldZ, inout float bestDepth, i
     return d;
 }
 
+float CxTrackTexelAt(ivec2 g, bool zTest, float worldZ, inout float bestDepth, inout int bestKind)
+{
+    ivec2 tile = ivec2(floor(vec2(g) / float(CX_TRACK_SIZE)));
+    return CxTrackEval(texelFetch(uWxTrack, g - tile * CX_TRACK_SIZE, 0), tile, zTest, worldZ, bestDepth, bestKind);
+}
+
 float CxTrackTexel(ivec2 g, float worldZ, inout float bestDepth, inout int bestKind)
 {
     return CxTrackTexelAt(g, true, worldZ, bestDepth, bestKind);
 }
 
-/// Any print's depth at texel g, whatever its height or kind.
+/// Any print's depth at texel g, whatever its height or kind (0 on the sentinel halo).
 float CxTrackTexel(ivec2 g)
 {
     float best = 0.0;
@@ -69,34 +73,52 @@ float CxTrackTexel(ivec2 g)
     return CxTrackTexelAt(g, false, 0.0, best, kind);
 }
 
-/// x = the print's depth at this point (0..1), yz = its gradient per metre, pointing into the print. A cubic B-spline
-/// over the 4x4 texels around the point, by hand -- the tile tags must be compared per texel, never filtered -- so
-/// the depth and its gradient are smooth across texel edges and a print's walls show no texel steps.
-/// kind = the surface kind of the deepest contributing texel; zTest false reads prints at any height.
+vec2 CxTrackRow(ivec2 c, int oy, bool zTest, float worldZ, vec3 wx, vec3 dwx, inout float bestD, inout int kind)
+{
+    vec3 r = vec3(CxTrackTexelAt(c + ivec2(-1, oy), zTest, worldZ, bestD, kind),
+                  CxTrackTexelAt(c + ivec2( 0, oy), zTest, worldZ, bestD, kind),
+                  CxTrackTexelAt(c + ivec2( 1, oy), zTest, worldZ, bestD, kind));
+    return vec2(dot(wx, r), dot(dwx, r));
+}
+
+/// x = the print's depth at this point (0..1), yz = its gradient per metre pointing into the print;
+/// kind = the surface kind of the deepest contributing texel. 3x3 quadratic B-spline by hand -- tile tags and heights
+/// must be compared per texel, never hardware-filtered -- giving C1-continuous depth and normal gradients with zero ringing.
+/// zTest false reads prints at any height.
 vec3 CxTrackAt(vec3 p, bool zTest, out int kind)
 {
     kind = CX_TRACK_WEATHER_SNOW;
     if (uWxRun.w <= 0.0 || p.x < uTrackBounds.x || p.y < uTrackBounds.y || p.x > uTrackBounds.z || p.y > uTrackBounds.w)
         return vec3(0.0);
     const float tpm = float(CX_TRACK_SIZE) / CX_TRACK_PERIOD_M;
-    vec2 g = p.xy * tpm - 0.5;
-    ivec2 i = ivec2(floor(g));
-    vec2 f = g - vec2(i), f2 = f * f, f3 = f2 * f;
+    vec2 u = p.xy * tpm;
+    ivec2 c = ivec2(floor(u));
+#ifdef CX_WX_TRACK
+    ivec2 cTile = ivec2(floor(vec2(c) / float(CX_TRACK_SIZE)));
+    vec4 tc = texelFetch(uWxTrack, c - cTile * CX_TRACK_SIZE, 0);
+    if (tc.x == 0.0) return vec3(0.0);
+#endif
+    vec2 f = u - vec2(c) - 0.5;
+    vec2 fm = 0.5 - f;
+    vec2 fp = 0.5 + f;
+    vec3 wx  = vec3(0.5 * fm.x * fm.x, 0.75 - f.x * f.x, 0.5 * fp.x * fp.x);
+    vec3 wy  = vec3(0.5 * fm.y * fm.y, 0.75 - f.y * f.y, 0.5 * fp.y * fp.y);
+    vec3 dwx = vec3(-fm.x, -2.0 * f.x, fp.x);
+    vec3 dwy = vec3(-fm.y, -2.0 * f.y, fp.y);
     float bestD = 0.0;
-    vec4 wx = vec4(1.0 - 3.0 * f.x + 3.0 * f2.x - f3.x, 4.0 - 6.0 * f2.x + 3.0 * f3.x,
-                   1.0 + 3.0 * f.x + 3.0 * f2.x - 3.0 * f3.x, f3.x) / 6.0;
-    vec4 wy = vec4(1.0 - 3.0 * f.y + 3.0 * f2.y - f3.y, 4.0 - 6.0 * f2.y + 3.0 * f3.y,
-                   1.0 + 3.0 * f.y + 3.0 * f2.y - 3.0 * f3.y, f3.y) / 6.0;
-    vec4 dx = vec4(-1.0 + 2.0 * f.x - f2.x, -4.0 * f.x + 3.0 * f2.x, 1.0 + 2.0 * f.x - 3.0 * f2.x, f2.x) * 0.5;
-    vec4 dy = vec4(-1.0 + 2.0 * f.y - f2.y, -4.0 * f.y + 3.0 * f2.y, 1.0 + 2.0 * f.y - 3.0 * f2.y, f2.y) * 0.5;
-    vec3 r = vec3(0.0);
-    for (int y = 0; y < 4; y++)
-    for (int x = 0; x < 4; x++)
-    {
-        float v = CxTrackTexelAt(i + ivec2(x - 1, y - 1), zTest, p.z, bestD, kind);
-        r += v * vec3(wx[x] * wy[y], dx[x] * wy[y] * tpm, wx[x] * dy[y] * tpm);
-    }
-    return r;
+    vec2 r0 = CxTrackRow(c, -1, zTest, p.z, wx, dwx, bestD, kind);
+#ifdef CX_WX_TRACK
+    vec3 r1v = vec3(CxTrackTexelAt(c + ivec2(-1, 0), zTest, p.z, bestD, kind),
+                    CxTrackEval(tc, cTile, zTest, p.z, bestD, kind),
+                    CxTrackTexelAt(c + ivec2( 1, 0), zTest, p.z, bestD, kind));
+    vec2 r1 = vec2(dot(wx, r1v), dot(dwx, r1v));
+#else
+    vec2 r1 = CxTrackRow(c,  0, zTest, p.z, wx, dwx, bestD, kind);
+#endif
+    vec2 r2 = CxTrackRow(c,  1, zTest, p.z, wx, dwx, bestD, kind);
+    vec3 rv = vec3(r0.x, r1.x, r2.x);
+    vec3 rx = vec3(r0.y, r1.y, r2.y);
+    return vec3(dot(wy, rv), dot(wy, rx) * tpm, dot(dwy, rv) * tpm);
 }
 
 /// Prints within CX_TRACK_Z_TOL of world point p.

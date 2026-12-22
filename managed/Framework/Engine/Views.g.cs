@@ -18,6 +18,7 @@ global using unsafe ChatPromptCtorFn = delegate* unmanaged<nint, nint>;
 global using unsafe ChatWindowDoSplitScreenFn = delegate* unmanaged<nint, int, void>;
 global using unsafe GuiPanelDeactivateFn = delegate* unmanaged<nint, int, void>;
 global using unsafe GuiPanelHideFn = delegate* unmanaged<nint, void>;
+global using unsafe GuiPanelUnHideFn = delegate* unmanaged<nint, void>;
 global using unsafe QuickChatActivateFn = delegate* unmanaged<nint, void>;
 global using unsafe QuickChatUnHideFn = delegate* unmanaged<nint, void>;
 global using unsafe QuickChatMouseSelectFn = delegate* unmanaged<nint, int, void>;
@@ -41,7 +42,6 @@ global using unsafe SendDeviceAdvertisePropertyFn = delegate* unmanaged<nint, ni
 global using unsafe SendAreaLoadedFn = delegate* unmanaged<nint, void>;
 global using unsafe AreaSetTileFn = delegate* unmanaged<nint, nint, int, int, int, void>;
 global using unsafe StartLoadBarFn = delegate* unmanaged<nint, int, nint, int, nint>;
-global using unsafe LoadscreenUpdateFn = delegate* unmanaged<nint, float, int>;
 global using unsafe AppendToChatBufferFn = delegate* unmanaged<nint, nint, long>;
 global using unsafe ChatWindowSetFilterFn = delegate* unmanaged<nint, long>;
 global using unsafe ChatWindowShowFn = delegate* unmanaged<nint, long>;
@@ -61,6 +61,9 @@ global using unsafe SendChatShoutFn = delegate* unmanaged<nint, nint, void>;
 global using unsafe SendChatWhisperFn = delegate* unmanaged<nint, nint, void>;
 global using unsafe SendChatTellFn = delegate* unmanaged<nint, nint, nint, void>;
 global using unsafe SendChatTellIdFn = delegate* unmanaged<nint, uint, nint, void>;
+global using unsafe AddFeedbackMessageFn = delegate* unmanaged<nint, int, nint, nint, void>;
+global using unsafe SendPartyActionFn = delegate* unmanaged<nint, uint, int, void>;
+global using unsafe GetDebugModeFn = delegate* unmanaged<nint, int>;
 global using unsafe SendChatPartyFn = delegate* unmanaged<nint, nint, void>;
 global using unsafe SendChatDMFn = delegate* unmanaged<nint, nint, void>;
 global using unsafe FuncInterpFn = delegate* unmanaged<byte*, byte*>;
@@ -86,8 +89,10 @@ global using unsafe SdlGetScancodeFromKeyFn = delegate* unmanaged<int, int>;
 global using unsafe WalkPlayerToPointFn = delegate* unmanaged<nint, float, float, float, int, uint, int, int>;
 global using unsafe FeedbackHitCheckHostileFn = delegate* unmanaged<nint, nint*, nint, int*, int, int>;
 global using unsafe FeedbackHitCheckNonHostileFn = delegate* unmanaged<nint, nint*, nint, int*, int, int>;
+global using unsafe SetHitcheckIgnoreListFn = delegate* unmanaged<nint, nint, void>;
 global using unsafe SdlGetModStateFn = delegate* unmanaged<int>;
 global using unsafe SdlGetKeyboardFocusFn = delegate* unmanaged<nint>;
+global using unsafe SdlShowSimpleMessageBoxFn = delegate* unmanaged<uint, byte*, byte*, nint, int>;
 global using unsafe SdlGetMouseStateFn = delegate* unmanaged<int*, int*, uint>;
 global using unsafe SdlCaptureMouseFn = delegate* unmanaged<int, int>;
 global using unsafe SdlSetWindowSizeFn = delegate* unmanaged<nint, int, int, void>;
@@ -130,6 +135,13 @@ global using unsafe GuiManShowTooltipTextFn = delegate* unmanaged<nint, nint, in
 global using unsafe GuiManHideTooltipTextFn = delegate* unmanaged<nint, void>;
 global using unsafe GuiManHandleKeyPressFn = delegate* unmanaged<nint, int, int>;
 global using unsafe GuiManHandleMouseMoveFn = delegate* unmanaged<nint, int, int, void>;
+global using unsafe GuiManHandleLMouseDownFn = delegate* unmanaged<nint, int, int>;
+global using unsafe GuiManHandleLMouseUpFn = delegate* unmanaged<nint, void>;
+global using unsafe GuiManReleaseMouseFn = delegate* unmanaged<nint, nint, void>;
+global using unsafe GuiDragBarHandleLMouseDownFn = delegate* unmanaged<nint, void>;
+global using unsafe GuiDragBarHandleMouseMoveCapturedFn = delegate* unmanaged<nint, int, int, void>;
+global using unsafe GuiDragBarHandleLMouseUpFn = delegate* unmanaged<nint, void>;
+global using unsafe GuiObjectHandleLMouseDownFn = delegate* unmanaged<nint, void>;
 global using unsafe GuiManRefreshMouseModelFn = delegate* unmanaged<nint, void>;
 global using unsafe GuiEditHandleLMouseDownFn = delegate* unmanaged<nint, void>;
 global using unsafe GuiEditSetFocusFn = delegate* unmanaged<nint, void>;
@@ -202,6 +214,7 @@ global using unsafe ComputeStaticLightingFn = delegate* unmanaged<nint, void>;
 global using unsafe RenderDrawBucketFn = delegate* unmanaged<nint, int, void>;
 global using unsafe GlRenderVertexDataFn = delegate* unmanaged<nint, uint, uint, uint, uint, void>;
 global using unsafe GlRenderVertexStreamDataFn = delegate* unmanaged<nint, uint, uint, uint, void>;
+global using unsafe LightManagerGetLensFlareLightsFn = delegate* unmanaged<nint, nint>;
 global using unsafe AurPartTriggerCreateFn = delegate* unmanaged<nint, nint, int, int, nint, nint, nint>;
 global using unsafe AurPartTriggerDeleteFn = delegate* unmanaged<nint, nint, void>;
 global using unsafe AurPartTriggerReleaseMemoryFn = delegate* unmanaged<nint, void>;
@@ -394,6 +407,7 @@ global using unsafe AuroraReleaseResourceFn = delegate* unmanaged<nint, void>;
 global using unsafe FindAnimationFn = delegate* unmanaged<nint, byte*, nint>;
 global using unsafe FindAnimScaleFn = delegate* unmanaged<nint, nint, float>;
 global using unsafe BinaryFindModelFn = delegate* unmanaged<byte*, nint>;
+global using unsafe ExoLogEmitStartupInfoFn = delegate* unmanaged<void>;
 global using unsafe TileSetGetTileDataFn = delegate* unmanaged<nint, int, nint>;
 global using unsafe RadialActivateInternalFn = delegate* unmanaged<nint, void>;
 global using unsafe RadialCreateSubMenuFn = delegate* unmanaged<nint, int, int>;
@@ -404,6 +418,7 @@ global using unsafe SendSpellMemorizeFn = delegate* unmanaged<nint, byte, uint, 
 global using unsafe SendSpellUnmemorizeFn = delegate* unmanaged<nint, byte, byte, byte, void>;
 global using unsafe PerformCastSpellFn = delegate* unmanaged<nint, uint, uint, CX.Engine.VectorArg, byte, byte, byte, int, void>;
 global using unsafe PerformCastSlaFn = delegate* unmanaged<nint, uint, byte, uint, CX.Engine.VectorArg, void>;
+global using unsafe PerformFeatFn = delegate* unmanaged<nint, int, uint, nint, void>;
 global using unsafe RulesMetaMagicCostFn = delegate* unmanaged<nint, byte, byte>;
 global using unsafe RulesGetFeatFn = delegate* unmanaged<nint, ushort, nint>;
 global using unsafe SpellGetLevelFn = delegate* unmanaged<nint, byte, byte>;
@@ -514,6 +529,12 @@ global using unsafe SendInvRepositoryMoveFn = delegate* unmanaged<nint, uint, by
 global using unsafe SendStoreRequestSellFn = delegate* unmanaged<nint, uint, void>;
 global using unsafe SendStoreRequestBuyFn = delegate* unmanaged<nint, uint, byte, byte, uint, void>;
 global using unsafe StoreMouseoverInventoryItemFn = delegate* unmanaged<nint, uint, void>;
+global using unsafe GetWorldStoreFn = delegate* unmanaged<nint, nint>;
+global using unsafe GetOtherInventoryPanelFn = delegate* unmanaged<nint, nint>;
+global using unsafe StoreIsRestrictedBuyItemFn = delegate* unmanaged<nint, int, int>;
+global using unsafe StoreBoxSingleClickFn = delegate* unmanaged<nint, nint, int>;
+global using unsafe MultiInvboxLMouseUpFn = delegate* unmanaged<nint, void>;
+global using unsafe DragSourceCancelDragFn = delegate* unmanaged<nint, void>;
 global using unsafe SendInvDropFn = delegate* unmanaged<nint, uint, float, float, float, void>;
 global using unsafe SendGuiInvStatusFn = delegate* unmanaged<nint, int, uint, void>;
 global using unsafe SendGuiInvSelectPanelFn = delegate* unmanaged<nint, byte, int, void>;
@@ -521,12 +542,11 @@ global using unsafe SendInputUseObjectFn = delegate* unmanaged<nint, uint, int, 
 global using unsafe SendInputSplitItemFn = delegate* unmanaged<nint, uint, int, void>;
 global using unsafe SendInputMergeItemFn = delegate* unmanaged<nint, uint, uint, void>;
 global using unsafe SendInputCancelActionFn = delegate* unmanaged<nint, ushort, ushort, void>;
+global using unsafe ActionQueueAddActionFn = delegate* unmanaged<nint, ushort, ushort, uint, CX.Engine.VectorArg, nint, void>;
 global using unsafe DoorToggleStateFn = delegate* unmanaged<nint, void>;
 global using unsafe SendInputAttackFn = delegate* unmanaged<nint, uint, void>;
 global using unsafe PartyMemberPortraitClickFn = delegate* unmanaged<nint, void>;
 global using unsafe GuiInGameToggleMapFn = delegate* unmanaged<nint, void>;
-global using unsafe GuiInGameDisableGuiPanelFn = delegate* unmanaged<nint, int, uint, void>;
-global using unsafe GuiInGameEnableGuiPanelFn = delegate* unmanaged<nint, int, int, uint, void>;
 global using unsafe GuiInGamePopUpGuiPanelFn = delegate* unmanaged<nint, int, void>;
 global using unsafe AreaRemoveMapPinFn = delegate* unmanaged<nint, uint, void>;
 global using unsafe NetLayerGetGameMasterPermisionFn = delegate* unmanaged<nint, int>;
@@ -751,6 +771,17 @@ public readonly unsafe partial struct CActionTarget(IntPtr ptr)
     public ref IntPtr Allowed => ref *(IntPtr*)(Ptr + EngineLayout.ActionTargetAllowed);
     /// <inheritdoc cref="EngineLayout.ActionTargetAllowedCount"/>
     public ref int AllowedCount => ref *(int*)(Ptr + EngineLayout.ActionTargetAllowedCount);
+}
+
+/// <summary>Typed view of an engine <c>CAppManager*</c>.</summary>
+public readonly unsafe partial struct CAppManager(IntPtr ptr)
+{
+    /// <summary>The engine object.</summary>
+    public readonly IntPtr Ptr = ptr;
+    /// <summary>No object.</summary>
+    public bool IsNull => Ptr == IntPtr.Zero;
+    /// <inheritdoc cref="EngineLayout.AppManagerMultiplayerEnabled"/>
+    public ref int MultiplayerEnabled => ref *(int*)(Ptr + EngineLayout.AppManagerMultiplayerEnabled);
 }
 
 /// <summary>Typed view of an engine <c>CArmorIcon*</c>.</summary>
@@ -1225,10 +1256,14 @@ public readonly unsafe partial struct CClientExoApp(IntPtr ptr)
     public IntPtr GetNWCMessage() => EngineFn.GetNWCMessage(Ptr);
     /// <inheritdoc cref="SymbolMap.GetObjectName"/>
     public void GetObjectName(uint objId, IntPtr name) => EngineFn.GetObjectName(Ptr, objId, name);
+    /// <inheritdoc cref="SymbolMap.GetOtherInventoryPanel"/>
+    public CPanelInventory GetOtherInventoryPanel() => new CPanelInventory(EngineFn.GetOtherInventoryPanel(Ptr));
     /// <inheritdoc cref="SymbolMap.GetPlayerByCreatureName"/>
     public IntPtr GetPlayerByCreatureName(IntPtr name) => EngineFn.GetPlayerByCreatureName(Ptr, name);
     /// <inheritdoc cref="SymbolMap.GetPlayerByPlayerName"/>
     public IntPtr GetPlayerByPlayerName(IntPtr name) => EngineFn.GetPlayerByPlayerName(Ptr, name);
+    /// <inheritdoc cref="SymbolMap.GetWorldStore"/>
+    public CNWCStore GetWorldStore() => new CNWCStore(EngineFn.GetWorldStore(Ptr));
     /// <inheritdoc cref="EngineLayout.ExoAppInternal"/>
     public ref CClientExoAppInternal Internal => ref *(CClientExoAppInternal*)(Ptr + EngineLayout.ExoAppInternal);
     /// <inheritdoc cref="SymbolMap.OnGainFocus"/>
@@ -1294,6 +1329,8 @@ public readonly unsafe partial struct CClientExoAppInternal(IntPtr ptr)
     public ref CQuickChat QuickChat => ref *(CQuickChat*)(Ptr + EngineLayout.InternalQuickChat);
     /// <inheritdoc cref="EngineLayout.InternalReachedMainMenu"/>
     public ref int ReachedMainMenu => ref *(int*)(Ptr + EngineLayout.InternalReachedMainMenu);
+    /// <inheritdoc cref="SymbolMap.SetHitcheckIgnoreList"/>
+    public void SetHitcheckIgnoreList(IntPtr ignoreList) => EngineFn.SetHitcheckIgnoreList(Ptr, ignoreList);
     /// <inheritdoc cref="SymbolMap.UpdateDriveMode"/>
     public void UpdateDriveMode() => EngineFn.UpdateDriveMode(Ptr);
     /// <inheritdoc cref="SymbolMap.UpdateMouseCursorAppearance"/>
@@ -1803,8 +1840,6 @@ public readonly unsafe partial struct CGuiAreaLoadscreen(IntPtr ptr)
     public readonly IntPtr Ptr = ptr;
     /// <summary>No object.</summary>
     public bool IsNull => Ptr == IntPtr.Zero;
-    /// <inheritdoc cref="SymbolMap.LoadscreenUpdate"/>
-    public int LoadscreenUpdate(float dt) => EngineFn.LoadscreenUpdate(Ptr, dt);
     /// <inheritdoc cref="EngineLayout.LoadscreenStatusBar"/>
     public CGuiStatusBar StatusBar => new(Ptr + EngineLayout.LoadscreenStatusBar);
     /// <inheritdoc cref="EngineLayout.LoadscreenWaitingForPlayer"/>
@@ -1856,6 +1891,21 @@ public readonly unsafe partial struct CGuiContainer(IntPtr ptr)
     public ref int Rows => ref *(int*)(Ptr + EngineLayout.ContainerRows);
 }
 
+/// <summary>Typed view of an engine <c>CGuiDragBar*</c>.</summary>
+public readonly unsafe partial struct CGuiDragBar(IntPtr ptr)
+{
+    /// <summary>The engine object.</summary>
+    public readonly IntPtr Ptr = ptr;
+    /// <summary>No object.</summary>
+    public bool IsNull => Ptr == IntPtr.Zero;
+    /// <inheritdoc cref="EngineLayout.GuiDragBarOffsetX"/>
+    public ref float DragOffsetX => ref *(float*)(Ptr + EngineLayout.GuiDragBarOffsetX);
+    /// <inheritdoc cref="EngineLayout.GuiDragBarOffsetY"/>
+    public ref float DragOffsetY => ref *(float*)(Ptr + EngineLayout.GuiDragBarOffsetY);
+    /// <inheritdoc cref="EngineLayout.GuiDragBarDraggedModel"/>
+    public ref IntPtr DraggedModel => ref *(IntPtr*)(Ptr + EngineLayout.GuiDragBarDraggedModel);
+}
+
 /// <summary>Typed view of an engine <c>CGuiDragSource*</c>.</summary>
 public readonly unsafe partial struct CGuiDragSource(IntPtr ptr)
 {
@@ -1863,6 +1913,8 @@ public readonly unsafe partial struct CGuiDragSource(IntPtr ptr)
     public readonly IntPtr Ptr = ptr;
     /// <summary>No object.</summary>
     public bool IsNull => Ptr == IntPtr.Zero;
+    /// <inheritdoc cref="SymbolMap.DragSourceCancelDrag"/>
+    public void DragSourceCancelDrag() => EngineFn.DragSourceCancelDrag(Ptr);
     /// <inheritdoc cref="EngineLayout.DragSourceLive"/>
     public ref int Dragging => ref *(int*)(Ptr + EngineLayout.DragSourceLive);
     /// <inheritdoc cref="EngineLayout.DragMoveSlot"/>
@@ -1922,12 +1974,10 @@ public readonly unsafe partial struct CGuiInGame(IntPtr ptr)
     public void CloseDialog() => EngineFn.CloseDialog(Ptr);
     /// <inheritdoc cref="EngineLayout.InGameGuiDialog"/>
     public ref IntPtr Dialog => ref *(IntPtr*)(Ptr + EngineLayout.InGameGuiDialog);
+    /// <inheritdoc cref="EngineLayout.GuiInGameDisabledPanels"/>
+    public ref IntPtr DisabledPanels => ref *(IntPtr*)(Ptr + EngineLayout.GuiInGameDisabledPanels);
     /// <inheritdoc cref="EngineLayout.InGameGuiFadePanel"/>
     public ref CGuiPanel FadePanel => ref *(CGuiPanel*)(Ptr + EngineLayout.InGameGuiFadePanel);
-    /// <inheritdoc cref="SymbolMap.GuiInGameDisableGuiPanel"/>
-    public void GuiInGameDisableGuiPanel(int panel, uint target) => EngineFn.GuiInGameDisableGuiPanel(Ptr, panel, target);
-    /// <inheritdoc cref="SymbolMap.GuiInGameEnableGuiPanel"/>
-    public void GuiInGameEnableGuiPanel(int panel, int clear, uint target) => EngineFn.GuiInGameEnableGuiPanel(Ptr, panel, clear, target);
     /// <inheritdoc cref="SymbolMap.GuiInGamePopUpGuiPanel"/>
     public void GuiInGamePopUpGuiPanel(int panel) => EngineFn.GuiInGamePopUpGuiPanel(Ptr, panel);
     /// <inheritdoc cref="SymbolMap.GuiInGameToggleMap"/>
@@ -1946,10 +1996,14 @@ public readonly unsafe partial struct CGuiInGame(IntPtr ptr)
     public ref IntPtr OptionsPanel => ref *(IntPtr*)(Ptr + EngineLayout.InGameGuiOptionsPanel);
     /// <inheritdoc cref="EngineLayout.GuiInGamePartyBar"/>
     public ref CPanelPartyBar PartyBarPanel => ref *(CPanelPartyBar*)(Ptr + EngineLayout.GuiInGamePartyBar);
+    /// <inheritdoc cref="EngineLayout.GuiInGamePlayerStateBar"/>
+    public ref CPanelPlayerStateBar PlayerStateBar => ref *(CPanelPlayerStateBar*)(Ptr + EngineLayout.GuiInGamePlayerStateBar);
     /// <inheritdoc cref="SymbolMap.PrepChatPromptForTell"/>
     public void PrepChatPromptForTell(IntPtr player) => EngineFn.PrepChatPromptForTell(Ptr, player);
     /// <inheritdoc cref="EngineLayout.InGameGuiQuickbar"/>
     public ref IntPtr Quickbar => ref *(IntPtr*)(Ptr + EngineLayout.InGameGuiQuickbar);
+    /// <inheritdoc cref="EngineLayout.GuiInGameServerPopup"/>
+    public ref int ServerPopup => ref *(int*)(Ptr + EngineLayout.GuiInGameServerPopup);
     /// <inheritdoc cref="SymbolMap.SetFocusChatPrompt"/>
     public void SetFocusChatPrompt() => EngineFn.SetFocusChatPrompt(Ptr);
     /// <inheritdoc cref="SymbolMap.ShowChatPrompt"/>
@@ -2064,12 +2118,16 @@ public readonly unsafe partial struct CGuiMan(IntPtr ptr)
     public readonly IntPtr Ptr = ptr;
     /// <summary>No object.</summary>
     public bool IsNull => Ptr == IntPtr.Zero;
+    /// <inheritdoc cref="EngineLayout.GuiManActivePanels"/>
+    public ref IntPtr ActivePanels => ref *(IntPtr*)(Ptr + EngineLayout.GuiManActivePanels);
     /// <inheritdoc cref="EngineLayout.GuiManDoubleClick"/>
     public ref int DoubleClick => ref *(int*)(Ptr + EngineLayout.GuiManDoubleClick);
     /// <inheritdoc cref="SymbolMap.GuiManHideTooltipText"/>
     public void GuiManHideTooltipText() => EngineFn.GuiManHideTooltipText(Ptr);
     /// <inheritdoc cref="SymbolMap.GuiManRefreshMouseModel"/>
     public void GuiManRefreshMouseModel() => EngineFn.GuiManRefreshMouseModel(Ptr);
+    /// <inheritdoc cref="SymbolMap.GuiManReleaseMouse"/>
+    public void GuiManReleaseMouse(IntPtr obj) => EngineFn.GuiManReleaseMouse(Ptr, obj);
     /// <inheritdoc cref="SymbolMap.GuiObjectHitCheck"/>
     public IntPtr GuiObjectHitCheck(int x, int y, int fresh, int mask) => EngineFn.GuiObjectHitCheck(Ptr, x, y, fresh, mask);
     /// <inheritdoc cref="SymbolMap.GuiUpdateAndRender"/>
@@ -2086,10 +2144,20 @@ public readonly unsafe partial struct CGuiMan(IntPtr ptr)
     public ref int ModalCount => ref *(int*)(Ptr + EngineLayout.GuiManModalCount);
     /// <inheritdoc cref="EngineLayout.GuiManCapture"/>
     public ref IntPtr MouseCapture => ref *(IntPtr*)(Ptr + EngineLayout.GuiManCapture);
+    /// <inheritdoc cref="EngineLayout.GuiManMouseModel"/>
+    public ref IntPtr MouseModel => ref *(IntPtr*)(Ptr + EngineLayout.GuiManMouseModel);
+    /// <inheritdoc cref="EngineLayout.GuiManMouseOverlaySceneView"/>
+    public ref IntPtr MouseOverlaySceneView => ref *(IntPtr*)(Ptr + EngineLayout.GuiManMouseOverlaySceneView);
     /// <inheritdoc cref="EngineLayout.GuiManMouseX"/>
     public ref int MouseX => ref *(int*)(Ptr + EngineLayout.GuiManMouseX);
     /// <inheritdoc cref="EngineLayout.GuiManMouseY"/>
     public ref int MouseY => ref *(int*)(Ptr + EngineLayout.GuiManMouseY);
+    /// <inheritdoc cref="EngineLayout.GuiManOverlaySceneView"/>
+    public ref IntPtr OverlaySceneView => ref *(IntPtr*)(Ptr + EngineLayout.GuiManOverlaySceneView);
+    /// <inheritdoc cref="EngineLayout.GuiManSceneViewCount"/>
+    public ref int SceneViewCount => ref *(int*)(Ptr + EngineLayout.GuiManSceneViewCount);
+    /// <inheritdoc cref="EngineLayout.GuiManSceneViews"/>
+    public ref IntPtr SceneViews => ref *(IntPtr*)(Ptr + EngineLayout.GuiManSceneViews);
     /// <inheritdoc cref="EngineLayout.GuiManTipBubble"/>
     public ref IntPtr TooltipBubble => ref *(IntPtr*)(Ptr + EngineLayout.GuiManTipBubble);
     /// <inheritdoc cref="EngineLayout.GuiManTipObject"/>
@@ -2122,14 +2190,24 @@ public readonly unsafe partial struct CGuiObject(IntPtr ptr)
     public readonly IntPtr Ptr = ptr;
     /// <summary>No object.</summary>
     public bool IsNull => Ptr == IntPtr.Zero;
+    /// <inheritdoc cref="EngineLayout.GuiObjectAsGuiPanelSlot"/>
+    public IntPtr AsGuiPanel() => ((delegate* unmanaged<IntPtr, IntPtr>)AsGuiPanelFn)(Ptr);
+    /// <inheritdoc cref="EngineLayout.GuiObjectAsGuiPanelSlot"/>
+    public IntPtr AsGuiPanelFn => *(IntPtr*)(*(IntPtr*)Ptr + EngineLayout.GuiObjectAsGuiPanelSlot);
     /// <inheritdoc cref="EngineLayout.GuiObjectFlags"/>
     public ref uint Flags => ref *(uint*)(Ptr + EngineLayout.GuiObjectFlags);
     /// <inheritdoc cref="EngineLayout.GuiObjTypeSlot"/>
     public int GetGuiObjType() => ((delegate* unmanaged<IntPtr, int>)GetGuiObjTypeFn)(Ptr);
     /// <inheritdoc cref="EngineLayout.GuiObjTypeSlot"/>
     public IntPtr GetGuiObjTypeFn => *(IntPtr*)(*(IntPtr*)Ptr + EngineLayout.GuiObjTypeSlot);
+    /// <inheritdoc cref="EngineLayout.GuiObjectHandleLMouseDownSlot"/>
+    public IntPtr HandleLMouseDownFn => *(IntPtr*)(*(IntPtr*)Ptr + EngineLayout.GuiObjectHandleLMouseDownSlot);
+    /// <inheritdoc cref="EngineLayout.GuiObjectId"/>
+    public ref uint Id => ref *(uint*)(Ptr + EngineLayout.GuiObjectId);
     /// <inheritdoc cref="EngineLayout.GuiObjectModel"/>
     public ref IntPtr Model => ref *(IntPtr*)(Ptr + EngineLayout.GuiObjectModel);
+    /// <inheritdoc cref="EngineLayout.GuiObjectParent"/>
+    public ref IntPtr Parent => ref *(IntPtr*)(Ptr + EngineLayout.GuiObjectParent);
 }
 
 /// <summary>Typed view of an engine <c>CGuiPanel*</c>.</summary>
@@ -2139,14 +2217,24 @@ public readonly unsafe partial struct CGuiPanel(IntPtr ptr)
     public readonly IntPtr Ptr = ptr;
     /// <summary>No object.</summary>
     public bool IsNull => Ptr == IntPtr.Zero;
+    /// <inheritdoc cref="EngineLayout.GuiPanelActive"/>
+    public ref IntPtr ActiveNode => ref *(IntPtr*)(Ptr + EngineLayout.GuiPanelActive);
     /// <inheritdoc cref="EngineLayout.GuiPanelCloseCallback"/>
     public CGuiCallback CloseCallback => new(Ptr + EngineLayout.GuiPanelCloseCallback);
     /// <inheritdoc cref="SymbolMap.GuiPanelDeactivate"/>
     public void GuiPanelDeactivate(int arg) => EngineFn.GuiPanelDeactivate(Ptr, arg);
     /// <inheritdoc cref="SymbolMap.GuiPanelHide"/>
     public void GuiPanelHide() => EngineFn.GuiPanelHide(Ptr);
+    /// <inheritdoc cref="SymbolMap.GuiPanelUnHide"/>
+    public void GuiPanelUnHide() => EngineFn.GuiPanelUnHide(Ptr);
     /// <inheritdoc cref="SymbolMap.GuiPanelUnToggleOff"/>
     public void GuiPanelUnToggleOff() => EngineFn.GuiPanelUnToggleOff(Ptr);
+    /// <inheritdoc cref="EngineLayout.GuiPanelPanelEventCount"/>
+    public ref int PanelEventCount => ref *(int*)(Ptr + EngineLayout.GuiPanelPanelEventCount);
+    /// <inheritdoc cref="EngineLayout.GuiPanelPanelEventObjects"/>
+    public ref IntPtr PanelEventObjects => ref *(IntPtr*)(Ptr + EngineLayout.GuiPanelPanelEventObjects);
+    /// <inheritdoc cref="EngineLayout.GuiPanelSceneView"/>
+    public ref IntPtr SceneView => ref *(IntPtr*)(Ptr + EngineLayout.GuiPanelSceneView);
     /// <inheritdoc cref="SymbolMap.SetPositionScreen"/>
     public void SetPositionScreen(int x, int y) => EngineFn.SetPositionScreen(Ptr, x, y);
     /// <inheritdoc cref="EngineLayout.GuiPanelState"/>
@@ -2580,6 +2668,8 @@ public readonly unsafe partial struct CNWCCreature(IntPtr ptr)
     public void PerformCastSla(uint spellId, byte casterLevel, uint targetOid, VectorArg pos) => EngineFn.PerformCastSla(Ptr, spellId, casterLevel, targetOid, pos);
     /// <inheritdoc cref="SymbolMap.PerformCastSpell"/>
     public void PerformCastSpell(uint spellId, uint targetOid, VectorArg pos, byte classIdx, byte domainLevel, byte metaMagic, int spontaneous) => EngineFn.PerformCastSpell(Ptr, spellId, targetOid, pos, classIdx, domainLevel, metaMagic, spontaneous);
+    /// <inheritdoc cref="SymbolMap.PerformFeat"/>
+    public void PerformFeat(int feat, uint targetOid, IntPtr pos) => EngineFn.PerformFeat(Ptr, feat, targetOid, pos);
     /// <inheritdoc cref="EngineLayout.CreaturePlated"/>
     public ref int Plated => ref *(int*)(Ptr + EngineLayout.CreaturePlated);
     /// <inheritdoc cref="SymbolMap.PlayFootstep"/>
@@ -2592,6 +2682,8 @@ public readonly unsafe partial struct CNWCCreature(IntPtr ptr)
     public void SetPosition(VectorArg pos) => ((delegate* unmanaged<IntPtr, VectorArg, void>)SetPositionFn)(Ptr, pos);
     /// <inheritdoc cref="EngineLayout.CreatureSetPositionSlot"/>
     public IntPtr SetPositionFn => *(IntPtr*)(*(IntPtr*)Ptr + EngineLayout.CreatureSetPositionSlot);
+    /// <inheritdoc cref="EngineLayout.CreatureSlaList"/>
+    public ref CExoArrayListPtr SlaList => ref *(CExoArrayListPtr*)(Ptr + EngineLayout.CreatureSlaList);
     /// <inheritdoc cref="EngineLayout.CreatureSoftStep"/>
     public ref int SoftStep => ref *(int*)(Ptr + EngineLayout.CreatureSoftStep);
     /// <inheritdoc cref="SymbolMap.SpawnHitVisuals"/>
@@ -2635,6 +2727,10 @@ public readonly unsafe partial struct CNWCCreatureStats(IntPtr ptr)
     public ref byte Damage => ref *(byte*)(Ptr + EngineLayout.StatsDamage);
     /// <inheritdoc cref="EngineLayout.StatsDmVisible"/>
     public ref int DmVisible => ref *(int*)(Ptr + EngineLayout.StatsDmVisible);
+    /// <inheritdoc cref="EngineLayout.StatsFeatUsesCount"/>
+    public ref int FeatUsesCount => ref *(int*)(Ptr + EngineLayout.StatsFeatUsesCount);
+    /// <inheritdoc cref="EngineLayout.StatsFeatUsesPtr"/>
+    public ref IntPtr FeatUsesPtr => ref *(IntPtr*)(Ptr + EngineLayout.StatsFeatUsesPtr);
     /// <inheritdoc cref="EngineLayout.StatsFeatsCount"/>
     public ref int FeatsCount => ref *(int*)(Ptr + EngineLayout.StatsFeatsCount);
     /// <inheritdoc cref="EngineLayout.StatsFeatsPtr"/>
@@ -2726,6 +2822,8 @@ public readonly unsafe partial struct CNWCItem(IntPtr ptr)
     public ref int BaseItem => ref *(int*)(Ptr + EngineLayout.ItemBaseItem);
     /// <inheritdoc cref="EngineLayout.ItemColors"/>
     public Span<byte> Colors { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => new((void*)(Ptr + EngineLayout.ItemColors), 6); }
+    /// <inheritdoc cref="EngineLayout.ItemCost"/>
+    public ref uint Cost => ref *(uint*)(Ptr + EngineLayout.ItemCost);
     /// <inheritdoc cref="EngineLayout.ItemDeleteSlot"/>
     public IntPtr DeleteFn => *(IntPtr*)(*(IntPtr*)Ptr + EngineLayout.ItemDeleteSlot);
     /// <inheritdoc cref="EngineLayout.ItemEquipSlot"/>
@@ -2764,6 +2862,8 @@ public readonly unsafe partial struct CNWCItem(IntPtr ptr)
     public ref byte RepoY => ref *(byte*)(Ptr + EngineLayout.ItemRepoY);
     /// <inheritdoc cref="EngineLayout.ItemStackSize"/>
     public ref int StackSize => ref *(int*)(Ptr + EngineLayout.ItemStackSize);
+    /// <inheritdoc cref="EngineLayout.ItemStolen"/>
+    public ref int Stolen => ref *(int*)(Ptr + EngineLayout.ItemStolen);
     /// <inheritdoc cref="EngineLayout.ItemUsable"/>
     public ref int Usable => ref *(int*)(Ptr + EngineLayout.ItemUsable);
 }
@@ -2978,8 +3078,27 @@ public readonly unsafe partial struct CNWCPlayer(IntPtr ptr)
     public ref IntPtr CreatureName => ref *(IntPtr*)(Ptr + EngineLayout.PlayerCreatureName);
     /// <inheritdoc cref="EngineLayout.PlayerCreatureNameLen"/>
     public ref uint CreatureNameLen => ref *(uint*)(Ptr + EngineLayout.PlayerCreatureNameLen);
+    /// <inheritdoc cref="EngineLayout.PlayerPartyObjectId"/>
+    public ref uint PartyObjectId => ref *(uint*)(Ptr + EngineLayout.PlayerPartyObjectId);
     /// <inheritdoc cref="EngineLayout.PlayerId"/>
     public ref uint PlayerId => ref *(uint*)(Ptr + EngineLayout.PlayerId);
+    /// <inheritdoc cref="EngineLayout.PlayerAccountName"/>
+    public ref IntPtr PlayerName => ref *(IntPtr*)(Ptr + EngineLayout.PlayerAccountName);
+    /// <inheritdoc cref="EngineLayout.PlayerAccountNameLen"/>
+    public ref uint PlayerNameLen => ref *(uint*)(Ptr + EngineLayout.PlayerAccountNameLen);
+}
+
+/// <summary>Typed view of an engine <c>CNWCStats_FeatUses*</c>.</summary>
+public readonly unsafe partial struct CNWCStats_FeatUses(IntPtr ptr)
+{
+    /// <summary>The engine object.</summary>
+    public readonly IntPtr Ptr = ptr;
+    /// <summary>No object.</summary>
+    public bool IsNull => Ptr == IntPtr.Zero;
+    /// <inheritdoc cref="EngineLayout.FeatUsesFeat"/>
+    public ref ushort Feat => ref *(ushort*)(Ptr + EngineLayout.FeatUsesFeat);
+    /// <inheritdoc cref="EngineLayout.FeatUsesLeft"/>
+    public ref byte UsesLeft => ref *(byte*)(Ptr + EngineLayout.FeatUsesLeft);
 }
 
 /// <summary>Typed view of an engine <c>CNWCStats_Spell*</c>.</summary>
@@ -2997,6 +3116,50 @@ public readonly unsafe partial struct CNWCStats_Spell(IntPtr ptr)
     public ref int Readied => ref *(int*)(Ptr + EngineLayout.MemSpellReadied);
     /// <inheritdoc cref="EngineLayout.MemSpellId"/>
     public ref uint SpellId => ref *(uint*)(Ptr + EngineLayout.MemSpellId);
+}
+
+/// <summary>Typed view of an engine <c>CNWCStats_SpellLikeAbility*</c>.</summary>
+public readonly unsafe partial struct CNWCStats_SpellLikeAbility(IntPtr ptr)
+{
+    /// <summary>The engine object.</summary>
+    public readonly IntPtr Ptr = ptr;
+    /// <summary>No object.</summary>
+    public bool IsNull => Ptr == IntPtr.Zero;
+    /// <inheritdoc cref="EngineLayout.SlaCasterLevel"/>
+    public ref byte CasterLevel => ref *(byte*)(Ptr + EngineLayout.SlaCasterLevel);
+    /// <inheritdoc cref="EngineLayout.SlaReady"/>
+    public ref int Ready => ref *(int*)(Ptr + EngineLayout.SlaReady);
+    /// <inheritdoc cref="EngineLayout.SlaSpellId"/>
+    public ref uint SpellId => ref *(uint*)(Ptr + EngineLayout.SlaSpellId);
+    /// <inheritdoc cref="EngineLayout.SlaStride"/>
+    public CNWCStats_SpellLikeAbility this[int i] => new(Ptr + i * EngineLayout.SlaStride);
+}
+
+/// <summary>Typed view of an engine <c>CNWCStore*</c>.</summary>
+public readonly unsafe partial struct CNWCStore(IntPtr ptr)
+{
+    /// <summary>The engine object.</summary>
+    public readonly IntPtr Ptr = ptr;
+    /// <summary>No object.</summary>
+    public bool IsNull => Ptr == IntPtr.Zero;
+    /// <inheritdoc cref="EngineLayout.StoreBlackMarket"/>
+    public ref int BlackMarket => ref *(int*)(Ptr + EngineLayout.StoreBlackMarket);
+    /// <inheritdoc cref="EngineLayout.StoreBlackMarketMarkDown"/>
+    public ref byte BlackMarketMarkDown => ref *(byte*)(Ptr + EngineLayout.StoreBlackMarketMarkDown);
+    /// <inheritdoc cref="EngineLayout.StoreMarkDown"/>
+    public ref byte MarkDown => ref *(byte*)(Ptr + EngineLayout.StoreMarkDown);
+    /// <inheritdoc cref="EngineLayout.StoreMarkUp"/>
+    public ref short MarkUp => ref *(short*)(Ptr + EngineLayout.StoreMarkUp);
+    /// <inheritdoc cref="EngineLayout.StoreMaxBuyPrice"/>
+    public ref int MaxBuyPrice => ref *(int*)(Ptr + EngineLayout.StoreMaxBuyPrice);
+    /// <inheritdoc cref="EngineLayout.StoreOpen"/>
+    public ref int Open => ref *(int*)(Ptr + EngineLayout.StoreOpen);
+    /// <inheritdoc cref="EngineLayout.StoreGold"/>
+    public ref int StoreGold => ref *(int*)(Ptr + EngineLayout.StoreGold);
+    /// <inheritdoc cref="SymbolMap.StoreIsRestrictedBuyItem"/>
+    public int StoreIsRestrictedBuyItem(int baseItem) => EngineFn.StoreIsRestrictedBuyItem(Ptr, baseItem);
+    /// <inheritdoc cref="EngineLayout.StorePanel"/>
+    public ref IntPtr StorePanel => ref *(IntPtr*)(Ptr + EngineLayout.StorePanel);
 }
 
 /// <summary>Typed view of an engine <c>CNWCTrigger*</c>.</summary>
@@ -3088,8 +3251,14 @@ public readonly unsafe partial struct CNWFeat(IntPtr ptr)
     public readonly IntPtr Ptr = ptr;
     /// <summary>No object.</summary>
     public bool IsNull => Ptr == IntPtr.Zero;
+    /// <inheritdoc cref="EngineLayout.FeatIconResRef"/>
+    public Span<byte> IconResRef { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => new((void*)(Ptr + EngineLayout.FeatIconResRef), 16); }
     /// <inheritdoc cref="EngineLayout.FeatName"/>
     public ref uint Name => ref *(uint*)(Ptr + EngineLayout.FeatName);
+    /// <inheritdoc cref="EngineLayout.FeatSpellId"/>
+    public ref uint SpellId => ref *(uint*)(Ptr + EngineLayout.FeatSpellId);
+    /// <inheritdoc cref="EngineLayout.FeatTargetSelf"/>
+    public ref int TargetSelf => ref *(int*)(Ptr + EngineLayout.FeatTargetSelf);
 }
 
 /// <summary>Typed view of an engine <c>CNWItemProperty*</c>.</summary>
@@ -3160,6 +3329,8 @@ public readonly unsafe partial struct CNWSpell(IntPtr ptr)
     public bool IsNull => Ptr == IntPtr.Zero;
     /// <inheritdoc cref="EngineLayout.SpellDesc"/>
     public ref uint Desc => ref *(uint*)(Ptr + EngineLayout.SpellDesc);
+    /// <inheritdoc cref="EngineLayout.SpellFeatId"/>
+    public ref uint FeatId => ref *(uint*)(Ptr + EngineLayout.SpellFeatId);
     /// <inheritdoc cref="EngineLayout.SpellHostileSetting"/>
     public ref int HostileSetting => ref *(int*)(Ptr + EngineLayout.SpellHostileSetting);
     /// <inheritdoc cref="EngineLayout.SpellIconResRef"/>
@@ -3342,6 +3513,8 @@ public readonly unsafe partial struct CNetLayer(IntPtr ptr)
     public bool IsNull => Ptr == IntPtr.Zero;
     /// <inheritdoc cref="SymbolMap.GetServerNetworkAddress"/>
     public void GetServerNetworkAddress(void* ret) => EngineFn.GetServerNetworkAddress(ret, Ptr);
+    /// <inheritdoc cref="SymbolMap.GetSessionName"/>
+    public void GetSessionName(void* ret) => EngineFn.GetSessionName(ret, Ptr);
     /// <inheritdoc cref="SymbolMap.NetLayerGetGameMasterPermision"/>
     public int NetLayerGetGameMasterPermision() => EngineFn.NetLayerGetGameMasterPermision(Ptr);
     /// <inheritdoc cref="SymbolMap.NetProcessReceivedFrames"/>
@@ -3385,6 +3558,10 @@ public readonly unsafe partial struct CPanelActionQueueButton(IntPtr ptr)
     public ref ushort ActionType => ref *(ushort*)(Ptr + EngineLayout.ActionQueueBtnType);
     /// <inheritdoc cref="EngineLayout.ActionQueueBtnGroup"/>
     public ref ushort GroupId => ref *(ushort*)(Ptr + EngineLayout.ActionQueueBtnGroup);
+    /// <inheritdoc cref="EngineLayout.ActionQueueBtnPosition"/>
+    public ref System.Numerics.Vector3 Position => ref *(System.Numerics.Vector3*)(Ptr + EngineLayout.ActionQueueBtnPosition);
+    /// <inheritdoc cref="EngineLayout.ActionQueueBtnSpecial"/>
+    public ref int Special => ref *(int*)(Ptr + EngineLayout.ActionQueueBtnSpecial);
     /// <inheritdoc cref="EngineLayout.ActionQueueBtnTarget"/>
     public ref uint TargetId => ref *(uint*)(Ptr + EngineLayout.ActionQueueBtnTarget);
 }
@@ -3481,6 +3658,19 @@ public readonly unsafe partial struct CPanelPartyMember(IntPtr ptr)
     public void PartyMemberPortraitClick() => EngineFn.PartyMemberPortraitClick(Ptr);
     /// <inheritdoc cref="EngineLayout.PartyMemberPos"/>
     public ref System.Numerics.Vector3 Pos => ref *(System.Numerics.Vector3*)(Ptr + EngineLayout.PartyMemberPos);
+}
+
+/// <summary>Typed view of an engine <c>CPanelPlayerStateBar*</c>.</summary>
+public readonly unsafe partial struct CPanelPlayerStateBar(IntPtr ptr)
+{
+    /// <summary>The engine object.</summary>
+    public readonly IntPtr Ptr = ptr;
+    /// <summary>No object.</summary>
+    public bool IsNull => Ptr == IntPtr.Zero;
+    /// <inheritdoc cref="EngineLayout.PlayerStateBarCount"/>
+    public ref int Count => ref *(int*)(Ptr + EngineLayout.PlayerStateBarCount);
+    /// <inheritdoc cref="EngineLayout.PlayerStateBarItems"/>
+    public ref IntPtr Items => ref *(IntPtr*)(Ptr + EngineLayout.PlayerStateBarItems);
 }
 
 /// <summary>Typed view of an engine <c>CPanelQuickBar*</c>.</summary>
@@ -3668,6 +3858,23 @@ public readonly unsafe partial struct CResWave(IntPtr ptr)
     public ref int Compressed => ref *(int*)(Ptr + EngineLayout.CResWaveCompressed);
 }
 
+/// <summary>Typed view of an engine <c>CSceneView*</c>.</summary>
+public readonly unsafe partial struct CSceneView(IntPtr ptr)
+{
+    /// <summary>The engine object.</summary>
+    public readonly IntPtr Ptr = ptr;
+    /// <summary>No object.</summary>
+    public bool IsNull => Ptr == IntPtr.Zero;
+    /// <inheritdoc cref="EngineLayout.SceneViewActive"/>
+    public ref byte Active => ref *(byte*)(Ptr + EngineLayout.SceneViewActive);
+    /// <inheritdoc cref="EngineLayout.SceneViewCamera"/>
+    public ref IntPtr Camera => ref *(IntPtr*)(Ptr + EngineLayout.SceneViewCamera);
+    /// <inheritdoc cref="EngineLayout.SceneViewName"/>
+    public Span<byte> Name { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => new((void*)(Ptr + EngineLayout.SceneViewName), 71); }
+    /// <inheritdoc cref="EngineLayout.SceneViewScene"/>
+    public ref IntPtr Scene => ref *(IntPtr*)(Ptr + EngineLayout.SceneViewScene);
+}
+
 /// <summary>Typed view of an engine <c>CSteamInstalledMod*</c>.</summary>
 public readonly unsafe partial struct CSteamInstalledMod(IntPtr ptr)
 {
@@ -3729,6 +3936,8 @@ public readonly unsafe partial struct CTwoDimArrays(IntPtr ptr)
     public ref IntPtr CloakModel => ref *(IntPtr*)(Ptr + EngineLayout.TwoDimCloakModel);
     /// <inheritdoc cref="EngineLayout.TwoDimDamageLevels"/>
     public ref IntPtr DamageLevels => ref *(IntPtr*)(Ptr + EngineLayout.TwoDimDamageLevels);
+    /// <inheritdoc cref="EngineLayout.TwoDimEffectIcons"/>
+    public ref IntPtr EffectIcons => ref *(IntPtr*)(Ptr + EngineLayout.TwoDimEffectIcons);
     /// <inheritdoc cref="EngineLayout.TwoDimFootstepSounds"/>
     public ref IntPtr FootstepSounds => ref *(IntPtr*)(Ptr + EngineLayout.TwoDimFootstepSounds);
     /// <inheritdoc cref="EngineLayout.TwoDimItemPropCastSpell"/>
@@ -3970,6 +4179,8 @@ public readonly unsafe partial struct LightManager(IntPtr ptr)
     public bool IsNull => Ptr == IntPtr.Zero;
     /// <inheritdoc cref="EngineLayout.LmAreaDiffuse"/>
     public ref PartLight AreaDiffuse => ref *(PartLight*)(Ptr + EngineLayout.LmAreaDiffuse);
+    /// <inheritdoc cref="SymbolMap.LightManagerGetLensFlareLights"/>
+    public IntPtr LightManagerGetLensFlareLights() => EngineFn.LightManagerGetLensFlareLights(Ptr);
 }
 
 /// <summary>Typed view of an engine <c>LookAtAnimation*</c>.</summary>
@@ -5188,6 +5399,15 @@ public static unsafe class EngineFn
         if (OperatingSystem.IsWindows()) ((delegate* unmanaged<IntPtr, IntPtr, void>)fn)(self, (IntPtr)ret);
         else ((delegate* unmanaged<IntPtr, IntPtr, void>)fn)((IntPtr)ret, self);
     }
+    private static IntPtr _GetSessionName;
+    private static bool _GetSessionNameDone;
+    /// <inheritdoc cref="SymbolMap.GetSessionName"/>
+    public static void GetSessionName(void* ret, IntPtr self)
+    {
+        IntPtr fn = _GetSessionNameDone ? _GetSessionName : Resolve(ref _GetSessionName, ref _GetSessionNameDone, SymbolMap.GetSessionName);
+        if (OperatingSystem.IsWindows()) ((delegate* unmanaged<IntPtr, IntPtr, void>)fn)(self, (IntPtr)ret);
+        else ((delegate* unmanaged<IntPtr, IntPtr, void>)fn)((IntPtr)ret, self);
+    }
     private static IntPtr _ClientAiUpdateState;
     private static bool _ClientAiUpdateStateDone;
     /// <inheritdoc cref="SymbolMap.ClientAiUpdateState"/>
@@ -5253,6 +5473,10 @@ public static unsafe class EngineFn
     private static bool _GuiPanelHideDone;
     /// <inheritdoc cref="SymbolMap.GuiPanelHide"/>
     public static GuiPanelHideFn GuiPanelHide => (GuiPanelHideFn)(_GuiPanelHideDone ? _GuiPanelHide : Resolve(ref _GuiPanelHide, ref _GuiPanelHideDone, SymbolMap.GuiPanelHide));
+    private static IntPtr _GuiPanelUnHide;
+    private static bool _GuiPanelUnHideDone;
+    /// <inheritdoc cref="SymbolMap.GuiPanelUnHide"/>
+    public static GuiPanelUnHideFn GuiPanelUnHide => (GuiPanelUnHideFn)(_GuiPanelUnHideDone ? _GuiPanelUnHide : Resolve(ref _GuiPanelUnHide, ref _GuiPanelUnHideDone, SymbolMap.GuiPanelUnHide));
     private static IntPtr _QuickChatActivate;
     private static bool _QuickChatActivateDone;
     /// <inheritdoc cref="SymbolMap.QuickChatActivate"/>
@@ -5345,10 +5569,6 @@ public static unsafe class EngineFn
     private static bool _StartLoadBarDone;
     /// <inheritdoc cref="SymbolMap.StartLoadBar"/>
     public static StartLoadBarFn StartLoadBar => (StartLoadBarFn)(_StartLoadBarDone ? _StartLoadBar : Resolve(ref _StartLoadBar, ref _StartLoadBarDone, SymbolMap.StartLoadBar));
-    private static IntPtr _LoadscreenUpdate;
-    private static bool _LoadscreenUpdateDone;
-    /// <inheritdoc cref="SymbolMap.LoadscreenUpdate"/>
-    public static LoadscreenUpdateFn LoadscreenUpdate => (LoadscreenUpdateFn)(_LoadscreenUpdateDone ? _LoadscreenUpdate : Resolve(ref _LoadscreenUpdate, ref _LoadscreenUpdateDone, SymbolMap.LoadscreenUpdate));
     private static IntPtr _AppendToChatBuffer;
     private static bool _AppendToChatBufferDone;
     /// <inheritdoc cref="SymbolMap.AppendToChatBuffer"/>
@@ -5425,6 +5645,18 @@ public static unsafe class EngineFn
     private static bool _SendChatTellIdDone;
     /// <inheritdoc cref="SymbolMap.SendChatTellId"/>
     public static SendChatTellIdFn SendChatTellId => (SendChatTellIdFn)(_SendChatTellIdDone ? _SendChatTellId : Resolve(ref _SendChatTellId, ref _SendChatTellIdDone, SymbolMap.SendChatTellId));
+    private static IntPtr _AddFeedbackMessage;
+    private static bool _AddFeedbackMessageDone;
+    /// <inheritdoc cref="SymbolMap.AddFeedbackMessage"/>
+    public static AddFeedbackMessageFn AddFeedbackMessage => (AddFeedbackMessageFn)(_AddFeedbackMessageDone ? _AddFeedbackMessage : Resolve(ref _AddFeedbackMessage, ref _AddFeedbackMessageDone, SymbolMap.AddFeedbackMessage));
+    private static IntPtr _SendPartyAction;
+    private static bool _SendPartyActionDone;
+    /// <inheritdoc cref="SymbolMap.SendPartyAction"/>
+    public static SendPartyActionFn SendPartyAction => (SendPartyActionFn)(_SendPartyActionDone ? _SendPartyAction : Resolve(ref _SendPartyAction, ref _SendPartyActionDone, SymbolMap.SendPartyAction));
+    private static IntPtr _GetDebugMode;
+    private static bool _GetDebugModeDone;
+    /// <inheritdoc cref="SymbolMap.GetDebugMode"/>
+    public static GetDebugModeFn GetDebugMode => (GetDebugModeFn)(_GetDebugModeDone ? _GetDebugMode : Resolve(ref _GetDebugMode, ref _GetDebugModeDone, SymbolMap.GetDebugMode));
     private static IntPtr _SendChatParty;
     private static bool _SendChatPartyDone;
     /// <inheritdoc cref="SymbolMap.SendChatParty"/>
@@ -5525,6 +5757,10 @@ public static unsafe class EngineFn
     private static bool _FeedbackHitCheckNonHostileDone;
     /// <inheritdoc cref="SymbolMap.FeedbackHitCheckNonHostile"/>
     public static FeedbackHitCheckNonHostileFn FeedbackHitCheckNonHostile => (FeedbackHitCheckNonHostileFn)(_FeedbackHitCheckNonHostileDone ? _FeedbackHitCheckNonHostile : Resolve(ref _FeedbackHitCheckNonHostile, ref _FeedbackHitCheckNonHostileDone, SymbolMap.FeedbackHitCheckNonHostile));
+    private static IntPtr _SetHitcheckIgnoreList;
+    private static bool _SetHitcheckIgnoreListDone;
+    /// <inheritdoc cref="SymbolMap.SetHitcheckIgnoreList"/>
+    public static SetHitcheckIgnoreListFn SetHitcheckIgnoreList => (SetHitcheckIgnoreListFn)(_SetHitcheckIgnoreListDone ? _SetHitcheckIgnoreList : Resolve(ref _SetHitcheckIgnoreList, ref _SetHitcheckIgnoreListDone, SymbolMap.SetHitcheckIgnoreList));
     private static IntPtr _SdlGetModState;
     private static bool _SdlGetModStateDone;
     /// <inheritdoc cref="SymbolMap.SdlGetModState"/>
@@ -5533,6 +5769,10 @@ public static unsafe class EngineFn
     private static bool _SdlGetKeyboardFocusDone;
     /// <inheritdoc cref="SymbolMap.SdlGetKeyboardFocus"/>
     public static SdlGetKeyboardFocusFn SdlGetKeyboardFocus => (SdlGetKeyboardFocusFn)(_SdlGetKeyboardFocusDone ? _SdlGetKeyboardFocus : Resolve(ref _SdlGetKeyboardFocus, ref _SdlGetKeyboardFocusDone, SymbolMap.SdlGetKeyboardFocus));
+    private static IntPtr _SdlShowSimpleMessageBox;
+    private static bool _SdlShowSimpleMessageBoxDone;
+    /// <inheritdoc cref="SymbolMap.SdlShowSimpleMessageBox"/>
+    public static SdlShowSimpleMessageBoxFn SdlShowSimpleMessageBox => (SdlShowSimpleMessageBoxFn)(_SdlShowSimpleMessageBoxDone ? _SdlShowSimpleMessageBox : Resolve(ref _SdlShowSimpleMessageBox, ref _SdlShowSimpleMessageBoxDone, SymbolMap.SdlShowSimpleMessageBox));
     private static IntPtr _SdlGetMouseState;
     private static bool _SdlGetMouseStateDone;
     /// <inheritdoc cref="SymbolMap.SdlGetMouseState"/>
@@ -5710,6 +5950,34 @@ public static unsafe class EngineFn
     private static bool _GuiManHandleMouseMoveDone;
     /// <inheritdoc cref="SymbolMap.GuiManHandleMouseMove"/>
     public static GuiManHandleMouseMoveFn GuiManHandleMouseMove => (GuiManHandleMouseMoveFn)(_GuiManHandleMouseMoveDone ? _GuiManHandleMouseMove : Resolve(ref _GuiManHandleMouseMove, ref _GuiManHandleMouseMoveDone, SymbolMap.GuiManHandleMouseMove));
+    private static IntPtr _GuiManHandleLMouseDown;
+    private static bool _GuiManHandleLMouseDownDone;
+    /// <inheritdoc cref="SymbolMap.GuiManHandleLMouseDown"/>
+    public static GuiManHandleLMouseDownFn GuiManHandleLMouseDown => (GuiManHandleLMouseDownFn)(_GuiManHandleLMouseDownDone ? _GuiManHandleLMouseDown : Resolve(ref _GuiManHandleLMouseDown, ref _GuiManHandleLMouseDownDone, SymbolMap.GuiManHandleLMouseDown));
+    private static IntPtr _GuiManHandleLMouseUp;
+    private static bool _GuiManHandleLMouseUpDone;
+    /// <inheritdoc cref="SymbolMap.GuiManHandleLMouseUp"/>
+    public static GuiManHandleLMouseUpFn GuiManHandleLMouseUp => (GuiManHandleLMouseUpFn)(_GuiManHandleLMouseUpDone ? _GuiManHandleLMouseUp : Resolve(ref _GuiManHandleLMouseUp, ref _GuiManHandleLMouseUpDone, SymbolMap.GuiManHandleLMouseUp));
+    private static IntPtr _GuiManReleaseMouse;
+    private static bool _GuiManReleaseMouseDone;
+    /// <inheritdoc cref="SymbolMap.GuiManReleaseMouse"/>
+    public static GuiManReleaseMouseFn GuiManReleaseMouse => (GuiManReleaseMouseFn)(_GuiManReleaseMouseDone ? _GuiManReleaseMouse : Resolve(ref _GuiManReleaseMouse, ref _GuiManReleaseMouseDone, SymbolMap.GuiManReleaseMouse));
+    private static IntPtr _GuiDragBarHandleLMouseDown;
+    private static bool _GuiDragBarHandleLMouseDownDone;
+    /// <inheritdoc cref="SymbolMap.GuiDragBarHandleLMouseDown"/>
+    public static GuiDragBarHandleLMouseDownFn GuiDragBarHandleLMouseDown => (GuiDragBarHandleLMouseDownFn)(_GuiDragBarHandleLMouseDownDone ? _GuiDragBarHandleLMouseDown : Resolve(ref _GuiDragBarHandleLMouseDown, ref _GuiDragBarHandleLMouseDownDone, SymbolMap.GuiDragBarHandleLMouseDown));
+    private static IntPtr _GuiDragBarHandleMouseMoveCaptured;
+    private static bool _GuiDragBarHandleMouseMoveCapturedDone;
+    /// <inheritdoc cref="SymbolMap.GuiDragBarHandleMouseMoveCaptured"/>
+    public static GuiDragBarHandleMouseMoveCapturedFn GuiDragBarHandleMouseMoveCaptured => (GuiDragBarHandleMouseMoveCapturedFn)(_GuiDragBarHandleMouseMoveCapturedDone ? _GuiDragBarHandleMouseMoveCaptured : Resolve(ref _GuiDragBarHandleMouseMoveCaptured, ref _GuiDragBarHandleMouseMoveCapturedDone, SymbolMap.GuiDragBarHandleMouseMoveCaptured));
+    private static IntPtr _GuiDragBarHandleLMouseUp;
+    private static bool _GuiDragBarHandleLMouseUpDone;
+    /// <inheritdoc cref="SymbolMap.GuiDragBarHandleLMouseUp"/>
+    public static GuiDragBarHandleLMouseUpFn GuiDragBarHandleLMouseUp => (GuiDragBarHandleLMouseUpFn)(_GuiDragBarHandleLMouseUpDone ? _GuiDragBarHandleLMouseUp : Resolve(ref _GuiDragBarHandleLMouseUp, ref _GuiDragBarHandleLMouseUpDone, SymbolMap.GuiDragBarHandleLMouseUp));
+    private static IntPtr _GuiObjectHandleLMouseDown;
+    private static bool _GuiObjectHandleLMouseDownDone;
+    /// <inheritdoc cref="SymbolMap.GuiObjectHandleLMouseDown"/>
+    public static GuiObjectHandleLMouseDownFn GuiObjectHandleLMouseDown => (GuiObjectHandleLMouseDownFn)(_GuiObjectHandleLMouseDownDone ? _GuiObjectHandleLMouseDown : Resolve(ref _GuiObjectHandleLMouseDown, ref _GuiObjectHandleLMouseDownDone, SymbolMap.GuiObjectHandleLMouseDown));
     private static IntPtr _GuiManRefreshMouseModel;
     private static bool _GuiManRefreshMouseModelDone;
     /// <inheritdoc cref="SymbolMap.GuiManRefreshMouseModel"/>
@@ -5998,6 +6266,10 @@ public static unsafe class EngineFn
     private static bool _GlRenderVertexStreamDataDone;
     /// <inheritdoc cref="SymbolMap.GlRenderVertexStreamData"/>
     public static GlRenderVertexStreamDataFn GlRenderVertexStreamData => (GlRenderVertexStreamDataFn)(_GlRenderVertexStreamDataDone ? _GlRenderVertexStreamData : Resolve(ref _GlRenderVertexStreamData, ref _GlRenderVertexStreamDataDone, SymbolMap.GlRenderVertexStreamData));
+    private static IntPtr _LightManagerGetLensFlareLights;
+    private static bool _LightManagerGetLensFlareLightsDone;
+    /// <inheritdoc cref="SymbolMap.LightManagerGetLensFlareLights"/>
+    public static LightManagerGetLensFlareLightsFn LightManagerGetLensFlareLights => (LightManagerGetLensFlareLightsFn)(_LightManagerGetLensFlareLightsDone ? _LightManagerGetLensFlareLights : Resolve(ref _LightManagerGetLensFlareLights, ref _LightManagerGetLensFlareLightsDone, SymbolMap.LightManagerGetLensFlareLights));
     private static IntPtr _AurPartTriggerCreate;
     private static bool _AurPartTriggerCreateDone;
     /// <inheritdoc cref="SymbolMap.AurPartTriggerCreate"/>
@@ -6793,6 +7065,10 @@ public static unsafe class EngineFn
     private static bool _BinaryFindModelDone;
     /// <inheritdoc cref="SymbolMap.BinaryFindModel"/>
     public static BinaryFindModelFn BinaryFindModel => (BinaryFindModelFn)(_BinaryFindModelDone ? _BinaryFindModel : Resolve(ref _BinaryFindModel, ref _BinaryFindModelDone, SymbolMap.BinaryFindModel));
+    private static IntPtr _ExoLogEmitStartupInfo;
+    private static bool _ExoLogEmitStartupInfoDone;
+    /// <inheritdoc cref="SymbolMap.ExoLogEmitStartupInfo"/>
+    public static ExoLogEmitStartupInfoFn ExoLogEmitStartupInfo => (ExoLogEmitStartupInfoFn)(_ExoLogEmitStartupInfoDone ? _ExoLogEmitStartupInfo : Resolve(ref _ExoLogEmitStartupInfo, ref _ExoLogEmitStartupInfoDone, SymbolMap.ExoLogEmitStartupInfo));
     private static IntPtr _TileSetGetTileData;
     private static bool _TileSetGetTileDataDone;
     /// <inheritdoc cref="SymbolMap.TileSetGetTileData"/>
@@ -6842,6 +7118,10 @@ public static unsafe class EngineFn
     private static bool _PerformCastSlaDone;
     /// <inheritdoc cref="SymbolMap.PerformCastSla"/>
     public static PerformCastSlaFn PerformCastSla => (PerformCastSlaFn)(_PerformCastSlaDone ? _PerformCastSla : Resolve(ref _PerformCastSla, ref _PerformCastSlaDone, SymbolMap.PerformCastSla));
+    private static IntPtr _PerformFeat;
+    private static bool _PerformFeatDone;
+    /// <inheritdoc cref="SymbolMap.PerformFeat"/>
+    public static PerformFeatFn PerformFeat => (PerformFeatFn)(_PerformFeatDone ? _PerformFeat : Resolve(ref _PerformFeat, ref _PerformFeatDone, SymbolMap.PerformFeat));
     private static IntPtr _RulesMetaMagicCost;
     private static bool _RulesMetaMagicCostDone;
     /// <inheritdoc cref="SymbolMap.RulesMetaMagicCost"/>
@@ -7291,6 +7571,30 @@ public static unsafe class EngineFn
     private static bool _StoreMouseoverInventoryItemDone;
     /// <inheritdoc cref="SymbolMap.StoreMouseoverInventoryItem"/>
     public static StoreMouseoverInventoryItemFn StoreMouseoverInventoryItem => (StoreMouseoverInventoryItemFn)(_StoreMouseoverInventoryItemDone ? _StoreMouseoverInventoryItem : Resolve(ref _StoreMouseoverInventoryItem, ref _StoreMouseoverInventoryItemDone, SymbolMap.StoreMouseoverInventoryItem));
+    private static IntPtr _GetWorldStore;
+    private static bool _GetWorldStoreDone;
+    /// <inheritdoc cref="SymbolMap.GetWorldStore"/>
+    public static GetWorldStoreFn GetWorldStore => (GetWorldStoreFn)(_GetWorldStoreDone ? _GetWorldStore : Resolve(ref _GetWorldStore, ref _GetWorldStoreDone, SymbolMap.GetWorldStore));
+    private static IntPtr _GetOtherInventoryPanel;
+    private static bool _GetOtherInventoryPanelDone;
+    /// <inheritdoc cref="SymbolMap.GetOtherInventoryPanel"/>
+    public static GetOtherInventoryPanelFn GetOtherInventoryPanel => (GetOtherInventoryPanelFn)(_GetOtherInventoryPanelDone ? _GetOtherInventoryPanel : Resolve(ref _GetOtherInventoryPanel, ref _GetOtherInventoryPanelDone, SymbolMap.GetOtherInventoryPanel));
+    private static IntPtr _StoreIsRestrictedBuyItem;
+    private static bool _StoreIsRestrictedBuyItemDone;
+    /// <inheritdoc cref="SymbolMap.StoreIsRestrictedBuyItem"/>
+    public static StoreIsRestrictedBuyItemFn StoreIsRestrictedBuyItem => (StoreIsRestrictedBuyItemFn)(_StoreIsRestrictedBuyItemDone ? _StoreIsRestrictedBuyItem : Resolve(ref _StoreIsRestrictedBuyItem, ref _StoreIsRestrictedBuyItemDone, SymbolMap.StoreIsRestrictedBuyItem));
+    private static IntPtr _StoreBoxSingleClick;
+    private static bool _StoreBoxSingleClickDone;
+    /// <inheritdoc cref="SymbolMap.StoreBoxSingleClick"/>
+    public static StoreBoxSingleClickFn StoreBoxSingleClick => (StoreBoxSingleClickFn)(_StoreBoxSingleClickDone ? _StoreBoxSingleClick : Resolve(ref _StoreBoxSingleClick, ref _StoreBoxSingleClickDone, SymbolMap.StoreBoxSingleClick));
+    private static IntPtr _MultiInvboxLMouseUp;
+    private static bool _MultiInvboxLMouseUpDone;
+    /// <inheritdoc cref="SymbolMap.MultiInvboxLMouseUp"/>
+    public static MultiInvboxLMouseUpFn MultiInvboxLMouseUp => (MultiInvboxLMouseUpFn)(_MultiInvboxLMouseUpDone ? _MultiInvboxLMouseUp : Resolve(ref _MultiInvboxLMouseUp, ref _MultiInvboxLMouseUpDone, SymbolMap.MultiInvboxLMouseUp));
+    private static IntPtr _DragSourceCancelDrag;
+    private static bool _DragSourceCancelDragDone;
+    /// <inheritdoc cref="SymbolMap.DragSourceCancelDrag"/>
+    public static DragSourceCancelDragFn DragSourceCancelDrag => (DragSourceCancelDragFn)(_DragSourceCancelDragDone ? _DragSourceCancelDrag : Resolve(ref _DragSourceCancelDrag, ref _DragSourceCancelDragDone, SymbolMap.DragSourceCancelDrag));
     private static IntPtr _SendInvDrop;
     private static bool _SendInvDropDone;
     /// <inheritdoc cref="SymbolMap.SendInvDrop"/>
@@ -7319,6 +7623,10 @@ public static unsafe class EngineFn
     private static bool _SendInputCancelActionDone;
     /// <inheritdoc cref="SymbolMap.SendInputCancelAction"/>
     public static SendInputCancelActionFn SendInputCancelAction => (SendInputCancelActionFn)(_SendInputCancelActionDone ? _SendInputCancelAction : Resolve(ref _SendInputCancelAction, ref _SendInputCancelActionDone, SymbolMap.SendInputCancelAction));
+    private static IntPtr _ActionQueueAddAction;
+    private static bool _ActionQueueAddActionDone;
+    /// <inheritdoc cref="SymbolMap.ActionQueueAddAction"/>
+    public static ActionQueueAddActionFn ActionQueueAddAction => (ActionQueueAddActionFn)(_ActionQueueAddActionDone ? _ActionQueueAddAction : Resolve(ref _ActionQueueAddAction, ref _ActionQueueAddActionDone, SymbolMap.ActionQueueAddAction));
     private static IntPtr _DoorToggleState;
     private static bool _DoorToggleStateDone;
     /// <inheritdoc cref="SymbolMap.DoorToggleState"/>
@@ -7335,14 +7643,6 @@ public static unsafe class EngineFn
     private static bool _GuiInGameToggleMapDone;
     /// <inheritdoc cref="SymbolMap.GuiInGameToggleMap"/>
     public static GuiInGameToggleMapFn GuiInGameToggleMap => (GuiInGameToggleMapFn)(_GuiInGameToggleMapDone ? _GuiInGameToggleMap : Resolve(ref _GuiInGameToggleMap, ref _GuiInGameToggleMapDone, SymbolMap.GuiInGameToggleMap));
-    private static IntPtr _GuiInGameDisableGuiPanel;
-    private static bool _GuiInGameDisableGuiPanelDone;
-    /// <inheritdoc cref="SymbolMap.GuiInGameDisableGuiPanel"/>
-    public static GuiInGameDisableGuiPanelFn GuiInGameDisableGuiPanel => (GuiInGameDisableGuiPanelFn)(_GuiInGameDisableGuiPanelDone ? _GuiInGameDisableGuiPanel : Resolve(ref _GuiInGameDisableGuiPanel, ref _GuiInGameDisableGuiPanelDone, SymbolMap.GuiInGameDisableGuiPanel));
-    private static IntPtr _GuiInGameEnableGuiPanel;
-    private static bool _GuiInGameEnableGuiPanelDone;
-    /// <inheritdoc cref="SymbolMap.GuiInGameEnableGuiPanel"/>
-    public static GuiInGameEnableGuiPanelFn GuiInGameEnableGuiPanel => (GuiInGameEnableGuiPanelFn)(_GuiInGameEnableGuiPanelDone ? _GuiInGameEnableGuiPanel : Resolve(ref _GuiInGameEnableGuiPanel, ref _GuiInGameEnableGuiPanelDone, SymbolMap.GuiInGameEnableGuiPanel));
     private static IntPtr _GuiInGamePopUpGuiPanel;
     private static bool _GuiInGamePopUpGuiPanelDone;
     /// <inheritdoc cref="SymbolMap.GuiInGamePopUpGuiPanel"/>
@@ -7879,6 +8179,12 @@ public static unsafe class EngineHooks
     /// <summary>Chains onto <see cref="SymbolMap.GuiPanelHide"/>; returns the slot holding the next layer, or null.</summary>
     public static GuiPanelHideFn* ChainGuiPanelHide(this HookService h, GuiPanelHideFn handler, int priority) =>
         (GuiPanelHideFn*)h.Chain(SymbolMap.GuiPanelHide, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.GuiPanelUnHide"/>; returns the original, or null.</summary>
+    public static GuiPanelUnHideFn InstallGuiPanelUnHide(this HookService h, GuiPanelUnHideFn handler) =>
+        (GuiPanelUnHideFn)h.Install(SymbolMap.GuiPanelUnHide, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.GuiPanelUnHide"/>; returns the slot holding the next layer, or null.</summary>
+    public static GuiPanelUnHideFn* ChainGuiPanelUnHide(this HookService h, GuiPanelUnHideFn handler, int priority) =>
+        (GuiPanelUnHideFn*)h.Chain(SymbolMap.GuiPanelUnHide, (IntPtr)handler, priority);
     /// <summary>Hooks <see cref="SymbolMap.QuickChatActivate"/>; returns the original, or null.</summary>
     public static QuickChatActivateFn InstallQuickChatActivate(this HookService h, QuickChatActivateFn handler) =>
         (QuickChatActivateFn)h.Install(SymbolMap.QuickChatActivate, (IntPtr)handler);
@@ -8017,12 +8323,6 @@ public static unsafe class EngineHooks
     /// <summary>Chains onto <see cref="SymbolMap.StartLoadBar"/>; returns the slot holding the next layer, or null.</summary>
     public static StartLoadBarFn* ChainStartLoadBar(this HookService h, StartLoadBarFn handler, int priority) =>
         (StartLoadBarFn*)h.Chain(SymbolMap.StartLoadBar, (IntPtr)handler, priority);
-    /// <summary>Hooks <see cref="SymbolMap.LoadscreenUpdate"/>; returns the original, or null.</summary>
-    public static LoadscreenUpdateFn InstallLoadscreenUpdate(this HookService h, LoadscreenUpdateFn handler) =>
-        (LoadscreenUpdateFn)h.Install(SymbolMap.LoadscreenUpdate, (IntPtr)handler);
-    /// <summary>Chains onto <see cref="SymbolMap.LoadscreenUpdate"/>; returns the slot holding the next layer, or null.</summary>
-    public static LoadscreenUpdateFn* ChainLoadscreenUpdate(this HookService h, LoadscreenUpdateFn handler, int priority) =>
-        (LoadscreenUpdateFn*)h.Chain(SymbolMap.LoadscreenUpdate, (IntPtr)handler, priority);
     /// <summary>Hooks <see cref="SymbolMap.AppendToChatBuffer"/>; returns the original, or null.</summary>
     public static AppendToChatBufferFn InstallAppendToChatBuffer(this HookService h, AppendToChatBufferFn handler) =>
         (AppendToChatBufferFn)h.Install(SymbolMap.AppendToChatBuffer, (IntPtr)handler);
@@ -8137,6 +8437,24 @@ public static unsafe class EngineHooks
     /// <summary>Chains onto <see cref="SymbolMap.SendChatTellId"/>; returns the slot holding the next layer, or null.</summary>
     public static SendChatTellIdFn* ChainSendChatTellId(this HookService h, SendChatTellIdFn handler, int priority) =>
         (SendChatTellIdFn*)h.Chain(SymbolMap.SendChatTellId, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.AddFeedbackMessage"/>; returns the original, or null.</summary>
+    public static AddFeedbackMessageFn InstallAddFeedbackMessage(this HookService h, AddFeedbackMessageFn handler) =>
+        (AddFeedbackMessageFn)h.Install(SymbolMap.AddFeedbackMessage, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.AddFeedbackMessage"/>; returns the slot holding the next layer, or null.</summary>
+    public static AddFeedbackMessageFn* ChainAddFeedbackMessage(this HookService h, AddFeedbackMessageFn handler, int priority) =>
+        (AddFeedbackMessageFn*)h.Chain(SymbolMap.AddFeedbackMessage, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.SendPartyAction"/>; returns the original, or null.</summary>
+    public static SendPartyActionFn InstallSendPartyAction(this HookService h, SendPartyActionFn handler) =>
+        (SendPartyActionFn)h.Install(SymbolMap.SendPartyAction, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.SendPartyAction"/>; returns the slot holding the next layer, or null.</summary>
+    public static SendPartyActionFn* ChainSendPartyAction(this HookService h, SendPartyActionFn handler, int priority) =>
+        (SendPartyActionFn*)h.Chain(SymbolMap.SendPartyAction, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.GetDebugMode"/>; returns the original, or null.</summary>
+    public static GetDebugModeFn InstallGetDebugMode(this HookService h, GetDebugModeFn handler) =>
+        (GetDebugModeFn)h.Install(SymbolMap.GetDebugMode, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.GetDebugMode"/>; returns the slot holding the next layer, or null.</summary>
+    public static GetDebugModeFn* ChainGetDebugMode(this HookService h, GetDebugModeFn handler, int priority) =>
+        (GetDebugModeFn*)h.Chain(SymbolMap.GetDebugMode, (IntPtr)handler, priority);
     /// <summary>Hooks <see cref="SymbolMap.SendChatParty"/>; returns the original, or null.</summary>
     public static SendChatPartyFn InstallSendChatParty(this HookService h, SendChatPartyFn handler) =>
         (SendChatPartyFn)h.Install(SymbolMap.SendChatParty, (IntPtr)handler);
@@ -8287,6 +8605,12 @@ public static unsafe class EngineHooks
     /// <summary>Chains onto <see cref="SymbolMap.FeedbackHitCheckNonHostile"/>; returns the slot holding the next layer, or null.</summary>
     public static FeedbackHitCheckNonHostileFn* ChainFeedbackHitCheckNonHostile(this HookService h, FeedbackHitCheckNonHostileFn handler, int priority) =>
         (FeedbackHitCheckNonHostileFn*)h.Chain(SymbolMap.FeedbackHitCheckNonHostile, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.SetHitcheckIgnoreList"/>; returns the original, or null.</summary>
+    public static SetHitcheckIgnoreListFn InstallSetHitcheckIgnoreList(this HookService h, SetHitcheckIgnoreListFn handler) =>
+        (SetHitcheckIgnoreListFn)h.Install(SymbolMap.SetHitcheckIgnoreList, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.SetHitcheckIgnoreList"/>; returns the slot holding the next layer, or null.</summary>
+    public static SetHitcheckIgnoreListFn* ChainSetHitcheckIgnoreList(this HookService h, SetHitcheckIgnoreListFn handler, int priority) =>
+        (SetHitcheckIgnoreListFn*)h.Chain(SymbolMap.SetHitcheckIgnoreList, (IntPtr)handler, priority);
     /// <summary>Hooks <see cref="SymbolMap.SdlGetModState"/>; returns the original, or null.</summary>
     public static SdlGetModStateFn InstallSdlGetModState(this HookService h, SdlGetModStateFn handler) =>
         (SdlGetModStateFn)h.Install(SymbolMap.SdlGetModState, (IntPtr)handler);
@@ -8299,6 +8623,12 @@ public static unsafe class EngineHooks
     /// <summary>Chains onto <see cref="SymbolMap.SdlGetKeyboardFocus"/>; returns the slot holding the next layer, or null.</summary>
     public static SdlGetKeyboardFocusFn* ChainSdlGetKeyboardFocus(this HookService h, SdlGetKeyboardFocusFn handler, int priority) =>
         (SdlGetKeyboardFocusFn*)h.Chain(SymbolMap.SdlGetKeyboardFocus, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.SdlShowSimpleMessageBox"/>; returns the original, or null.</summary>
+    public static SdlShowSimpleMessageBoxFn InstallSdlShowSimpleMessageBox(this HookService h, SdlShowSimpleMessageBoxFn handler) =>
+        (SdlShowSimpleMessageBoxFn)h.Install(SymbolMap.SdlShowSimpleMessageBox, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.SdlShowSimpleMessageBox"/>; returns the slot holding the next layer, or null.</summary>
+    public static SdlShowSimpleMessageBoxFn* ChainSdlShowSimpleMessageBox(this HookService h, SdlShowSimpleMessageBoxFn handler, int priority) =>
+        (SdlShowSimpleMessageBoxFn*)h.Chain(SymbolMap.SdlShowSimpleMessageBox, (IntPtr)handler, priority);
     /// <summary>Hooks <see cref="SymbolMap.SdlGetMouseState"/>; returns the original, or null.</summary>
     public static SdlGetMouseStateFn InstallSdlGetMouseState(this HookService h, SdlGetMouseStateFn handler) =>
         (SdlGetMouseStateFn)h.Install(SymbolMap.SdlGetMouseState, (IntPtr)handler);
@@ -8551,6 +8881,48 @@ public static unsafe class EngineHooks
     /// <summary>Chains onto <see cref="SymbolMap.GuiManHandleMouseMove"/>; returns the slot holding the next layer, or null.</summary>
     public static GuiManHandleMouseMoveFn* ChainGuiManHandleMouseMove(this HookService h, GuiManHandleMouseMoveFn handler, int priority) =>
         (GuiManHandleMouseMoveFn*)h.Chain(SymbolMap.GuiManHandleMouseMove, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.GuiManHandleLMouseDown"/>; returns the original, or null.</summary>
+    public static GuiManHandleLMouseDownFn InstallGuiManHandleLMouseDown(this HookService h, GuiManHandleLMouseDownFn handler) =>
+        (GuiManHandleLMouseDownFn)h.Install(SymbolMap.GuiManHandleLMouseDown, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.GuiManHandleLMouseDown"/>; returns the slot holding the next layer, or null.</summary>
+    public static GuiManHandleLMouseDownFn* ChainGuiManHandleLMouseDown(this HookService h, GuiManHandleLMouseDownFn handler, int priority) =>
+        (GuiManHandleLMouseDownFn*)h.Chain(SymbolMap.GuiManHandleLMouseDown, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.GuiManHandleLMouseUp"/>; returns the original, or null.</summary>
+    public static GuiManHandleLMouseUpFn InstallGuiManHandleLMouseUp(this HookService h, GuiManHandleLMouseUpFn handler) =>
+        (GuiManHandleLMouseUpFn)h.Install(SymbolMap.GuiManHandleLMouseUp, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.GuiManHandleLMouseUp"/>; returns the slot holding the next layer, or null.</summary>
+    public static GuiManHandleLMouseUpFn* ChainGuiManHandleLMouseUp(this HookService h, GuiManHandleLMouseUpFn handler, int priority) =>
+        (GuiManHandleLMouseUpFn*)h.Chain(SymbolMap.GuiManHandleLMouseUp, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.GuiManReleaseMouse"/>; returns the original, or null.</summary>
+    public static GuiManReleaseMouseFn InstallGuiManReleaseMouse(this HookService h, GuiManReleaseMouseFn handler) =>
+        (GuiManReleaseMouseFn)h.Install(SymbolMap.GuiManReleaseMouse, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.GuiManReleaseMouse"/>; returns the slot holding the next layer, or null.</summary>
+    public static GuiManReleaseMouseFn* ChainGuiManReleaseMouse(this HookService h, GuiManReleaseMouseFn handler, int priority) =>
+        (GuiManReleaseMouseFn*)h.Chain(SymbolMap.GuiManReleaseMouse, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.GuiDragBarHandleLMouseDown"/>; returns the original, or null.</summary>
+    public static GuiDragBarHandleLMouseDownFn InstallGuiDragBarHandleLMouseDown(this HookService h, GuiDragBarHandleLMouseDownFn handler) =>
+        (GuiDragBarHandleLMouseDownFn)h.Install(SymbolMap.GuiDragBarHandleLMouseDown, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.GuiDragBarHandleLMouseDown"/>; returns the slot holding the next layer, or null.</summary>
+    public static GuiDragBarHandleLMouseDownFn* ChainGuiDragBarHandleLMouseDown(this HookService h, GuiDragBarHandleLMouseDownFn handler, int priority) =>
+        (GuiDragBarHandleLMouseDownFn*)h.Chain(SymbolMap.GuiDragBarHandleLMouseDown, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.GuiDragBarHandleMouseMoveCaptured"/>; returns the original, or null.</summary>
+    public static GuiDragBarHandleMouseMoveCapturedFn InstallGuiDragBarHandleMouseMoveCaptured(this HookService h, GuiDragBarHandleMouseMoveCapturedFn handler) =>
+        (GuiDragBarHandleMouseMoveCapturedFn)h.Install(SymbolMap.GuiDragBarHandleMouseMoveCaptured, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.GuiDragBarHandleMouseMoveCaptured"/>; returns the slot holding the next layer, or null.</summary>
+    public static GuiDragBarHandleMouseMoveCapturedFn* ChainGuiDragBarHandleMouseMoveCaptured(this HookService h, GuiDragBarHandleMouseMoveCapturedFn handler, int priority) =>
+        (GuiDragBarHandleMouseMoveCapturedFn*)h.Chain(SymbolMap.GuiDragBarHandleMouseMoveCaptured, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.GuiDragBarHandleLMouseUp"/>; returns the original, or null.</summary>
+    public static GuiDragBarHandleLMouseUpFn InstallGuiDragBarHandleLMouseUp(this HookService h, GuiDragBarHandleLMouseUpFn handler) =>
+        (GuiDragBarHandleLMouseUpFn)h.Install(SymbolMap.GuiDragBarHandleLMouseUp, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.GuiDragBarHandleLMouseUp"/>; returns the slot holding the next layer, or null.</summary>
+    public static GuiDragBarHandleLMouseUpFn* ChainGuiDragBarHandleLMouseUp(this HookService h, GuiDragBarHandleLMouseUpFn handler, int priority) =>
+        (GuiDragBarHandleLMouseUpFn*)h.Chain(SymbolMap.GuiDragBarHandleLMouseUp, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.GuiObjectHandleLMouseDown"/>; returns the original, or null.</summary>
+    public static GuiObjectHandleLMouseDownFn InstallGuiObjectHandleLMouseDown(this HookService h, GuiObjectHandleLMouseDownFn handler) =>
+        (GuiObjectHandleLMouseDownFn)h.Install(SymbolMap.GuiObjectHandleLMouseDown, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.GuiObjectHandleLMouseDown"/>; returns the slot holding the next layer, or null.</summary>
+    public static GuiObjectHandleLMouseDownFn* ChainGuiObjectHandleLMouseDown(this HookService h, GuiObjectHandleLMouseDownFn handler, int priority) =>
+        (GuiObjectHandleLMouseDownFn*)h.Chain(SymbolMap.GuiObjectHandleLMouseDown, (IntPtr)handler, priority);
     /// <summary>Hooks <see cref="SymbolMap.GuiManRefreshMouseModel"/>; returns the original, or null.</summary>
     public static GuiManRefreshMouseModelFn InstallGuiManRefreshMouseModel(this HookService h, GuiManRefreshMouseModelFn handler) =>
         (GuiManRefreshMouseModelFn)h.Install(SymbolMap.GuiManRefreshMouseModel, (IntPtr)handler);
@@ -8983,6 +9355,12 @@ public static unsafe class EngineHooks
     /// <summary>Chains onto <see cref="SymbolMap.GlRenderVertexStreamData"/>; returns the slot holding the next layer, or null.</summary>
     public static GlRenderVertexStreamDataFn* ChainGlRenderVertexStreamData(this HookService h, GlRenderVertexStreamDataFn handler, int priority) =>
         (GlRenderVertexStreamDataFn*)h.Chain(SymbolMap.GlRenderVertexStreamData, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.LightManagerGetLensFlareLights"/>; returns the original, or null.</summary>
+    public static LightManagerGetLensFlareLightsFn InstallLightManagerGetLensFlareLights(this HookService h, LightManagerGetLensFlareLightsFn handler) =>
+        (LightManagerGetLensFlareLightsFn)h.Install(SymbolMap.LightManagerGetLensFlareLights, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.LightManagerGetLensFlareLights"/>; returns the slot holding the next layer, or null.</summary>
+    public static LightManagerGetLensFlareLightsFn* ChainLightManagerGetLensFlareLights(this HookService h, LightManagerGetLensFlareLightsFn handler, int priority) =>
+        (LightManagerGetLensFlareLightsFn*)h.Chain(SymbolMap.LightManagerGetLensFlareLights, (IntPtr)handler, priority);
     /// <summary>Hooks <see cref="SymbolMap.AurPartTriggerCreate"/>; returns the original, or null.</summary>
     public static AurPartTriggerCreateFn InstallAurPartTriggerCreate(this HookService h, AurPartTriggerCreateFn handler) =>
         (AurPartTriggerCreateFn)h.Install(SymbolMap.AurPartTriggerCreate, (IntPtr)handler);
@@ -10135,6 +10513,12 @@ public static unsafe class EngineHooks
     /// <summary>Chains onto <see cref="SymbolMap.BinaryFindModel"/>; returns the slot holding the next layer, or null.</summary>
     public static BinaryFindModelFn* ChainBinaryFindModel(this HookService h, BinaryFindModelFn handler, int priority) =>
         (BinaryFindModelFn*)h.Chain(SymbolMap.BinaryFindModel, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.ExoLogEmitStartupInfo"/>; returns the original, or null.</summary>
+    public static ExoLogEmitStartupInfoFn InstallExoLogEmitStartupInfo(this HookService h, ExoLogEmitStartupInfoFn handler) =>
+        (ExoLogEmitStartupInfoFn)h.Install(SymbolMap.ExoLogEmitStartupInfo, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.ExoLogEmitStartupInfo"/>; returns the slot holding the next layer, or null.</summary>
+    public static ExoLogEmitStartupInfoFn* ChainExoLogEmitStartupInfo(this HookService h, ExoLogEmitStartupInfoFn handler, int priority) =>
+        (ExoLogEmitStartupInfoFn*)h.Chain(SymbolMap.ExoLogEmitStartupInfo, (IntPtr)handler, priority);
     /// <summary>Hooks <see cref="SymbolMap.TileSetGetTileData"/>; returns the original, or null.</summary>
     public static TileSetGetTileDataFn InstallTileSetGetTileData(this HookService h, TileSetGetTileDataFn handler) =>
         (TileSetGetTileDataFn)h.Install(SymbolMap.TileSetGetTileData, (IntPtr)handler);
@@ -10195,6 +10579,12 @@ public static unsafe class EngineHooks
     /// <summary>Chains onto <see cref="SymbolMap.PerformCastSla"/>; returns the slot holding the next layer, or null.</summary>
     public static PerformCastSlaFn* ChainPerformCastSla(this HookService h, PerformCastSlaFn handler, int priority) =>
         (PerformCastSlaFn*)h.Chain(SymbolMap.PerformCastSla, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.PerformFeat"/>; returns the original, or null.</summary>
+    public static PerformFeatFn InstallPerformFeat(this HookService h, PerformFeatFn handler) =>
+        (PerformFeatFn)h.Install(SymbolMap.PerformFeat, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.PerformFeat"/>; returns the slot holding the next layer, or null.</summary>
+    public static PerformFeatFn* ChainPerformFeat(this HookService h, PerformFeatFn handler, int priority) =>
+        (PerformFeatFn*)h.Chain(SymbolMap.PerformFeat, (IntPtr)handler, priority);
     /// <summary>Hooks <see cref="SymbolMap.RulesMetaMagicCost"/>; returns the original, or null.</summary>
     public static RulesMetaMagicCostFn InstallRulesMetaMagicCost(this HookService h, RulesMetaMagicCostFn handler) =>
         (RulesMetaMagicCostFn)h.Install(SymbolMap.RulesMetaMagicCost, (IntPtr)handler);
@@ -10855,6 +11245,42 @@ public static unsafe class EngineHooks
     /// <summary>Chains onto <see cref="SymbolMap.StoreMouseoverInventoryItem"/>; returns the slot holding the next layer, or null.</summary>
     public static StoreMouseoverInventoryItemFn* ChainStoreMouseoverInventoryItem(this HookService h, StoreMouseoverInventoryItemFn handler, int priority) =>
         (StoreMouseoverInventoryItemFn*)h.Chain(SymbolMap.StoreMouseoverInventoryItem, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.GetWorldStore"/>; returns the original, or null.</summary>
+    public static GetWorldStoreFn InstallGetWorldStore(this HookService h, GetWorldStoreFn handler) =>
+        (GetWorldStoreFn)h.Install(SymbolMap.GetWorldStore, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.GetWorldStore"/>; returns the slot holding the next layer, or null.</summary>
+    public static GetWorldStoreFn* ChainGetWorldStore(this HookService h, GetWorldStoreFn handler, int priority) =>
+        (GetWorldStoreFn*)h.Chain(SymbolMap.GetWorldStore, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.GetOtherInventoryPanel"/>; returns the original, or null.</summary>
+    public static GetOtherInventoryPanelFn InstallGetOtherInventoryPanel(this HookService h, GetOtherInventoryPanelFn handler) =>
+        (GetOtherInventoryPanelFn)h.Install(SymbolMap.GetOtherInventoryPanel, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.GetOtherInventoryPanel"/>; returns the slot holding the next layer, or null.</summary>
+    public static GetOtherInventoryPanelFn* ChainGetOtherInventoryPanel(this HookService h, GetOtherInventoryPanelFn handler, int priority) =>
+        (GetOtherInventoryPanelFn*)h.Chain(SymbolMap.GetOtherInventoryPanel, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.StoreIsRestrictedBuyItem"/>; returns the original, or null.</summary>
+    public static StoreIsRestrictedBuyItemFn InstallStoreIsRestrictedBuyItem(this HookService h, StoreIsRestrictedBuyItemFn handler) =>
+        (StoreIsRestrictedBuyItemFn)h.Install(SymbolMap.StoreIsRestrictedBuyItem, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.StoreIsRestrictedBuyItem"/>; returns the slot holding the next layer, or null.</summary>
+    public static StoreIsRestrictedBuyItemFn* ChainStoreIsRestrictedBuyItem(this HookService h, StoreIsRestrictedBuyItemFn handler, int priority) =>
+        (StoreIsRestrictedBuyItemFn*)h.Chain(SymbolMap.StoreIsRestrictedBuyItem, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.StoreBoxSingleClick"/>; returns the original, or null.</summary>
+    public static StoreBoxSingleClickFn InstallStoreBoxSingleClick(this HookService h, StoreBoxSingleClickFn handler) =>
+        (StoreBoxSingleClickFn)h.Install(SymbolMap.StoreBoxSingleClick, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.StoreBoxSingleClick"/>; returns the slot holding the next layer, or null.</summary>
+    public static StoreBoxSingleClickFn* ChainStoreBoxSingleClick(this HookService h, StoreBoxSingleClickFn handler, int priority) =>
+        (StoreBoxSingleClickFn*)h.Chain(SymbolMap.StoreBoxSingleClick, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.MultiInvboxLMouseUp"/>; returns the original, or null.</summary>
+    public static MultiInvboxLMouseUpFn InstallMultiInvboxLMouseUp(this HookService h, MultiInvboxLMouseUpFn handler) =>
+        (MultiInvboxLMouseUpFn)h.Install(SymbolMap.MultiInvboxLMouseUp, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.MultiInvboxLMouseUp"/>; returns the slot holding the next layer, or null.</summary>
+    public static MultiInvboxLMouseUpFn* ChainMultiInvboxLMouseUp(this HookService h, MultiInvboxLMouseUpFn handler, int priority) =>
+        (MultiInvboxLMouseUpFn*)h.Chain(SymbolMap.MultiInvboxLMouseUp, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.DragSourceCancelDrag"/>; returns the original, or null.</summary>
+    public static DragSourceCancelDragFn InstallDragSourceCancelDrag(this HookService h, DragSourceCancelDragFn handler) =>
+        (DragSourceCancelDragFn)h.Install(SymbolMap.DragSourceCancelDrag, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.DragSourceCancelDrag"/>; returns the slot holding the next layer, or null.</summary>
+    public static DragSourceCancelDragFn* ChainDragSourceCancelDrag(this HookService h, DragSourceCancelDragFn handler, int priority) =>
+        (DragSourceCancelDragFn*)h.Chain(SymbolMap.DragSourceCancelDrag, (IntPtr)handler, priority);
     /// <summary>Hooks <see cref="SymbolMap.SendInvDrop"/>; returns the original, or null.</summary>
     public static SendInvDropFn InstallSendInvDrop(this HookService h, SendInvDropFn handler) =>
         (SendInvDropFn)h.Install(SymbolMap.SendInvDrop, (IntPtr)handler);
@@ -10897,6 +11323,12 @@ public static unsafe class EngineHooks
     /// <summary>Chains onto <see cref="SymbolMap.SendInputCancelAction"/>; returns the slot holding the next layer, or null.</summary>
     public static SendInputCancelActionFn* ChainSendInputCancelAction(this HookService h, SendInputCancelActionFn handler, int priority) =>
         (SendInputCancelActionFn*)h.Chain(SymbolMap.SendInputCancelAction, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.ActionQueueAddAction"/>; returns the original, or null.</summary>
+    public static ActionQueueAddActionFn InstallActionQueueAddAction(this HookService h, ActionQueueAddActionFn handler) =>
+        (ActionQueueAddActionFn)h.Install(SymbolMap.ActionQueueAddAction, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.ActionQueueAddAction"/>; returns the slot holding the next layer, or null.</summary>
+    public static ActionQueueAddActionFn* ChainActionQueueAddAction(this HookService h, ActionQueueAddActionFn handler, int priority) =>
+        (ActionQueueAddActionFn*)h.Chain(SymbolMap.ActionQueueAddAction, (IntPtr)handler, priority);
     /// <summary>Hooks <see cref="SymbolMap.DoorToggleState"/>; returns the original, or null.</summary>
     public static DoorToggleStateFn InstallDoorToggleState(this HookService h, DoorToggleStateFn handler) =>
         (DoorToggleStateFn)h.Install(SymbolMap.DoorToggleState, (IntPtr)handler);
@@ -10921,18 +11353,6 @@ public static unsafe class EngineHooks
     /// <summary>Chains onto <see cref="SymbolMap.GuiInGameToggleMap"/>; returns the slot holding the next layer, or null.</summary>
     public static GuiInGameToggleMapFn* ChainGuiInGameToggleMap(this HookService h, GuiInGameToggleMapFn handler, int priority) =>
         (GuiInGameToggleMapFn*)h.Chain(SymbolMap.GuiInGameToggleMap, (IntPtr)handler, priority);
-    /// <summary>Hooks <see cref="SymbolMap.GuiInGameDisableGuiPanel"/>; returns the original, or null.</summary>
-    public static GuiInGameDisableGuiPanelFn InstallGuiInGameDisableGuiPanel(this HookService h, GuiInGameDisableGuiPanelFn handler) =>
-        (GuiInGameDisableGuiPanelFn)h.Install(SymbolMap.GuiInGameDisableGuiPanel, (IntPtr)handler);
-    /// <summary>Chains onto <see cref="SymbolMap.GuiInGameDisableGuiPanel"/>; returns the slot holding the next layer, or null.</summary>
-    public static GuiInGameDisableGuiPanelFn* ChainGuiInGameDisableGuiPanel(this HookService h, GuiInGameDisableGuiPanelFn handler, int priority) =>
-        (GuiInGameDisableGuiPanelFn*)h.Chain(SymbolMap.GuiInGameDisableGuiPanel, (IntPtr)handler, priority);
-    /// <summary>Hooks <see cref="SymbolMap.GuiInGameEnableGuiPanel"/>; returns the original, or null.</summary>
-    public static GuiInGameEnableGuiPanelFn InstallGuiInGameEnableGuiPanel(this HookService h, GuiInGameEnableGuiPanelFn handler) =>
-        (GuiInGameEnableGuiPanelFn)h.Install(SymbolMap.GuiInGameEnableGuiPanel, (IntPtr)handler);
-    /// <summary>Chains onto <see cref="SymbolMap.GuiInGameEnableGuiPanel"/>; returns the slot holding the next layer, or null.</summary>
-    public static GuiInGameEnableGuiPanelFn* ChainGuiInGameEnableGuiPanel(this HookService h, GuiInGameEnableGuiPanelFn handler, int priority) =>
-        (GuiInGameEnableGuiPanelFn*)h.Chain(SymbolMap.GuiInGameEnableGuiPanel, (IntPtr)handler, priority);
     /// <summary>Hooks <see cref="SymbolMap.GuiInGamePopUpGuiPanel"/>; returns the original, or null.</summary>
     public static GuiInGamePopUpGuiPanelFn InstallGuiInGamePopUpGuiPanel(this HookService h, GuiInGamePopUpGuiPanelFn handler) =>
         (GuiInGamePopUpGuiPanelFn)h.Install(SymbolMap.GuiInGamePopUpGuiPanel, (IntPtr)handler);

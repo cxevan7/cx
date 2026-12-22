@@ -17,7 +17,10 @@ internal static unsafe partial class EmitterSim
     /// <summary>Birth one particle: place it, orient it, give it a speed, and pick its first UV frame.
     /// <para>The order is the engine's and two steps of it are not interchangeable -- the inherited velocity
     /// is measured against the position the spawn rectangle just chose, and the launch direction is composed
-    /// ONTO the emitter's own orientation rather than replacing it.</para></summary>
+    /// ONTO the emitter's own orientation rather than replacing it.</para>
+    /// <para><paramref name="scale"/> shrinks the spawn rectangle with the object. <c>FountainEmitter::Update</c>
+    /// @0x4b1c70 and <c>ExplosionEmitter::Update</c> @0x4b23a0 pass <c>Gob::GetAdjustedScale</c>;
+    /// <c>SingleEmitter::Update</c> @0x4b2740 passes 1.</para></summary>
     private static void Spawn(ref Slot slot, ref Emitter e, float dt, float scale)
     {
         Particle p = Take(ref slot);
@@ -353,29 +356,16 @@ internal static unsafe partial class EmitterSim
     /// <paramref name="p"/> at contact normal <paramref name="n"/>.</summary>
     internal static void LandStandard(float co, bool chunk, float sizeStart, Particle p, Vector3 n, float dt)
     {
-        bool land;
-        if (co == 0f)
+        RustP18EmitBounceOut o = RustHost.P18SceneEmitLandStandard(co, chunk, sizeStart, p.Pos, p.Vel, n, dt);
+        p.Pos = o.Pos;
+        p.Vel = o.Vel;
+        if (o.Landed != 0)
         {
-            p.Vel = Vector3.Zero;
-            land = true;
+            _bounce.Landed++;
+            p.Splat = 1;
+            p.Quat = new Quat { W = o.Quat.W, X = o.Quat.X, Y = o.Quat.Y, Z = o.Quat.Z };
+            p.SplatNormal = o.SplatNormal;
         }
-        else
-        {
-            float k = dt > 0f ? Math.Clamp(DtRef / dt, MinBounceScale, 1f) : 1f;
-            Vector3 v = p.Vel;
-            Vector3 r = v - 2f * Vector3.Dot(n, v) * n;
-            v = new Vector3(r.X * BounceLoss, r.Y * BounceLoss, r.Z * BounceLoss * co * k);
-            p.Vel = v;
-            land = v.LengthSquared() < LandSpeed2;
-        }
-        if (!land)
-        {
-            // Keep reflected particles strictly on the front side of one-sided faces across matrix rounding.
-            p.Pos += n * BounceBias;
-            return;
-        }
-        SettleSplat(p, n);
-        if (chunk) p.Pos += n * sizeStart;
     }
 
     /// <summary>Point-to-point mover collision and bounce, matching <c>PartEmitter::moveParticleP2PBezier</c>
@@ -392,13 +382,16 @@ internal static unsafe partial class EmitterSim
     /// <summary>Apply P2P bounce reflection and landing/chunk-offset state to <paramref name="p"/>.</summary>
     internal static void LandP2p(float co, bool chunk, float sizeStart, Particle p, Vector3 n)
     {
-        Vector3 v = p.Vel;
-        Vector3 r = v - 2f * Vector3.Dot(n, v) * n;
-        v = r * co;
-        p.Vel = v;
-        p.Pos += n * P2pHitLift;
-        if (v.LengthSquared() < LandSpeed2) SettleSplat(p, n);
-        if (chunk) p.Pos += n * sizeStart;
+        RustP18EmitBounceOut o = RustHost.P18SceneEmitLandP2p(co, chunk, sizeStart, p.Pos, p.Vel, n);
+        p.Pos = o.Pos;
+        p.Vel = o.Vel;
+        if (o.Landed != 0)
+        {
+            _bounce.Landed++;
+            p.Splat = 1;
+            p.Quat = new Quat { W = o.Quat.W, X = o.Quat.X, Y = o.Quat.Y, Z = o.Quat.Z };
+            p.SplatNormal = o.SplatNormal;
+        }
     }
 
     /// <summary>The wind displacement at a point. There is no engine Scene, so it asks Alloy's own field --

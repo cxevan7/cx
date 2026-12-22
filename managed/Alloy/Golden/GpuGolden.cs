@@ -33,6 +33,7 @@ internal static partial class GpuGolden
         if (vk == null) { check.Skip("the device the goldens would run on was refused"); return; }
         try { Run(vk, check, log); }
         finally { vk.Dispose(); }
+        TransferOneQueueRefill(check, log);
         log.Info(check.Ok ? "GpuGolden.SelfCheck: passed" : "GpuGolden.SelfCheck: FAILED");
     }
 
@@ -71,6 +72,7 @@ internal static partial class GpuGolden
         LightmapSelfCheck(vk, check, log);
         PostSelfCheck(vk, check, log);
         ToonSelfCheck(vk, check, log);
+        FbPostHostedSelfCheck(vk, check, log);
         FullCoverLoadSelfCheck(vk, check, log);
         MipChainSelfCheck(vk, check, log);
         CutoutMipsSelfCheck(vk, check, log);
@@ -88,6 +90,7 @@ internal static partial class GpuGolden
         StaleNamedSelfCheck(vk, check, log);
         CopyFlagSelfCheck(vk, check, log);
         DestroyedBufferSelfCheck(vk, check, log);
+        PassCrumbSelfCheck(vk, check, log);
         IndirectRangeSelfCheck(vk, check, log);
         AlloyRenderer.VkComputeModuleSelfCheck(vk, check, log);
         AlloyRenderer.VkAirStagesSelfCheck(vk, check, log);
@@ -100,6 +103,7 @@ internal static partial class GpuGolden
         GuiTwinSelfCheck(vk, check, log);
         GuiTwinSpecSelfCheck(vk, check, log);
         TextBaselineSelfCheck(vk, check, log);
+        GuiFlushSelfCheck(vk, check, log);
         FsrSelfCheck(vk, check, log);
         FsrResolveApprovedSelfCheck(vk, check, log);
         FsrSkyRegressionSelfCheck(vk, check, log);
@@ -116,11 +120,31 @@ internal static partial class GpuGolden
         FeatureTallySelfCheck(vk, check, log);
         DynamicBlendSelfCheck(vk, check, log);
         OitAliasBlendSelfCheck(vk, check, log);
+        OitFoliageSelfCheck(vk, check, log);
+        OitCompositeSelfCheck(vk, check, log);
+        CoverResolveSelfCheck(vk, check, log);
+        SsrRecordSelfCheck(vk, check, log);
+        ProbeFilterSelfCheck(vk, check, log);
+        WorldPassSelfCheck(vk, check, log);
+        GrassPassSelfCheck(vk, check, log);
+        ParticlePassSelfCheck(vk, check, log);
+        BeamPassSelfCheck(vk, check, log);
+        HaloPassSelfCheck(vk, check, log);
+        GlowPassSelfCheck(vk, check, log);
+        HighlightMaskSelfCheck(vk, check, log);
+        StormPassSelfCheck(vk, check, log);
+        WeatherSurfaceSelfCheck(vk, check, log);
+        AirPassSelfCheck(vk, check, log);
+        WaterSnapshotSelfCheck(vk, check, log);
+        WaterCoverSelfCheck(vk, check, log);
+        FluidFxSelfCheck(vk, check, log);
         DisplayBlendSelfCheck(vk, check, log);
         PipelineLibrarySelfCheck(vk, check, log);
+        PipelineLibraryLifetimeSelfCheck(vk, check, log);
         LinkedVerticesSelfCheck(vk, check, log);
         BindlessPastSelfCheck(vk, check, log);
         DeferredWalkSelfCheck(vk, check, log);
+        LightGridSelfCheck(vk, check, log);
         DeferredWalkApprovedSelfCheck(vk, check, log);
         DeferredTileRegressionsSelfCheck(vk, check, log);
         ReactiveApprovedSelfCheck(vk, check, log);
@@ -157,11 +181,13 @@ internal static partial class GpuGolden
         HighlightResolveSelfCheck(vk, check, log);
         LutApprovedSelfCheck(vk, check, log);
         HighlightWalkSelfCheck(vk, check, log);
+        TriggerDecalSelfCheck(vk, check, log);
         BlendedReactiveSelfCheck(vk, check, log);
         AoContactSelfCheck(vk, check, log);
         AoAccumSelfCheck(vk, check, log);
         CullPassVk.GoldenCheck(vk, check, log);
         CasterGatherVk.GoldenCheck(vk, check, log);
+        CasterLayeredSelfCheck(vk, check, log);
         ContentSolidSelfCheck(vk, check, log);
         ContentTintSelfCheck(vk, check, log);
         ResidencyApprovedSelfCheck(vk, check, log);
@@ -169,8 +195,10 @@ internal static partial class GpuGolden
         EvictFoundSelfCheck(vk, check, log);
         ContentTintApprovedSelfCheck(vk, check, log);
         ContentSelfIllumSelfCheck(vk, check, log);
+        ContentInlineSelfCheck(vk, check, log);
         RainRingSelfCheck(vk, check, log);
         WeatherImpulseSelfCheck(vk, check, log);
+        FluidNsSelfCheck(vk, check, log);
         AoMapApprovedSelfCheck(vk, check, log);
         UnseenSilhouetteApprovedSelfCheck(vk, check, log);
         UnseenFadeApprovedSelfCheck(vk, check, log);
@@ -179,6 +207,7 @@ internal static partial class GpuGolden
         HostedMainApprovedSelfCheck(vk, check, log);
         vk.PresentDeviceCheck(check, log);
         vk.PresentHoldCheck(check, log);
+        vk.FrameHoldCheck(check, log);
         vk.UploadApprovedExamples(check);
         vk.ScreenCheck(check, log);
     }

@@ -31,6 +31,10 @@ internal static unsafe class SymbolMap
     /// <see cref="PlayerIdentity"/> for the radial layout's key and by <c>ServerPing</c> for the /fps readout.</summary>
     [Fn("sret(CNetLayer this)")]
     public const string GetServerNetworkAddress = "_ZN9CNetLayer23GetServerNetworkAddressEv";
+    /// <summary>CNetLayer::GetSessionName() @0x6b9d30 returns a CExoString BY VALUE (the human-readable server
+    /// session name): Itanium <c>(CExoString* sret, CNetLayer* this)</c>, Win64 <c>(this, sret)</c>.</summary>
+    [Fn("sret(CNetLayer this)")]
+    public const string GetSessionName = "_ZN9CNetLayer14GetSessionNameEv";
     [Fn("long(IntPtr master)")]
     public const string ClientAiUpdateState = "_ZN15CClientAIMaster11UpdateStateEv";
     [Fn("long(CGuiMan this, float dt)")]
@@ -80,6 +84,10 @@ internal static unsafe class SymbolMap
     /// keyboard capture stays. CX hides the stock voice command panel with it.</summary>
     [Fn("void(CGuiPanel this)")]
     public const string GuiPanelHide = "_ZN9CGuiPanel4HideEv";
+    /// <summary>CGuiPanel::UnHide() -- clears the hidden bit and puts the model back in its scene when the panel is
+    /// active and was not already showing. CX restores the stock action queue and effect bar with it.</summary>
+    [Fn("void(CGuiPanel this)")]
+    public const string GuiPanelUnHide = "_ZN9CGuiPanel6UnHideEv";
     /// <summary>CQuickChat::Activate() -- the quick chat key (V unless rebound) opens the voice command menu at its root and activates its panel. Hooked after,
     /// to hide that panel while the CX chatbox draws the menu.</summary>
     [Fn("void(CQuickChat this)")]
@@ -165,13 +173,6 @@ internal static unsafe class SymbolMap
     /// internal; disables input, stores <c>state</c> at <c>internal+0x450</c> (1 = local stall, 2 = area transition).</summary>
     [Fn("IntPtr(CClientExoApp this, int state, IntPtr image, int rebuild)")]
     public const string StartLoadBar = "_ZN13CClientExoApp12StartLoadBarEiPKci";
-    /// <summary><c>CGuiAreaLoadscreen::Update(float dt)</c> @0x66ba00 (Windows rva <c>0x837a30</c>) -- waits for the
-    /// placed player creature and its gob while <see cref="EngineLayout.LoadscreenWaitingForPlayer"/> is non-zero, then
-    /// removes the status bar, shows the mouse, notifies <c>GUIEVENT_AREA_LOADSCREEN_FINISHED</c> (<c>0x11</c>), and
-    /// fades out. Hooked by the lightmap loading hold so the loading screen stays up locally without delaying
-    /// <see cref="SendAreaLoaded"/>.</summary>
-    [Fn("int(CGuiAreaLoadscreen this, float dt)")]
-    public const string LoadscreenUpdate = "_ZN18CGuiAreaLoadscreen6UpdateEf";
     // chat-render probe -- Linux-only throwaway; no Windows anchors (skip + log there).
     public const string AppendToMsgBuffer   = "_ZN10CGuiInGame17AppendToMsgBufferE10CExoStringjji7CResRef"; // inbound tap
     // chat-render suppression: SkipOriginal these so vanilla draws nothing. AppendToChatBuffer stops
@@ -264,6 +265,19 @@ internal static unsafe class SymbolMap
     /// <inheritdoc cref="SendChatTalk"/>
     [Fn("void(IntPtr msg, uint playerId, IntPtr text)")]
     public const string SendChatTellId  = "_ZN11CNWCMessage27SendPlayerToServerChat_TellEj10CExoString";         // minor 0x04, (playerId, text) -- vanilla /t path
+    /// <summary>CClientExoApp::AddFeedbackMessage(unsigned short id, CNWCCMessageData*, CExoString): puts feedback
+    /// message <c>id</c> in the chat log. <c>ParseChatString</c> calls it with 0x6a, a null data pointer and an
+    /// empty string when a tell names nobody on the roster.</summary>
+    [Fn("void(IntPtr app, int id, IntPtr data, IntPtr text)")]
+    public const string AddFeedbackMessage = "_ZN13CClientExoApp18AddFeedbackMessageEtP16CNWCCMessageData10CExoString";
+    /// <summary>CNWCMessage::SendPlayerToServerParty_Action(unsigned int objectId, int action): one party action.
+    /// <c>ParseChatString</c> sends action 4 with the object id at <c>CNWCPlayer+0x38</c> for <c>/invite</c>, and
+    /// action 6 with the invalid object id for <c>/accept</c>.</summary>
+    [Fn("void(IntPtr msg, uint objectId, int action)")]
+    public const string SendPartyAction = "_ZN11CNWCMessage30SendPlayerToServerParty_ActionEji";
+    /// <summary>CClientExoApp::GetDebugMode(): non-zero in debug mode, which lets a non-DM run <c>/d</c>.</summary>
+    [Fn("int(IntPtr app)")]
+    public const string GetDebugMode = "_ZN13CClientExoApp12GetDebugModeEv";
     /// <inheritdoc cref="SendChatTalk"/>
     [Fn("void(IntPtr msg, IntPtr text)")]
     public const string SendChatParty   = "_ZN11CNWCMessage28SendPlayerToServerChat_PartyE10CExoString";        // minor 0x06
@@ -352,12 +366,21 @@ internal static unsafe class SymbolMap
     /// <inheritdoc cref="FeedbackHitCheckHostile"/>
     [Fn("int(CClientExoAppInternal this, IntPtr* obj, IntPtr point, int* ground, int mask)")]
     public const string FeedbackHitCheckNonHostile = "_ZN21CClientExoAppInternal26FeedbackHitCheckNonHostileEPP10CNWCObjectP6VectorPii";
+    /// <summary><c>CClientExoAppInternal::SetHitcheckIgnoreList(List&lt;CAurObject*&gt;*)</c> @0x645970 (Windows rva 0x6e1700):
+    /// appends every non-usable/ignored world object's model to <c>CHitInfo+0x10</c> before a camera pick so decor and
+    /// non-usable placeables are skipped, matching <c>FeedbackHitCheck</c>.</summary>
+    [Fn("void(CClientExoAppInternal this, IntPtr ignoreList)")]
+    public const string SetHitcheckIgnoreList = "_ZN21CClientExoAppInternal21SetHitcheckIgnoreListEP4ListIP10CAurObjectE";
     [Fn("int()")]
     public const string SdlGetModState  = "SDL_GetModState";                            // live Ctrl/Shift/Alt state at capture
     /// <summary><c>SDL_GetKeyboardFocus()</c>: the window holding keyboard focus, null while the game is in the
     /// background. What chat reads to notify only when nobody is looking.</summary>
     [Fn("IntPtr()")]
     public const string SdlGetKeyboardFocus = "SDL_GetKeyboardFocus";
+    /// <summary><c>SDL_ShowSimpleMessageBox(flags, title, message, window)</c>: a modal OS message box that returns once
+    /// the player dismisses it, 0 on success. What <see cref="OsDialog"/> raises a warning with.</summary>
+    [Fn("int(uint flags, byte* title, byte* message, IntPtr window)")]
+    public const string SdlShowSimpleMessageBox = "SDL_ShowSimpleMessageBox";
     [Fn("uint(int* x, int* y)")]
     public const string SdlGetMouseState = "SDL_GetMouseState";
     /// <summary><c>SDL_CaptureMouse(SDL_bool)</c>: while on, SDL keeps reporting the pointer and its buttons outside the window.</summary>
@@ -597,6 +620,27 @@ internal static unsafe class SymbolMap
     /// at +0x108 and forwards to the mouse-capture object. Text selection chains it for the drag.</summary>
     [Fn("void(IntPtr self, int x, int y)")]
     public const string GuiManHandleMouseMove = "_ZN7CGuiMan15HandleMouseMoveEii";
+    /// <summary><c>CGuiMan::HandleLMouseDown(int doubleClick)</c>: dispatches a left press to the hit GUI object.</summary>
+    [Fn("int(IntPtr self, int dblClick)")]
+    public const string GuiManHandleLMouseDown = "_ZN7CGuiMan16HandleLMouseDownEi";
+    /// <summary><c>CGuiMan::HandleLMouseUp()</c>: finishes mouse capture on left release.</summary>
+    [Fn("void(IntPtr self)")]
+    public const string GuiManHandleLMouseUp = "_ZN7CGuiMan14HandleLMouseUpEv";
+    /// <summary><c>CGuiMan::ReleaseMouse(CGuiObject*)</c>: releases mouse capture held by a GUI object.</summary>
+    [Fn("void(CGuiMan this, IntPtr obj)")]
+    public const string GuiManReleaseMouse = "_ZN7CGuiMan12ReleaseMouseEP10CGuiObject";
+    /// <summary><c>CGuiDragBar::HandleLMouseDown()</c>: begins a native height-handle drag.</summary>
+    [Fn("void(IntPtr self)")]
+    public const string GuiDragBarHandleLMouseDown = "_ZN11CGuiDragBar16HandleLMouseDownEv";
+    /// <summary><c>CGuiDragBar::HandleMouseMoveCaptured(int x, int y)</c>: updates a dragged height handle.</summary>
+    [Fn("void(IntPtr self, int x, int y)")]
+    public const string GuiDragBarHandleMouseMoveCaptured = "_ZN11CGuiDragBar23HandleMouseMoveCapturedEii";
+    /// <summary><c>CGuiDragBar::HandleLMouseUp()</c>: finishes a native height-handle drag.</summary>
+    [Fn("void(IntPtr self)")]
+    public const string GuiDragBarHandleLMouseUp = "_ZN11CGuiDragBar14HandleLMouseUpEv";
+    /// <summary><c>CGuiObject::HandleLMouseDown()</c>: base no-op press handler (vtable identity test for passive panel frames).</summary>
+    [Fn("void(IntPtr self)")]
+    public const string GuiObjectHandleLMouseDown = "_ZN10CGuiObject16HandleLMouseDownEv";
     /// <summary><c>CGuiMan::RefreshMouseModel()</c> @0x57fe30: swaps the pointer model between <c>gui_mouse</c>
     /// (software cursor) and <c>gui_empty</c> (hardware pointer) on every <c>SetMouseMode</c> transition. Chained by
     /// <c>PointerCapture</c> to hold <c>SDL_ShowCursor(0)</c> while software cursor mode is active.</summary>
@@ -996,6 +1040,12 @@ internal static unsafe class SymbolMap
     /// (FRAGMENT_LIGHTING=1), so <c>EnableLights</c> is the live arm and <c>EnableLightsDynamicOnly</c> is
     /// dead. Read, never written -- the shim replicates RSP's gate rather than assuming its value.</summary>
     public const string FullDynamicLighting = "g_bFullDynamicLighting";
+    /// <summary><c>LightManager::GetLensFlareLights()</c> @0x4c1d80 -- returns the frame's flare-light list
+    /// (<c>CExoArrayList&lt;PartLight*&gt;*</c>) consumed by <c>Scene::RenderLensFlares</c>. Hooked by
+    /// <c>HalosRustService</c> so disabling light halos suppresses vanilla lens flares without altering
+    /// <c>RenderInterface</c> state.</summary>
+    [Fn("IntPtr(LightManager this)")]
+    public const string LightManagerGetLensFlareLights = "_ZN12LightManager18GetLensFlareLightsEv";
     /// <summary><c>AurPartTriggerCreate(scene, points, n, snap, colour, data)</c> @0x4da840: an area transition's
     /// prism, filed into the scene's BSP -- which a DB-mode scene does not have, so <see cref="CX.Alloy.Db.DbTriggers"/>
     /// chains it to keep its own list.</summary>
@@ -1632,7 +1682,7 @@ internal static unsafe class SymbolMap
     public const string SdlGetWindowGrab = "SDL_GetWindowGrab";
     /// <summary><c>CGuiInGame::ToggleOff()</c> @0x66dda0 / <c>UnToggleOff()</c> @0x66e930 -- the engine's own
     /// hide/show of the whole in-game GUI (every panel, quick chat, the NUI scope), the pair the server's
-    /// Cutscene_HideGui message (major 0x33 minor 7) and <c>SetCutsceneMode</c> call. The free camera
+    /// Cutscene_HideGui message (major 0x33 minor 7) and <c>SetCutsceneMode</c> call. Photo mode
     /// hides the UI through exactly these; <c>this</c> = <c>CClientExoAppInternal+0x90</c>.</summary>
     [Fn("void(CGuiInGame this)")]
     public const string GuiInGameToggleOff = "_ZN10CGuiInGame9ToggleOffEv";
@@ -2225,6 +2275,11 @@ internal static unsafe class SymbolMap
     /// a zero, which is exactly what makes it the "the engine already has this one" test.</summary>
     [Fn("IntPtr(byte* name)")]
     public const string BinaryFindModel = "_Z15BinaryFindModelPKc";
+    /// <summary><c>ExoLog::EmitStartupInfo()</c> @0x4df3a0 -- called once in <c>main()</c> immediately after
+    /// <c>CClientExoApp::Initialize</c> (once all key tables, BIFs, HAKs, Override, Workshop, and <c>nwn.ini</c>
+    /// aliases are mounted) and ahead of <c>BeginIntro</c> / GUI / audio init. Hooked for headless model compile.</summary>
+    [Fn("void()")]
+    public const string ExoLogEmitStartupInfo = "_ZN6ExoLog15EmitStartupInfoEv";
     /// <summary><c>CNWTileSet::GetTileData(int)</c> @0x5e10d0 -- the i-th <c>CNWTileData</c> of a loaded tileset
     /// (records of 0xb8 from <c>tileset+0x58</c> / Windows <c>+0x60</c>). Logs an EXOWARNING past the count, so
     /// callers stop at <see cref="EngineLayout.TileSetTileCount"/>.</summary>
@@ -2344,6 +2399,11 @@ internal static unsafe class SymbolMap
     /// <summary><c>CNWCCreature::PerformCastSpellLikeAbility</c> (Linux nm @0x728ba0, Windows rva 0x804e20).</summary>
     [Fn("void(CNWCCreature this, uint spellId, byte casterLevel, uint targetOid, VectorArg pos)")]
     public const string PerformCastSla = "_ZN12CNWCCreature27PerformCastSpellLikeAbilityEjhj6Vector";
+    /// <summary><c>CNWCCreature::PerformFeat(int feat, uint target, Vector*)</c> (Linux nm @0x7280a0, Windows rva
+    /// 0x805310): sends the use-feat input, the feat id in the low word and its sub-feat in the high one. The
+    /// position is a pointer on both ABIs.</summary>
+    [Fn("void(CNWCCreature this, int feat, uint targetOid, IntPtr pos)")]
+    public const string PerformFeat = "_ZN12CNWCCreature11PerformFeatEijP6Vector";
     /// <summary><c>CNWRules::GetMetaMagicLevelCost(uchar)</c>: live ruleset.2da metamagic slot cost (signed byte).</summary>
     [Fn("byte(CNWRules this, byte meta)")]
     public const string RulesMetaMagicCost = "_ZN8CNWRules21GetMetaMagicLevelCostEh";
@@ -2808,6 +2868,28 @@ internal static unsafe class SymbolMap
     /// for an inventory item, its name and sell price (TLK 61619), or blank for an id that is no item.</summary>
     [Fn("void(IntPtr panel, uint item)")]
     public const string StoreMouseoverInventoryItem = "_ZN11CPanelStore28HandleMouseoverInventoryItemEj";
+    /// <summary><c>CClientExoApp::GetWorldStore()</c> @0x6371e0 (Windows rva 0x6ac320): the client's active <c>CNWCStore*</c>.</summary>
+    [Fn("CNWCStore(CClientExoApp this)")]
+    public const string GetWorldStore = "_ZN13CClientExoApp13GetWorldStoreEv";
+    /// <summary><c>CClientExoApp::GetOtherInventoryPanel()</c> @0x637ca0 (Windows rva 0x6abfd0): henchman/associate inventory panel.</summary>
+    [Fn("CPanelInventory(CClientExoApp this)")]
+    public const string GetOtherInventoryPanel = "_ZN13CClientExoApp22GetOtherInventoryPanelEv";
+    /// <summary><c>CNWCStore::GetIsRestrictedBuyItem(int baseItem)</c> @0x80bb20 (Windows rva 0x841890): non-zero when the store refuses to buy items of this base type.</summary>
+    [Fn("int(CNWCStore this, int baseItem)")]
+    public const string StoreIsRestrictedBuyItem = "_ZN9CNWCStore22GetIsRestrictedBuyItemEi";
+    /// <summary><c>CGuiStoreInvBox::HandleInventorySingleClick(CNWCItem*)</c> @0x9c5200 (Windows rva 0x97bb90): called by <c>CGuiMultiInvbox::HandleLMouseUp</c> on an undragged click in the store grid; opens the buy confirm modal in vanilla.</summary>
+    [Fn("int(IntPtr box, CNWCItem item)")]
+    public const string StoreBoxSingleClick = "_ZN15CGuiStoreInvBox26HandleInventorySingleClickEP8CNWCItem";
+    /// <summary><c>CGuiMultiInvbox::HandleLMouseUp()</c> @0x690940 (Windows rva 0x881ec0): ends drag or invokes <c>HandleInventorySingleClick</c> when undragged.</summary>
+    [Fn("void(IntPtr box)")]
+    public const string MultiInvboxLMouseUp = "_ZN15CGuiMultiInvbox14HandleLMouseUpEv";
+    /// <summary><c>CGuiDragSource::CancelDrag()</c> @0x596c30 (Windows name-exported): cancels click-drag capture cleanly after an instant quick-sell click.</summary>
+    [Fn("void(CGuiDragSource this)")]
+    public const string DragSourceCancelDrag = "_ZN14CGuiDragSource10CancelDragEv";
+    /// <summary><c>CGuiItemMenu::RadialMenuItemBuy(long)</c> @0x7d0ae0 (Windows rva 0x9a8240): compared against <c>RadialSlot.Fn</c> to detect the Buy row independent of TLK language.</summary>
+    public const string ItemMenuBuy = "_ZN12CGuiItemMenu17RadialMenuItemBuyEl";
+    /// <summary><c>CGuiItemMenu::RadialMenuItemSell(long)</c> @0x7d0b80 (Windows rva 0x9a84a0): compared against <c>RadialSlot.Fn</c> to detect the Sell row independent of TLK language.</summary>
+    public const string ItemMenuSell = "_ZN12CGuiItemMenu18RadialMenuItemSellEl";
     /// <summary><c>..._Drop(uint item, float x, float y, float z)</c> @0x800b20 (rva 0x7c0c90), major 12 minor 3.
     /// The world point for "at my feet" is the player creature's own position,
     /// <see cref="EngineLayout.ObjPosition"/> (<c>new CNWCObject(playerCreature).Position</c>).</summary>
@@ -2838,6 +2920,11 @@ internal static unsafe class SymbolMap
     /// What <c>CPanelActionQueue::HandleActionClick</c> sends when a player cancels an action-queue icon.</summary>
     [Fn("void(IntPtr msg, ushort actionType, ushort groupId)")]
     public const string SendInputCancelAction = "_ZN11CNWCMessage36SendPlayerToServerInput_CancelActionEtt";
+    /// <summary><c>CPanelActionQueue::AddAction(ushort type, ushort group, uint target, Vector pos, CGuiIcon* icon)</c>
+    /// @0x6761b0 (rva 0x873df0). Only the PlayerInfo update's 'A' block calls it, and for types 4 and 19 the last read
+    /// before the call is the spell id DWORD, so a hook reads it at the message cursor minus 4.</summary>
+    [Fn("void(IntPtr panel, ushort actionType, ushort groupId, uint target, VectorArg pos, IntPtr icon)")]
+    public const string ActionQueueAddAction = "_ZN17CPanelActionQueue9AddActionEttj6VectorP8CGuiIcon";
     /// <summary><c>CNWCDoor::ToggleDoorState()</c> @0x754a90 (rva 0x86e810) -- sends <c>ChangeDoorState</c>
     /// (open or close) directly without walking through an open area-transition door.</summary>
     [Fn("void(CNWCDoor this)")]
@@ -2856,14 +2943,6 @@ internal static unsafe class SymbolMap
     /// area map panel. Hooked directly by <c>MapService</c> so the M key, HUD map button, and radial open CX Map.</summary>
     [Fn("void(CGuiInGame this)")]
     public const string GuiInGameToggleMap = "_ZN10CGuiInGame9ToggleMapEv";
-    /// <summary><c>CGuiInGame::DisableGuiPanel(int panel, uint target)</c> (Linux nm @0x6709f0, Windows rva 0x6f7160):
-    /// server-sent GUI panel disable (panel 2 = minimap/area map, target = area OID or 0x7f000000 for global).</summary>
-    [Fn("void(CGuiInGame this, int panel, uint target)")]
-    public const string GuiInGameDisableGuiPanel = "_ZN10CGuiInGame15DisableGuiPanelEij";
-    /// <summary><c>CGuiInGame::EnableGuiPanel(int panel, int clear, uint target)</c> (Linux nm @0x672c40, Windows
-    /// rva 0x6f75d0): clears a server-sent GUI panel disable when <c>clear != 0</c>.</summary>
-    [Fn("void(CGuiInGame this, int panel, int clear, uint target)")]
-    public const string GuiInGameEnableGuiPanel = "_ZN10CGuiInGame14EnableGuiPanelEiij";
     /// <summary><c>CGuiInGame::PopUpGuiPanel(int panel)</c> (Linux nm @0x6723b0, Windows rva 0x6f9c40): server-driven
     /// popup of a GUI panel (panel 2 = area map), bypassing the disabled gate without toggling an open map closed.</summary>
     [Fn("void(CGuiInGame this, int panel)")]
@@ -3068,8 +3147,7 @@ internal static unsafe class SymbolMap
     /// engine's, and a guess there silently tilts every server-driven transform.</summary>
     public const string YawPitchRoll = "_Z12YawPitchRollfff";
     /// <summary><c>AurSetPalette(int, char const*)</c> @0x485190 -- the object-free palette setter;
-    /// <c>PltPalettes</c> answers it from a CPU row buffer and builds the texture in Alloy's bracket
-    /// (docs/alloy-db-texture-mode.md).</summary>
+    /// <c>PltPalettes</c> answers it from a CPU row buffer and builds the texture in Alloy's bracket.</summary>
     [Fn("int(int slot, byte* resref)")]
     public const string AurSetPalette = "_Z13AurSetPaletteiPKc";
     /// <summary><c>controlpart(char*)</c> @0x5437b0 -- the console function <c>CNWCArea::SetGlobalLightAmbient</c>
@@ -3321,7 +3399,6 @@ internal static unsafe class SymbolMap
         [SendAreaLoaded]              = At(),
         [AreaSetTile]                 = At(),
         [StartLoadBar]                = At(),
-        [LoadscreenUpdate]            = At(),
         [AreaLoadArea]                = At(),
         [AreaAddPlaceableStatic]      = At(),
         [GetNWCMessage]               = At(),
@@ -3350,8 +3427,10 @@ internal static unsafe class SymbolMap
         [WalkPlayerToPoint] = At(),          // action camera: "gui_nowalk" string, unique on both builds
         [FeedbackHitCheckHostile] = At(),    // action camera: the picker with GetHeightTransition (Callees)
         [FeedbackHitCheckNonHostile] = At(), // action camera: the other picker, same caller cluster
+        [SetHitcheckIgnoreList] = At(),      // called from FeedbackHitCheckHostile right before raycast (0x458 ignore list)
         [SdlGetModState]  = Nm("SDL_GetModState"),
         [SdlGetKeyboardFocus] = Nm("SDL_GetKeyboardFocus"),
+        [SdlShowSimpleMessageBox] = Nm("SDL_ShowSimpleMessageBox"),
         // head tracking: the three Gob/Part/LookAtAnimation symbols are shared-engine exports; only the
         // CNWC* chooser needs an anchor (its Windows caller-of-"HEADTRACK" chain, docs/windows-symbols.md).
         [UpdateLookAt]       = At(),
@@ -3404,6 +3483,13 @@ internal static unsafe class SymbolMap
         [AurPartTriggerSetHighlightParams] = Nm("?AurPartTriggerSetHighlightParams@@YAXPEAVPartTrigger@@AEBVVector@@M_NM@Z"),
         [GuiManHandleKeyPress] = Nm("?HandleKeyPress@CGuiMan@@QEAAHH@Z"),
         [GuiManHandleMouseMove] = Nm("?HandleMouseMove@CGuiMan@@QEAAXHH@Z"),
+        [GuiManHandleLMouseDown] = Nm("?HandleLMouseDown@CGuiMan@@QEAAHH@Z"),
+        [GuiManHandleLMouseUp] = Nm("?HandleLMouseUp@CGuiMan@@QEAAXXZ"),
+        [GuiManReleaseMouse] = Nm("?ReleaseMouse@CGuiMan@@QEAAXPEAVCGuiObject@@@Z"),
+        [GuiDragBarHandleLMouseDown] = Nm("?HandleLMouseDown@CGuiDragBar@@MEAAXXZ"),
+        [GuiDragBarHandleMouseMoveCaptured] = Nm("?HandleMouseMoveCaptured@CGuiDragBar@@MEAAXHH@Z"),
+        [GuiDragBarHandleLMouseUp] = Nm("?HandleLMouseUp@CGuiDragBar@@MEAAXXZ"),
+        [GuiObjectHandleLMouseDown] = Nm("?HandleLMouseDown@CGuiObject@@MEAAXXZ"),
         [GuiManRefreshMouseModel] = Nm("?RefreshMouseModel@CGuiMan@@QEAAXXZ"),
         [GuiEditHandleLMouseDown] = Nm("?HandleLMouseDown@CGuiEdit@@MEAAXXZ"),
         [GuiEditSetFocus] = Nm("?SetFocus@CGuiEdit@@QEAAXXZ"),
@@ -3446,6 +3532,7 @@ internal static unsafe class SymbolMap
         [RiBindBuffer]               = Nm("?BindBuffer@RenderInterface@@SAXII@Z"),
         [GuiPanelDeactivate]         = Nm("?Deactivate@CGuiPanel@@QEAAXH@Z"),
         [GuiPanelHide]               = Nm("?Hide@CGuiPanel@@QEAAXXZ"),
+        [GuiPanelUnHide]             = Nm("?UnHide@CGuiPanel@@QEAAXXZ"),
         [GuiModalPanelDeactivate]    = Nm("?Deactivate@CGuiModalPanel@@QEAAXH@Z"),
         [GuiPanelUnToggleOff]        = Nm("?UnToggleOff@CGuiPanel@@QEAAXXZ"),
         // Portraits: the texture guard keys on the two vftables. Not exported; RVAs from the RTTI type descriptors
@@ -3474,6 +3561,9 @@ internal static unsafe class SymbolMap
         [NotifyServerGuiEvent]   = At(),
         [GetPlayerByPlayerName]  = At(),
         [GetPlayerByCreatureName]= At(),
+        [AddFeedbackMessage]     = At(),
+        [SendPartyAction]        = At(),
+        [GetDebugMode]           = At(),
         [GetModule]              = At(),
         [SendChatTalk]           = At(),   // major 9 minor 1
         [SendChatShout]          = At(),   // minor 2
@@ -3567,6 +3657,7 @@ internal static unsafe class SymbolMap
         [AuroraGetResource] = Nm("?GetResource@CAuroraInterface@@SAPEAXPEBD0PEAH@Z"),
         [AuroraReleaseResource] = Nm("?ReleaseResource@CAuroraInterface@@SAXPEAX@Z"),
         [BinaryFindModel] = Nm("?BinaryFindModel@@YAPEAVModel@@PEBD@Z"),
+        [ExoLogEmitStartupInfo] = Nm("?EmitStartupInfo@ExoLog@@YAXXZ"),
         [ModelTable] = Nm("?Models@@3V?$List@PEAVModel@@@@A"),
         [FindAnimation] = Nm("?FindAnimation@@YAPEAVAnimation@@PEAVModel@@PEBD@Z"),
         [FindAnimScale] = Nm("?FindAnimScale@@YAMPEAVModel@@PEAVAnimation@@@Z"),
@@ -3606,7 +3697,7 @@ internal static unsafe class SymbolMap
         // +0x280) with tools/ghidra/ScanOffsets.java -- bodies decompile identical to Linux, vtable slots -8.
         [TurnCamera] = At(),
         [TiltCamera] = At(),
-        [SetDialogCamera] = At(),   // dialog message handler (0x7962f0) callee; writes CNWCModule+0x258 (docs/engine-layout.md)
+        [SetDialogCamera] = At(),   // dialog message handler (0x7962f0) callee; writes CNWCModule+0x258 (EngineLayout)
         [UpdateDriveMode] = At(),   // the one function carrying both 499999 and 250000 (ScanOffsets)
         [WalkUpdateLocation] = At(),   // the one function with both "RUNDIST" and "WALKDIST" (StringRefs)
         [TestDirectLine] = At(),       // WalkPlayerToPoint's 7-slot line-test callee (docs/windows-symbols.md)
@@ -3653,6 +3744,7 @@ internal static unsafe class SymbolMap
         [ForceDialogVisible] = LinuxOnly("empty body on both builds; nothing to skip"),
         [FullDynamicLighting] = Nm("?g_bFullDynamicLighting@@3HA"),
         [GetServerNetworkAddress] = Nm("?GetServerNetworkAddress@CNetLayer@@QEAA?AVCExoString@@XZ"),
+        [GetSessionName] = Nm("?GetSessionName@CNetLayer@@QEAA?AVCExoString@@XZ"),
         [GlActiveTextureStage] = Nm("?m_activeTextureStage@GLRender@@0IA"),
         [GlBoundTextures] = Nm("?m_boundTextures@GLRender@@0PAUBoundTexture@1@A"),
         [GlEnabledTextureStages] = Nm("?m_bEnabledTextureStages@GLRender@@0IA"),
@@ -3747,6 +3839,7 @@ internal static unsafe class SymbolMap
         [QuickbarReposition] = At(),
         [ReloadGrass] = Nm("?ReloadGrass@Scene@@UEAAXXZ"),
         [RenderDrawBucket] = Nm("?RenderDrawBucket@Scene@@QEAAXH@Z"),
+        [LightManagerGetLensFlareLights] = Nm("?GetLensFlareLights@LightManager@@QEAAAEAV?$List@PEAVPartLight@@@@XZ"),
         [ComputeStaticLighting] = Nm("?ComputeStaticLighting@CAurScene@@UEAAXXZ"),
         [ResManDemand] = Nm("?Demand@CExoResMan@@QEAAPEAXPEAVCRes@@@Z"),
         [ResManServiceFromManifest] = Nm("?ServiceFromManifest@CExoResMan@@AEAAHPEAVCRes@@@Z"),
@@ -3910,6 +4003,7 @@ internal static unsafe class SymbolMap
         [SendSpellUnmemorize]      = At(),
         [PerformCastSpell]         = At(),
         [PerformCastSla]           = At(),
+        [PerformFeat]              = At(),
         [RulesMetaMagicCost]       = Nm("?GetMetaMagicLevelCost@CNWRules@@QEAAEE@Z"),
         [RulesGetFeat]             = Nm("?GetFeat@CNWRules@@QEAAPEAVCNWFeat@@G@Z"),
         [SpellGetLevel]            = Nm("?GetSpellLevel@CNWSpell@@QEAAEE@Z"),
@@ -4050,6 +4144,14 @@ internal static unsafe class SymbolMap
         [SendStoreRequestSell]   = At(),   // 7 / 2: the one 7 / 2 send; sets the item's sell flag (+0x240) first, as Linux (+0x260)
         [ActiveStorePanel]       = At(),   // OnDeactivate zeroes it, then the store's +0x178 and panel +0x170 (Linux +0x198, +0x190)
         [StoreMouseoverInventoryItem] = At(), // TLK 61619, the 33-char name cut, markup +0x17c/+0x180, cap +0x18c, label +0x468
+        [GetWorldStore]          = At(),   // called by HandleMouseoverInventoryItem, HandleMouseoverStoreItem, and OnDeactivate
+        [GetOtherInventoryPanel] = At(),   // called by RadialMenuItemBuy, HandleInventorySingleClick, and OnActivate
+        [StoreIsRestrictedBuyItem] = At(), // called by HandleMouseoverInventoryItem (rva 0x97bc20)
+        [StoreBoxSingleClick]    = At(),   // CGuiStoreInvBox::HandleInventorySingleClick: calls RequestBuy (rva 0x882cc0)
+        [MultiInvboxLMouseUp]    = At(),   // CGuiMultiInvbox::HandleLMouseUp: checks +0x118, calls DragSource::HandleLMouseUp + slot +0x100
+        [DragSourceCancelDrag]   = Nm("?CancelDrag@CGuiDragSource@@IEAAXXZ"),
+        [ItemMenuBuy]            = At(),   // CGuiItemMenu::RadialMenuItemBuy: calls SendStoreRequestBuy (rva 0x7c3c10)
+        [ItemMenuSell]           = At(),   // CGuiItemMenu::RadialMenuItemSell: calls SendStoreRequestSell (rva 0x7c3d00)
         [SendInvDrop]            = At(),   // 12 / 3
         [SendGuiInvStatus]       = At(),   // 13 / 1
         [SendGuiInvSelectPanel]  = At(),   // 13 / 2
@@ -4057,14 +4159,13 @@ internal static unsafe class SymbolMap
         [SendInputSplitItem]     = At(),   // 6 / 23
         [SendInputMergeItem]     = At(),   // 6 / 22
         [SendInputCancelAction]  = At(),   // 6 / 20
+        [ActionQueueAddAction]   = At(),   // PlayerInfo 'A' block (rva 0x7b4f70) calls it; writes +0xec/+0xee/+0xd8
         [DoorToggleState]        = At(),   // CNWCDoor::ToggleDoorState (PerformDefaultActionOnDoor & CGuiDoorMenu)
         [SendInputAttack]        = At(),   // 6 / 2
         [PartyMemberPortraitClick] = At(), // PB_PNL_MEMBER ctor +0x120 callback; member oid at +0x328
 
         // ---- area map & map-pin messaging ----
         [GuiInGameToggleMap]       = At(), // HandleMapButton & PopUpGuiPanel case 2 target (not inlined on Win)
-        [GuiInGameDisableGuiPanel] = At(), // panel 2 = area map, inserts target into disabled tree + deactivates +0xb8
-        [GuiInGameEnableGuiPanel]  = At(), // panel 2 clear != 0 erases target from disabled tree
         [GuiInGamePopUpGuiPanel]   = At(), // sets disable override, dispatches panel switch (case 2 -> ToggleMap)
         [AreaRemoveMapPin]         = At(), // removes pin by id from CNWCArea +0x2b8/+0x2c0 list
         [NetLayerGetGameMasterPermision] = Nm("?GetGameMasterPermision@CNetLayer@@QEBAHXZ"),

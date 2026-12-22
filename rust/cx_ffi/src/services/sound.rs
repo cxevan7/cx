@@ -1,12 +1,14 @@
 //! Phase 13 Slice 1 FFI exports: Sound vertical (`SoundService`, `SoundStreams`, `SoundExit`,
 //! `SoundScene`, `SoundCore` helpers) and `CrashReport`.
 
-use cx_core::services::sound::{area_material, reverb_mode, should_mute_background};
+use core::ffi::c_void;
+
+use cx_core::services::sound::{area_material, reverb_mode, scale_ui_gain, should_mute_background};
 use cx_host::engine::engine_gen::views::CNWCArea;
 use cx_host::runtime::frame::FrameHost;
 use cx_host::runtime::hooks::HookManager;
 use cx_host::services::system::crash_report;
-use cx_host::services::world::sound::{self, CxAudioApi, SoundHostCallbacks};
+use cx_host::services::world::sound::{self, SoundHostCallbacks};
 
 use crate::host::services::{slice_or_empty, with_ffi_host_ctx};
 
@@ -29,17 +31,34 @@ const SHIMMED_NAMES: [&str; 10] = [
 pub unsafe extern "C" fn cxrs_sound_boot_init(
     hooks: *mut HookManager,
     frames: *mut FrameHost,
-    api: *const CxAudioApi,
     cbs: *const SoundHostCallbacks,
 ) -> u8 {
-    if api.is_null() || cbs.is_null() {
+    if cbs.is_null() {
         return 0;
     }
-    let api_val = unsafe { *api };
     let cbs_val = unsafe { *cbs };
-    unsafe { with_ffi_host_ctx(hooks, frames, |ctx| sound::boot_init(ctx, api_val, cbs_val)) }
+    unsafe { with_ffi_host_ctx(hooks, frames, |ctx| sound::boot_init(ctx, cbs_val)) }
         .map(u8::from)
         .unwrap_or(0)
+}
+
+/// Resolves the mixer's Steam Audio and OpenAL entry points from the two loaded libraries (OS loader handles).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_sound_bind(phonon: *mut c_void, openal: *mut c_void) -> u8 {
+    u8::from(unsafe { sound::bind(phonon, openal) })
+}
+
+/// The area's static geometry for the acoustic scene, copied by the mixer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_sound_scene(
+    verts: *const f32,
+    nv: i32,
+    tris: *const i32,
+    nt: i32,
+    bake: u8,
+    material: i32,
+) -> u8 {
+    u8::from(unsafe { sound::send_scene(verts, nv, tris, nt, bake != 0, material) })
 }
 
 #[unsafe(no_mangle)]
@@ -56,13 +75,13 @@ pub unsafe extern "C" fn cxrs_sound_arm(
     }
     let targets = unsafe { core::slice::from_raw_parts(al_targets, al_count) };
     let resampler = unsafe { slice_or_empty(resampler_ptr, resampler_len) };
-    unsafe {
+    let armed = unsafe {
         with_ffi_host_ctx(hooks, frames, |ctx| {
             sound::arm(ctx, targets, &SHIMMED_NAMES, resampler)
         })
     }
-    .map(u8::from)
-    .unwrap_or(0)
+    .unwrap_or(false);
+    u8::from(armed && sound::start_workers())
 }
 
 #[unsafe(no_mangle)]
@@ -79,6 +98,16 @@ pub extern "C" fn cxrs_sound_push() {
 #[unsafe(no_mangle)]
 pub extern "C" fn cxrs_sound_push_device() {
     sound::push_device();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_sound_push_ui() {
+    sound::push_ui_volume();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_sound_scale_ui_gain(raw_gain: f32, enabled: u8, ui_volume: f32) -> f32 {
+    scale_ui_gain(raw_gain, enabled != 0, ui_volume)
 }
 
 #[unsafe(no_mangle)]
@@ -164,10 +193,10 @@ mod tests {
                     core::ptr::null_mut(),
                     core::ptr::null_mut(),
                     core::ptr::null(),
-                    core::ptr::null(),
                 ),
                 0
             );
+            assert_eq!(cxrs_sound_scene(core::ptr::null(), 0, core::ptr::null(), 0, 1, 0), 0);
             assert_eq!(
                 cxrs_sound_arm(
                     core::ptr::null_mut(),
@@ -182,6 +211,10 @@ mod tests {
             cxrs_sound_fail(b"test why".as_ptr(), 8);
             cxrs_sound_push();
             cxrs_sound_push_device();
+            cxrs_sound_push_ui();
+            assert!((cxrs_sound_scale_ui_gain(0.8, 1, 0.5) - 0.4).abs() < 1e-6);
+            assert_eq!(cxrs_sound_scale_ui_gain(0.8, 1, 0.0), 0.0);
+            assert!((cxrs_sound_scale_ui_gain(0.8, 0, 0.0) - 0.8).abs() < 1e-6);
             cxrs_sound_set_resampler(core::ptr::null(), 0);
             cxrs_sound_master();
             assert_eq!(cxrs_sound_test_tone(), 0);

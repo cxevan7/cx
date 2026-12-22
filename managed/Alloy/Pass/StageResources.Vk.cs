@@ -5,7 +5,6 @@ using CX.Framework;
 using CX.Graphics;
 using CX.Graphics.Rhi;
 using CX.Rhi;
-using Vortice.ShaderCompiler;
 
 namespace CX.Alloy;
 
@@ -57,6 +56,10 @@ internal static unsafe partial class StageResources
         public BufferId FogBuf;
         public readonly FogRead[] Fog = NewFogRing();
         public int FogSlot, FogSeq;
+        /// <summary>The cloud shadow's readback ring, and the copy each slot holds in flight (0: none).</summary>
+        public BufferId ShadeBuf;
+        public readonly int[] Shade = new int[VkFogSlots];
+        public int ShadeSlot, ShadeSeq;
         public bool SaidLive;
     }
 
@@ -198,6 +201,17 @@ internal static unsafe partial class StageResources
         if (loc.Any) loc.Upload(FrameFor(a, b), main, !VkOverlay.IsNull);
     }
 
+    /// <summary>What <see cref="VkUploadFrame"/> writes, as values into a hosted draw's terms, marked as the native
+    /// stage's. Hot.</summary>
+    internal static void VkFrameTerms(int a, int b, bool main, ref RustAlloyHostTerms h)
+    {
+        StageFrame f = FrameFor(a, b);
+        (h.Frame, h.Main, h.Fresh) = (f.Seq, main ? 1 : 0, f.Fresh ? 1 : 0);
+        (h.InvVp, h.PrevVp, h.FrameEye, h.ViewW, h.ViewH) = (f.InvVp, f.PrevVp, f.Eye, f.W, f.H);
+        h.Overlay = VkOverlay.IsNull ? 0 : 1;
+        h.Native = 1;
+    }
+
     /// <summary>The overlay this frame's passes drew, for the resolve to add over the frame; null when no live stage
     /// declares one or its passes did not run this frame. Hot.</summary>
     internal static ImageId VkOverlay
@@ -231,9 +245,9 @@ internal static unsafe partial class StageResources
         if (v.Dev != null)
         {
             for (int i = 0; i < v.Stages.Length; i++) VkRelease(v.Dev, v.Stages[i]);
-            if (v.Dev == vk) { v.Dev.Destroy(v.FogBuf); foreach (SamplerId s in v.Samplers) v.Dev.Destroy(s); }
+            if (v.Dev == vk) { v.Dev.Destroy(v.FogBuf); v.Dev.Destroy(v.ShadeBuf); foreach (SamplerId s in v.Samplers) v.Dev.Destroy(s); }
         }
-        _vk = v = new VkResState { Dev = vk, Owner = _gl, FogSeq = v.FogSeq };
+        _vk = v = new VkResState { Dev = vk, Owner = _gl, FogSeq = v.FogSeq, ShadeSeq = v.ShadeSeq };
         for (int k = 0; k < 4; k++)
             v.Samplers[k] = vk.CreateSampler(new SamplerDesc(Filter.Linear, Filter.Linear, k >= 2 ? MipMode.Linear : MipMode.None,
                                                              (k & 1) != 0 ? Wrap.Clamp : Wrap.Repeat));
@@ -284,7 +298,7 @@ internal static unsafe partial class StageResources
         for (int i = 0; i < g.Count; i++)
         {
             if (g.Stages[i] is not { } s) continue;
-            if (s.Failed) { VkRelease(vk, v.Stages[i]); continue; }
+            if (s.Failed || s.Retired) { VkRelease(vk, v.Stages[i]); continue; }
             if (Res(i) is not { } r) continue;
             if (r.Passes == null && !VkBuildPasses(vk, i, s, r, log)) continue;
             if (!VkEnsure(vk, cl, i, s, r, viewport, log)) continue;
@@ -296,6 +310,7 @@ internal static unsafe partial class StageResources
                 if (s.Images[k].Swap) (r.Tex[k], r.Prev[k]) = (r.Prev[k], r.Tex[k]);
             VkPasses(cl, i, s, r, viewport, once: false);
             if (g.FogStage == i) VkReadFog(vk, cl, s, r, log);
+            if (g.ShadeStage == i) VkReadShade(vk, cl, s, r);
             ran++;
         }
         VkHandOver(cl);
@@ -426,6 +441,10 @@ internal static unsafe partial class StageResources
             switch (o.Kind)
             {
                 // a loose block the compiler dropped is in no module: nothing to bind
+                // the sky engine's block is one buffer for the frame, packed ahead of the passes
+                case VkBindKind.UniformBlock when o.Binding == UboSlots.Sky:
+                    if (nu < ubo.Length) ubo[nu++] = new BufferBinding(o.Binding, AlloyRenderer.VkSkyBuf());
+                    break;
                 case VkBindKind.UniformBlock when o.Binding != UboSlots.Engine && q.Block.Length == 0:
                     break;
                 case VkBindKind.UniformBlock:
@@ -504,11 +523,16 @@ internal static unsafe partial class StageResources
         if (t.Error != null) { log?.Always($"StageResources: {what} did not translate -- {t.Error}"); return null; }
         foreach (VkOpaque o in t.Opaques)
             if (o.Set == 0 && (o.Kind == VkBindKind.StorageBlock
-                               || o.Kind == VkBindKind.UniformBlock && o.Binding != UboSlots.Engine && o.Binding != VkGlsl.LooseBinding))
+                               || o.Kind == VkBindKind.UniformBlock && o.Binding != UboSlots.Engine && o.Binding != UboSlots.Sky
+                                  && o.Binding != VkGlsl.LooseBinding))
             { log?.Always($"StageResources: {what} declares block {o.Name}, which a pass has no buffer for on Vulkan"); return null; }
-        byte[]? spirv = VulkanToolchain.Compile(VkBackend.Translate(t.Cs), what, ShaderKind.ComputeShader, out string e);
+        byte[]? spirv = VulkanToolchain.Compile(VkBackend.Translate(t.Cs), what, ShaderStage.Compute, out string e);
         if (spirv == null) { log?.Always($"StageResources: {what} did not compile -- {e}"); return null; }
         List<uint> used = VkPrograms.Bindings(spirv);
+        // a binding the module reads and no opaque names is one the dispatch leaves unbound: a GPU hang, not a wrong picture
+        foreach (uint bound in used)
+            if (!t.Opaques.Exists(o => o.Set == 0 && VkPrograms.Shifted(o) == bound))
+            { log?.Always($"StageResources: {what} reads set 0 binding {bound}, which its translation names no resource for -- not run"); return null; }
         var q = new VkPassProg { Opaques = t.Opaques.FindAll(o => o.Set != 0 || used.Contains(VkPrograms.Shifted(o))).ToArray() };
         q.Pipe = vk.CreateCompute(spirv, what);
         if (q.Pipe.IsNull) return null;
@@ -574,6 +598,39 @@ internal static unsafe partial class StageResources
             _gl.Fog = c;
             _gl.HaveFog = true;
         }
+    }
+
+    private const int VkShadeBytes = ShadeW * ShadeH * sizeof(float);
+
+    /// <summary>The <c>cx_shade</c> image read back as the fog's texel is: a couple of frames late, which no cloud
+    /// moves far enough in to show.</summary>
+    private static void VkReadShade(VkBackend vk, CommandList cl, Stage s, VkStageRes r)
+    {
+        var g = _gl;
+        VkResState v = _vk;
+        if (s.ShadeImage < 0 || g.ShadeMiss.Length > 0 || r.Tex[s.ShadeImage].IsNull) return;
+        if (v.ShadeBuf.IsNull)
+            v.ShadeBuf = vk.CreateBuffer(new BufferDesc(VkShadeBytes * VkFogSlots, BufferUse.CopyDst, MemoryKind.Readback, "vk stage shade readback"));
+        if (v.ShadeBuf.IsNull) { g.ShadeMiss = "the readback buffer was refused"; return; }
+        int slot = v.ShadeSlot;
+        v.ShadeSlot = (slot + 1) % VkFogSlots;
+        cl.CopyImageToBuffer(new CopyToBufferCmd(r.Tex[s.ShadeImage], new ImageRegion(0, 0, 0, 0), ShadeW, ShadeH, v.ShadeBuf, slot * VkShadeBytes));
+        v.Shade[slot] = ++v.ShadeSeq;
+        cl.WhenDone(ShadeLanded, v.ShadeSeq);
+    }
+
+    /// <summary><see cref="OnShadeLanded"/>, made once, as <see cref="FogLanded"/>.</summary>
+    private static readonly Action<int, bool> ShadeLanded = OnShadeLanded;
+
+    private static void OnShadeLanded(int gen, bool ran)
+    {
+        VkResState v = _vk;
+        int slot = Array.IndexOf(v.Shade, gen);
+        if (slot < 0) return;
+        v.Shade[slot] = 0;
+        if (!ran || v.Dev == null || v.Owner != _gl || _gl.ShadeStage < 0) return;
+        if (v.Dev.ReadMapped(v.ShadeBuf, slot * VkShadeBytes, System.Runtime.InteropServices.MemoryMarshal.AsBytes(_gl.Shade.AsSpan())))
+            _gl.ShadeSeq = gen;
     }
 
     /// <summary>One texel of <paramref name="fmt"/> as a linear colour, negatives and non-finite values refused.</summary>

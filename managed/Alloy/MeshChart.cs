@@ -43,7 +43,7 @@ internal static class Lightmap
                          help: "Density steps between the player and the far area: 1 bakes everything at the full density, 3 is full / half / quarter. A change re-bakes the area.",
                          changed: LightmapBake.RekeyAll).AllowServer();
         HoldSeconds = G.Slider("hold", "Loading hold", 0, 40, 1, 3, "s", Tier.ChatOnly,
-                               help: "Maximum seconds the local loading screen may wait for the area's baked lighting (AreaLoaded is always sent to the server immediately; Escape skips at any time and the bake finishes in the background). 0 disables the hold.");
+                               help: "Maximum seconds CX keeps a loading screen drawn over a new area while its baked lighting lands. It is a picture only: the server and the game go on as usual underneath, and any key or click lifts it (the bake finishes in the background). 0 disables it.");
         Movers = G.Toggle("movers", "Creature shadows on baked ground", true, Tier.Advanced,
                           help: "Lets characters and creatures cast shadows from static lamps onto baked floors and walls. Turn off to improve frame rate.").AllowServer();
         MoverTaps = G.Toggle("movertaps", "movertaps", true, Tier.ChatOnly,
@@ -144,6 +144,7 @@ internal static unsafe partial class MeshChart
     {
         internal long Key;
         internal ulong Sig;
+        internal ulong AreaEpoch;
         internal ulong Content;
         /// <summary>The job table's world at the offer: a job a worker held across a revoke is the last world's.</summary>
         internal int World;
@@ -161,6 +162,8 @@ internal static unsafe partial class MeshChart
         internal uint[] Tan = Array.Empty<uint>(), Paint = Array.Empty<uint>();
         // the charted result
         internal int OutVerts, Out0N, Out1N, Out2N, Charts, Loose;
+        /// <summary>The two levels' opacity gains (<see cref="MeshSimplify.LeafGain"/>), read off the runs whether cut or cached.</summary>
+        internal byte Gain1, Gain2;
         internal ushort W, H;
         internal ushort[] Xref = Array.Empty<ushort>();
         internal float[] ChartUv = Array.Empty<float>();
@@ -188,8 +191,15 @@ internal static unsafe partial class MeshChart
 
     /// <summary>Meshes offered, meshes answered (hit or built), and the difference still on the worker.</summary>
     internal static int Offered => _offered;
-    internal static int Done => _hit + _missed;
-    internal static int InFlight => _offered - _hit - _missed;
+    internal static int Done => _hit + _missed + _cancel.Current.Withdrawn;
+    internal static int InFlight => _offered - Done;
+
+    [AreaState]
+    private struct CancelState
+    {
+        public int Withdrawn;
+    }
+    private static readonly AreaSlot<CancelState> _cancel = new();
     /// <summary>A mesh refused before the worker ever saw it: counted, so the period line's refused total
     /// names every static mesh that has no chart, not only the ones that reached xatlas.</summary>
     internal static void Skip(Refusal why) { _refused++; _refusedBy[(int)why]++; }
@@ -224,7 +234,7 @@ internal static unsafe partial class MeshChart
     /// geometry as soon as the area is built, which is the creation edge the offers belong on.</summary>
     internal static void DripDb(int budget)
     {
-        if (!_jobs.Running || !Lightmap.G.Master!.V || LightmapBake.NoStaticLights) return;
+        if (!_jobs.Running || !Lightmap.G.Master!.V) return;
         for (int n = 0; n < budget; n++)
         {
             if (!HasRoom()) return;
@@ -243,6 +253,7 @@ internal static unsafe partial class MeshChart
     /// path, and it allocates the job's arrays.</summary>
     internal static bool OfferDb(int range)
     {
+        if (LightmapBake.NoStaticLights) return false;
         if (!CX.Alloy.Db.MeshArena.HostMeshSize(range, out int nv, out int ni, out ulong content, out uint gen,
                                                 out CX.Alloy.Db.MeshArena.Fmt fmt))
             return false;
@@ -251,10 +262,12 @@ internal static unsafe partial class MeshChart
         ulong sig = CX.Alloy.Db.MeshArena.Sig(content, gen);
         if (!Wanted(DbSlot, range, ni, sig, out _)) return false;
         Job j = _jobs.Rent();
-        j.Key = KeyOf(DbSlot, range); j.Sig = sig; j.World = _jobs.World;
+        j.Key = KeyOf(DbSlot, range); j.Sig = sig;
+        j.AreaEpoch = AreaClock.Epoch;
         j.IdxCount = ni; j.HasNrm = true; j.HasUv = true; j.HasPacked = true; j.Format = fmt;
         j.Refused = Refusal.None; j.Hit = false; j.Stale = false;
         j.Out0N = j.Out1N = j.Out2N = 0; j.OutVerts = 0; j.Charts = 0; j.Loose = 0;
+        j.Gain1 = j.Gain2 = 0;
         Grow(ref j.Idx, ni);
         if (j.Pos.Length < nv * 3) j.Pos = new float[nv * 3];
         if (j.Nrm.Length < nv * 3) j.Nrm = new float[nv * 3];
@@ -292,8 +305,9 @@ internal static unsafe partial class MeshChart
         return !later;
     }
 
-    /// <summary>Room in the worker's queue for a deferred offer?</summary>
-    internal static bool HasRoom() => _jobs.QueueHasRoom;
+    /// <summary>Both the loading drip and the draw fallback consult this before locking the queue.
+    /// An open census needs its first offer to classify lights, even while SetHash is zero.</summary>
+    internal static bool HasRoom() => !LightmapBake.NoStaticLights && _jobs.QueueHasRoom;
 
     private static void Grow(ref ushort[] a, int n) { if (a.Length < n) a = new ushort[n]; }
     private static void Grow(ref float[] a, int n) { if (a.Length < n) a = new float[n]; }
@@ -323,17 +337,44 @@ internal static unsafe partial class MeshChart
         if (useLedger && LedgerLoad(j, out bool hasLods))
         {
             j.Hit = true;
-            if (hasLods) return;
             Expand(j);
+            if (hasLods)
+            {
+                // A mesh cached with no level may be a leaf-card crown filed before those had levels: the one cut
+                // a newer build can still make of it, and a mesh that is no such crown costs one walk of its pieces.
+                if (j.Out1N == 0 && j.Out2N == 0 && LeafCut(j)) LedgerSave(j);
+                LeafGains(j);
+                return;
+            }
+            MeshOpt.OptimizeIndices(j.Out0.AsSpan(0, j.Out0N), j.OutPos.AsSpan(0, j.OutVerts));
             Simplify(j);
+            LeafGains(j);
             LedgerSave(j);
             return;
         }
         j.Refused = Unwrap(j);
         if (j.Refused != Refusal.None) return;
         Expand(j);
+        MeshOpt.OptimizeIndices(j.Out0.AsSpan(0, j.Out0N), j.OutPos.AsSpan(0, j.OutVerts));
         Simplify(j);
+        LeafGains(j);
         if (useLedger) LedgerSave(j);
+    }
+
+    private static bool LeafCut(Job j)
+    {
+        if (j.Out0N / 3 < MeshLod.MinTris || !MeshLod.On) return false;
+        Grow(ref j.Out1, j.Out0N); Grow(ref j.Out2, j.Out0N);
+        MeshSimplify.LeafCut(j.Out0.AsSpan(0, j.Out0N), j.OutPos.AsSpan(0, j.OutVerts), j.Out1, out j.Out1N, j.Out2, out j.Out2N);
+        return j.Out1N > 0 || j.Out2N > 0;
+    }
+
+    private static void LeafGains(Job j)
+    {
+        ReadOnlySpan<ushort> i0 = j.Out0.AsSpan(0, j.Out0N);
+        ReadOnlySpan<Vector3> pos = j.OutPos.AsSpan(0, j.OutVerts);
+        j.Gain1 = j.Out1N > 0 ? MeshSimplify.LeafGain(i0, j.Out1.AsSpan(0, j.Out1N), pos) : (byte)0;
+        j.Gain2 = j.Out2N > 0 ? MeshSimplify.LeafGain(i0, j.Out2.AsSpan(0, j.Out2N), pos) : (byte)0;
     }
 
     private static void Rebase(Job j)
@@ -384,22 +425,15 @@ internal static unsafe partial class MeshChart
         Rebase(j);
         Span<int> hdr = stackalloc int[4] { j.VertCount, j.IdxCount, j.HasNrm ? 1 : 0, j.HasUv ? 1 : 0 };
         bool hasUvSets = CX.Alloy.Db.MeshArena.CarriesUvSets(j.Format);
-        int total = hdr.Length * sizeof(int)
-                  + j.VertCount * 3 * sizeof(float)
-                  + (j.HasNrm ? j.VertCount * 3 * sizeof(float) : 0)
-                  + (j.HasUv ? j.VertCount * 2 * sizeof(float) : 0)
-                  + (hasUvSets ? j.VertCount * 6 * sizeof(float) : 0)
-                  + j.IdxCount * sizeof(ushort);
-        byte[] buf = new byte[total];
-        int at = 0;
-        void Put(ReadOnlySpan<byte> b) { b.CopyTo(buf.AsSpan(at)); at += b.Length; }
-        Put(MemoryMarshal.AsBytes(hdr));
-        Put(MemoryMarshal.AsBytes(j.Local.AsSpan(0, j.VertCount * 3)));
-        if (j.HasNrm) Put(MemoryMarshal.AsBytes(j.Nrm.AsSpan(0, j.VertCount * 3)));
-        if (j.HasUv) Put(MemoryMarshal.AsBytes(j.Uv.AsSpan(0, j.VertCount * 2)));
-        if (hasUvSets) Put(MemoryMarshal.AsBytes(j.UvSets.AsSpan(0, j.VertCount * 6)));
-        Put(MemoryMarshal.AsBytes(j.Idx.AsSpan(0, j.IdxCount)));
-        byte[] digest = Sha256.HashData(buf);
+        var hasher = Sha256.Streamer.Create();
+        hasher.Append(MemoryMarshal.AsBytes(hdr));
+        hasher.Append(MemoryMarshal.AsBytes(j.Local.AsSpan(0, j.VertCount * 3)));
+        if (j.HasNrm) hasher.Append(MemoryMarshal.AsBytes(j.Nrm.AsSpan(0, j.VertCount * 3)));
+        if (j.HasUv) hasher.Append(MemoryMarshal.AsBytes(j.Uv.AsSpan(0, j.VertCount * 2)));
+        if (hasUvSets) hasher.Append(MemoryMarshal.AsBytes(j.UvSets.AsSpan(0, j.VertCount * 6)));
+        hasher.Append(MemoryMarshal.AsBytes(j.Idx.AsSpan(0, j.IdxCount)));
+        Span<byte> digest = stackalloc byte[32];
+        hasher.Finish(digest);
         return BinaryPrimitives.ReadUInt64LittleEndian(digest);
     }
 
@@ -487,14 +521,16 @@ internal static unsafe partial class MeshChart
         if (tris < MeshLod.MinTris) return;
         Grow(ref j.Out1, j.Out0N); Grow(ref j.Out2, j.Out0N);
         ReadOnlySpan<Vector2> uv = j.HasUv ? j.OutUv.AsSpan(0, j.OutVerts) : ReadOnlySpan<Vector2>.Empty;
-        j.Out1N = MeshSimplify.Run(j.Out0.AsSpan(0, j.Out0N), j.OutPos.AsSpan(0, j.OutVerts), uv,
-                                   (int)(tris * MeshLod.Target1), MeshLod.Error1, j.Out1,
-                                   MeshLod.MaxShift1, MeshLod.MaxUvErr1);
-        if (j.Out1N > tris * 3 * (1f - MeshLod.MinSaving)) j.Out1N = 0;
-        j.Out2N = MeshSimplify.Run(j.Out0.AsSpan(0, j.Out0N), j.OutPos.AsSpan(0, j.OutVerts), uv,
-                                   (int)(tris * MeshLod.Target2), MeshLod.Error2, j.Out2,
-                                   MeshLod.MaxShift2, MeshLod.MaxUvErr2);
-        if (j.Out2N > tris * 3 * (1f - MeshLod.MinSaving) || j.Out2N >= j.Out1N && j.Out1N > 0) j.Out2N = 0;
+        MeshSimplify.CutLodPair(j.Out0.AsSpan(0, j.Out0N), j.OutPos.AsSpan(0, j.OutVerts), uv,
+                                j.Out1, out j.Out1N, j.Out2, out j.Out2N);
+    }
+
+    private static void ReturnOffer(Job j)
+    {
+        if (!_table.TryGetValue(j.Key, out Entry claim) || claim.Sig != j.Sig || claim.Done) return;
+        _table.Remove(j.Key);
+        CX.Alloy.Db.MeshArena.ReturnBakeOffer((int)(uint)j.Key, j.Sig);
+        _epoch++;
     }
 
     /// <summary>Collect what the worker finished into the arenas. Inside the frame, once a frame, before
@@ -502,9 +538,25 @@ internal static unsafe partial class MeshChart
     internal static void Pump()
     {
         if (!_jobs.Running) return;
+        // The census can close after the loading drip seeded the queue. Never wait for
+        // running workers or discard a resident chart. Only withdraw unclaimed inputs.
+        if (InFlight > 0 && LightmapBake.NoStaticLights)
+        {
+            while (_jobs.TryWithdraw(out Job pending))
+            {
+                if (pending.AreaEpoch == AreaClock.Epoch)
+                {
+                    ReturnOffer(pending);
+                    _cancel.Current.Withdrawn++;
+                }
+                _jobs.Recycle(pending);
+            }
+        }
         while (_jobs.TryTake(out Job j))
         {
-            if (j.World != _jobs.World) { _jobs.Recycle(j); continue; }
+            // Revoke already cleared the old counters. A late answer must not satisfy
+            // a new claim even if both areas happen to share the exact same mesh.
+            if (j.AreaEpoch != AreaClock.Epoch) { _jobs.Recycle(j); continue; }
             var e = new Entry { Done = true, Refused = j.Refused, Content = j.Content, Bmin = j.Bmin, Bmax = j.Bmax, Sig = j.Sig, Range = -1 };
             if (j.Hit) _hit++; else _missed++;
             if (j.Stale) _stale++;
@@ -512,18 +564,22 @@ internal static unsafe partial class MeshChart
             if (j.Refused == Refusal.None)
             {
                 if (!j.Hit) _built++;
-                if (!LightmapBake.NoStaticLights)
+                if (LightmapBake.NoStaticLights)
                 {
-                    e.Range = FileRange(j);
-                    if (e.Range < 0) e.Refused = Refusal.Arena;
-                    else
-                    {
-                        CX.Alloy.Db.MeshArena.Runs(e.Range, 1, out _, out _, out lod1, out _);
-                        CX.Alloy.Db.MeshArena.Runs(e.Range, 2, out _, out _, out lod2, out _);
-                        if (j.Out0N / 3 >= MeshLod.MinTris) _lodBig++;
-                        if (j.Out1N > 0 || j.Out2N > 0) _lodKept++;
-                        e.W = j.W; e.H = j.H; e.NV = j.OutVerts;
-                    }
+                    // A completed but uninstalled chart must not leave a permanent range -1.
+                    ReturnOffer(j);
+                    _jobs.Recycle(j);
+                    continue;
+                }
+                e.Range = FileRange(j);
+                if (e.Range < 0) e.Refused = Refusal.Arena;
+                else
+                {
+                    CX.Alloy.Db.MeshArena.Runs(e.Range, 1, out _, out _, out lod1, out _);
+                    CX.Alloy.Db.MeshArena.Runs(e.Range, 2, out _, out _, out lod2, out _);
+                    if (j.Out0N / 3 >= MeshLod.MinTris) _lodBig++;
+                    if (j.Out1N > 0 || j.Out2N > 0) _lodKept++;
+                    e.W = j.W; e.H = j.H; e.NV = j.OutVerts;
                 }
             }
             if (e.Refused != Refusal.None)
@@ -571,7 +627,7 @@ internal static unsafe partial class MeshChart
         return CX.Alloy.Db.MeshArena.AcquireRaw(PlacedKey(j.Content, j.Bmin), j.Format, n,
                                                 _stage.AsSpan(0, n * stride),
                                                 j.Out0, j.Out0N, j.Out1, j.Out1N, j.Out2, j.Out2N,
-                                                j.Bmin, j.Bmax);
+                                                j.Bmin, j.Bmax, j.Gain1, j.Gain2);
     }
 
     /// <summary>Give one entry's arena reference back. The arena frees the range at its own frame edge once
@@ -646,6 +702,7 @@ internal static unsafe partial class MeshChart
     {
         foreach (var kv in _table) Drop(kv.Value);
         _jobs.Revoke();
+        _cancel.Current = default;
         // and the offer marks, or the next area charts nothing: the mark says a range is the charter's already
         CX.Alloy.Db.MeshArena.ClearOfferMarks();
         _epoch++;
@@ -660,7 +717,7 @@ internal static unsafe partial class MeshChart
 
     /// <summary>The <c>lod</c> panel's clause for the charted population, which never reaches <see cref="MeshLod"/>.</summary>
     internal static string LodNote()
-        => !Armed ? "" : $"{Done - _refused} charted meshes, {_lodBig} of them at least {MeshLod.MinTris} triangles, {_lodKept} simplified";
+        => !Armed ? "" : $"{_hit + _missed - _refused} charted meshes, {_lodBig} of them at least {MeshLod.MinTris} triangles, {_lodKept} simplified";
 
     internal static string Describe()
         => !_jobs.Running ? "not running"
@@ -679,6 +736,7 @@ internal static unsafe partial class MeshChart
         return $"charts {_hit} hit / {_missed} missed / {_built} built / {_refused} refused{(why.Length > 0 ? " (" + why.Trim() + ")" : "")}"
                + (_tableFull > 0 ? $", {_tableFull} offers PAST THE {MaxEntries}-MESH TABLE" : "")
                + (_stale > 0 ? $", {_stale} stale files replaced" : "")
+               + (_cancel.Current.Withdrawn > 0 ? $", {_cancel.Current.Withdrawn} withdrawn without static lights" : "")
                + $", {d / frames} charted tris per frame";
     }
 }

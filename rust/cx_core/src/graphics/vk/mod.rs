@@ -1,7 +1,13 @@
 pub mod alias;
 pub mod backend;
 pub mod barriers;
+pub mod frame_hold;
 pub mod glsl;
+pub mod library;
+pub mod retire;
 pub mod set_cache;
 pub mod spirv;
+pub mod spirv_exact;
+pub mod staging;
 pub mod sync;
+pub mod when_done;

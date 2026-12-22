@@ -33,8 +33,17 @@ public sealed unsafe partial class InventoryService : IExtenderService
     private static bool _layoutDirty = true, _ready, _masterOff, _facesMissing;
     private const string FaceOwner = "inventory";
 
-    private sealed class ScaleState { public float AppliedScale = float.NaN; public bool ModalWas, PositionDirty; public int EquipSeq, ServerPanelSeq, ExternalSeq; }
+    private sealed class ScaleState
+    {
+        public float AppliedScale = float.NaN;
+        public bool ModalWas, PositionDirty;
+        public int EquipSeq, ServerPanelSeq, ExternalSeq;
+        /// <summary>The server opened the window itself while it had the inventory disabled (<see cref="GuiPanels.OpenedOverDisable"/>).</summary>
+        public bool OpenedByServer;
+    }
     private static readonly ScaleState _scale = new();
+    private sealed class CarryState { public Window? Win; }
+    private static readonly CarryState _carry = new();
 
     /// <summary>Design px of the window's two faces, × the window scale.</summary>
     private const float TextPx = 15f, SmallPx = 12f;
@@ -66,7 +75,6 @@ public sealed unsafe partial class InventoryService : IExtenderService
             ServerPolicy.SelfCheck(log);
             Skin.SelfCheck(log);
             InventoryWindow.SelfCheck(log);
-            GoldPrompt.SelfCheck(log);
             WornSlotCheck.SelfCheck(log);
             WornIdsCheck.SelfCheck(log);
             WornWarmup.SelfCheck(log);
@@ -83,11 +91,16 @@ public sealed unsafe partial class InventoryService : IExtenderService
         _inv.Targeting = static () => TargetFire.Live() != IntPtr.Zero;
         _inv.HoverItem = InventoryNative.PriceInStore;
         _inv.StoreDrag = InventoryNative.StoreDrag;
+        _inv.StoreOpen = RustHost.StoreIsOpen;
+        _inv.StoreTipOf = Store.StoreService.SellTooltipLine;
         _inv.EngineDragging = Quickbar.QuickbarNative.EngineDragging;
-        _inv.GatherSnapRects = static () => Chat.ChatService.GatherSnapRects(null, true);
+        _inv.Mover.SnapNeighbours = true;
         TargetFire.SetCover(static (out IntPtr obj) => InventoryNative.Cover(_inv, out obj));
         ServerPolicy.AllowKnobs(InventoryKnobs.G.Name + ".");
         _window = NewWindow();
+        _carry.Win = NewCarryWindow(_inv);
+        WindowSnap.Register(WindowSnap.Order.Inventory, SnapRectOut);
+        WindowSnap.RegisterPlacing(PlacingFn);
         InitGold();
         FrameRegistry.Global.Register(FramePhase.Start, 50, BuildModels, "Inventory.models", log);
         if (InventoryKnobs.Enabled.V)
@@ -111,8 +124,14 @@ public sealed unsafe partial class InventoryService : IExtenderService
     /// <see cref="NewWindow()"/>. Esc closes its rect while it is open.</summary>
     internal static Window NewWindow(InventoryWindow inv) => new(0, 0, 0, 0)
     {
+        // The stock inventory key already asks the engine whether the server has the panel disabled, and a disable
+        // closes the panel through the hooked SetInventoryVisible. Naming the panel covers any other way in.
+        StandsFor = GuiPanel.Inventory,
+        ServerOpened = static () => _scale.OpenedByServer,
+        OnPanelDisabled = () => { if (inv != _inv) inv.Hide(); else if (_inv.Open) Close(notify: true); },
         Focusable = false,
         CapturesPointer = true,
+        RaiseOnPress = true,
         DropUnderGui = Native.ModalPanelUp,
         RaiseAboveNui = static () => InventoryKnobs.AboveNui.V,
         DrawContent = Draw,
@@ -124,13 +143,47 @@ public sealed unsafe partial class InventoryService : IExtenderService
         OnText = p => { inv.Type(Marshal.PtrToStringUTF8(p) ?? ""); SyncKeyboard(); },
         HitTestOverride = (px, py) => inv.Contains(px, py) && !Native.ModalPanelUp(),
         EscArea = () => inv.Open ? (inv.X, inv.Y, inv.W, inv.H) : null,
+        EscAreaSecondary = () => inv.LootShown ? inv.LootRect() : null,
+        OnFocusLost = () => { inv.CancelGestures(); Input(false); },   // a cut title drag still saves where it stopped
     };
+
+    /// <summary>The companion popup-band capture window active only while an item is sticky-carried via
+    /// <c>inventory.clickgrab</c>. Intercepts the second click anywhere (ahead of NUI, stock panels, and other CX windows),
+    /// tracks pointer motion across other windows, and cancels on Escape before closing NUI or the inventory.</summary>
+    internal static Window NewCarryWindow(InventoryWindow inv)
+    {
+        Window carry = new(0, 0, 0, 0)
+        {
+            Layer = UiLayer.Popup,
+            Focusable = false,
+            CapturesPointer = true,
+            DropUnderGui = Native.ModalPanelUp,
+            HitTestOverride = static (_, _) => false,
+            OnMouseButton = (down, button, x, y) =>
+                !Native.ModalPanelUp()
+                && (inv.StickyDragging || (!down && inv.NeedsStickyRelease(button)))
+                && Input(inv.MouseButton(down, button, x, y, InventoryNative.Mods(), UiHost.Clicks)),
+            OnMouseMotion = (x, y) =>
+                !Native.ModalPanelUp() && inv.StickyDragging && Input(inv.MouseMove(x, y)),
+            OnMouseWheel = dy =>
+                !Native.ModalPanelUp() && inv.StickyDragging && Input(inv.MouseWheel(dy)),
+            OnEscape = () =>
+                !Native.ModalPanelUp() && inv.StickyDragging && Input(inv.CancelStickyGrab()),
+            OnKey = (key, mods) =>
+                !Native.ModalPanelUp() && inv.StickyDragging && Input(inv.Key(key, mods)),
+            OnFocusLost = () => { inv.CancelGestures(); Input(false); },
+        };
+        carry.SuppressChords = inv.Open && inv.StickyDragging;
+        inv.StickyChanged = active => carry.SuppressChords = active;
+        return carry;
+    }
 
     /// <summary>Knob hooks: a size / pages / search change re-lays out on the next frame.</summary>
     internal static void Relayout() => _layoutDirty = true;
 
     /// <summary>True while the inventory window is being dragged, so the alignment grid shows.</summary>
     internal static bool Placing => _inv.Open && _inv.Moving;
+    private static readonly Func<bool> PlacingFn = static () => Placing;
 
     /// <summary>The open window's rect, for the other CX windows to snap to.</summary>
     internal static bool SnapRectOut(out (float X, float Y, float W, float H) r)
@@ -138,6 +191,10 @@ public sealed unsafe partial class InventoryService : IExtenderService
         r = (_inv.X, _inv.Y, _inv.W, _inv.H);
         return _inv.Open && !_inv.Moving;
     }
+
+    /// <summary>Check whether splitting <paramref name="oid"/> for a partial bulk-sell has room in its repository,
+    /// and return the expected landing backpack page (<c>0..5</c>) or <c>-1</c> if unknown.</summary>
+    internal static bool CheckSplitSpace(uint oid, out int hintPage) => _inv.CheckSplitSpace(oid, out hintPage);
 
     /// <summary>The item currently hovered in the CX inventory or loot pane and its screen rect (for rich cards). Zero-alloc.</summary>
     internal static bool TryGetHoveredItem(out uint oid, out float x, out float y, out float w, out float h)
@@ -181,6 +238,7 @@ public sealed unsafe partial class InventoryService : IExtenderService
 
     private static void Open()
     {
+        _scale.OpenedByServer = GuiPanels.OpenedOverDisable(GuiPanel.Inventory);
         _warmup.Abort();
         _layoutDirty = true;
         _scale.PositionDirty = true;
@@ -188,12 +246,14 @@ public sealed unsafe partial class InventoryService : IExtenderService
         int vw = TextRig.ViewportW, vh = TextRig.ViewportH;
         if (vw > 0 && vh > 0 && _inv.W > 0f && _inv.H > 0f)
         {
+            InventoryKnobs.Placement.EnsureAnchored(vw, vh, _inv.W, _inv.H);
             InventoryKnobs.Placement.ResolvePosition(vw, vh, _inv.W, _inv.H, (vw - _inv.W) / 2f, (vh - _inv.H) / 2f, out _inv.X, out _inv.Y);
             _inv.ClampOnScreen(vw, vh);
         }
         else if (!InventoryKnobs.Placement.IsPlaced) { _inv.X = -1f; _inv.Y = -1f; }
         else { _inv.X = InventoryKnobs.Placement.X.V; _inv.Y = InventoryKnobs.Placement.Y.V; }
         _inv.Show(_inv.Page);
+        if (_window != null) UiHost.BringToFront(_window);
         UiSound.PlayOpen();
         InventoryNative.Adopt();
         InventoryNative.RefreshLabels(_inv.Model, force: true);
@@ -257,7 +317,7 @@ public sealed unsafe partial class InventoryService : IExtenderService
         SyncKeyboard();
         if (_wasMoving && !_inv.Moving)
         {
-            InventoryKnobs.Placement.SavePosition(_inv.X, _inv.Y);
+            InventoryKnobs.Placement.SavePosition(_inv.X, _inv.Y, _inv.W, _inv.H, _vw, _vh);
         }
         _wasMoving = _inv.Moving;
         return consumed;
@@ -282,7 +342,11 @@ public sealed unsafe partial class InventoryService : IExtenderService
         switch (a.Kind)
         {
             case InvActKind.Close: Close(notify: true); return;
-            case InvActKind.CloseLoot: InventoryNative.UseObject(a.Other); return;
+            case InvActKind.CloseLoot:
+                InventoryNative.CloseContainer(InventoryNative.MyPanel());
+                _inv.Loot.Reset(InventoryModel.Invalid, System.Diagnostics.Stopwatch.GetTimestamp());
+                _layoutDirty = true;
+                return;
             case InvActKind.Aim:
                 InventoryNative.DoubleClick(a.Oid);
                 _inv.MarkPending(a);
@@ -298,6 +362,14 @@ public sealed unsafe partial class InventoryService : IExtenderService
                 _inv.MarkPending(a);
                 return;
             case InvActKind.Refresh: Refresh(); return;
+            case InvActKind.SellMulti:
+                if (ServerPolicy.Route("inventory.sell") == PolicyRoute.Deny)
+                {
+                    InventoryNative.Feedback("The server does not allow that here.");
+                    return;
+                }
+                Store.StoreService.OpenSellPrompt(a.Oid);
+                return;
         }
         string name = a.Kind.ToString().ToLowerInvariant();
         int h = Math.Max(1, a.Kind == InvActKind.Buy ? _inv.StoreDrag().H : _inv.Info(a.Oid).H);
@@ -327,6 +399,7 @@ public sealed unsafe partial class InventoryService : IExtenderService
                 break;
             case InvActKind.Put: InventoryNative.Move(a.Oid, a.X, wireY, a.Other); break;
             case InvActKind.Buy: InventoryNative.Buy(a.Oid, a.X, wireY); break;
+            case InvActKind.Sell: InventoryNative.Sell(a.Oid); break;
             case InvActKind.Merge: InventoryNative.Merge(a.Oid, a.Other); break;
             case InvActKind.Split: InventoryNative.Split(a.Oid, a.X); break;
             case InvActKind.Use: InventoryNative.DoubleClick(a.Oid); break;
@@ -446,6 +519,7 @@ public sealed unsafe partial class InventoryService : IExtenderService
 
         long now = System.Diagnostics.Stopwatch.GetTimestamp();
         bool modal = Native.ModalPanelUp();
+        if (modal && _inv.Dragging) _inv.CancelGestures();
         if (_scale.ModalWas && !modal) _inv.Model.Stale(now);
         _scale.ModalWas = modal;
         InventoryNative.ServerEvents(out int serverPanelSeq, out int serverPanelPage, out int externalSeq);
@@ -463,15 +537,22 @@ public sealed unsafe partial class InventoryService : IExtenderService
         InventoryNative.Fill(_inv.Model);
         bool lootWas = _inv.LootShown;
         InventoryNative.FillLoot(_inv.Loot, panel, now, Ticks(QuietSec));
-        if (lootWas != _inv.LootShown) Layout(vw, vh);
+        if (lootWas != _inv.LootShown)
+        {
+            Layout(vw, vh);
+            if (_inv.LootShown && _window != null) UiHost.BringToFront(_window);
+        }
         int equipSeq = InventoryNative.EquipSeq;
         if (_inv.Model.Awaiting < 0 && equipSeq != _scale.EquipSeq)
         {
             _scale.EquipSeq = equipSeq;
             _inv.RefreshBackpackForEquip();
         }
-        BagStream(now);
-        LootStream(panel, now);
+        if (RustHost.StoreBulkSellProgress().Active == 0)
+        {
+            BagStream(now);
+            LootStream(panel, now);
+        }
         _inv.ApplyPending();
         _inv.Tick();
         InventoryNative.RefreshLabels(_inv.Model);
@@ -512,10 +593,9 @@ public sealed unsafe partial class InventoryService : IExtenderService
         TextRig.DrawBatch(_gridOver.AsSpan(), _gridOver.VertexCount, clip: true, cx: gx, cy: gy, cw: gw, ch: gh);
         TextRig.DrawBatch(_lootOver.AsSpan(), _lootOver.VertexCount, clip: true, cx: lx, cy: ly, cw: lw, ch: lh);
         TextRig.DrawBatch(_over.AsSpan(), _over.VertexCount);
-        if (_inv.DragIcon(out InvIcon d)) RadialIcons.Draw((IntPtr)d.Oid, d.X, d.Y, d.W, d.H, d.Alpha, d.CellsW, d.CellsH);
     }
 
-    /// <summary>Over every window and NUI: the item tooltip, which must not stay in the inventory's own band.</summary>
+    /// <summary>Over every window and NUI: the item tooltip and dragged/carried item icon, which must not stay in the inventory's own band.</summary>
     private static void DrawTip()
     {
         if (!_inv.Open || !GameGate.InGame || _text == null || _small == null || Native.ModalPanelUp()) return;
@@ -526,6 +606,7 @@ public sealed unsafe partial class InventoryService : IExtenderService
         _inv.DrawTip(b, _small, TextRig.ViewportW, TextRig.ViewportH, skin);
         skin?.Flush();
         TextRig.DrawBatch(b.AsSpan(), b.VertexCount);
+        if (_inv.DragIcon(out InvIcon d)) RadialIcons.Draw((IntPtr)d.Oid, d.X, d.Y, d.W, d.H, d.Alpha, d.CellsW, d.CellsH);
     }
 
     /// <summary>The <c>inventory.outline</c> halo radius at the window's text size.</summary>
@@ -551,13 +632,15 @@ public sealed unsafe partial class InventoryService : IExtenderService
     /// thread), and centre a never-placed window. Cold.</summary>
     private static void Layout(int vw, int vh)
     {
+        bool vpChanged = vw != _vw || vh != _vh;
         _vw = vw; _vh = vh; _layoutDirty = false;
         _scale.AppliedScale = Metrics.Scale;
-        bool needsPos = _scale.PositionDirty || _inv.X < 0f || !InventoryKnobs.Placement.IsPlaced;
+        bool needsPos = _scale.PositionDirty || _inv.X < 0f || !InventoryKnobs.Placement.IsPlaced || (vpChanged && !_inv.Moving);
         _inv.Layout(Metrics.Scale * InventoryKnobs.Size.V, InventoryKnobs.Mode.V == InventoryKnobs.ModeScrolled, InventoryKnobs.Search.V, vw, vh);
         if (needsPos)
         {
             _scale.PositionDirty = false;
+            InventoryKnobs.Placement.EnsureAnchored(vw, vh, _inv.W, _inv.H);
             InventoryKnobs.Placement.ResolvePosition(vw, vh, _inv.W, _inv.H, (vw - _inv.W) / 2f, (vh - _inv.H) / 2f, out _inv.X, out _inv.Y);
             _inv.ClampOnScreen(vw, vh);
         }

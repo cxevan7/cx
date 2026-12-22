@@ -45,6 +45,12 @@ pub const SDL_WEV_FOCUS_LOST: u8 = 13;
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const AREA_WIDE_LOOP: u8 = 2;
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
+pub const GROUP_GUI: u8 = 9;
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
+pub const UI_VOLUME_MIN: f32 = 0.0;
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
+pub const UI_VOLUME_MAX: f32 = 1.5;
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const STREAM_CH_MUSIC: i32 = 0;
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const STREAM_CH_BED: i32 = 1;
@@ -78,7 +84,7 @@ pub const SCENE_SAMPLE_EVERY: u32 = 15;
 
 pub const CATEGORY_TARGETS_DB: [f32; CATEGORIES] = [-30.0, -26.0, -20.0, -22.0, -20.0, -22.0];
 
-/// Exact C ABI mirror of `CxaConfig` (`native/cxaudio.cpp`) and `SoundCore.Config`.
+/// The mixer's knobs, as the host service hands them to `cx_host`'s `sound_core`.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct CxaConfig {
@@ -110,7 +116,7 @@ pub struct CxaConfig {
     pub compressor: i32,
 }
 
-/// Exact C ABI mirror of `CxaMeta` (`native/cxaudio.cpp`) and `SoundCore.Meta`.
+/// What the engine's 3D start says about the voice it is about to play.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct CxaMeta {
@@ -125,7 +131,7 @@ pub struct CxaMeta {
     pub is_2d: i32,
 }
 
-/// Exact C ABI mirror of `CxaStats` (`native/cxaudio.cpp`) and `SoundCore.Stats`.
+/// The mixer's counters, for the `[sound]` log line.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct CxaStats {
@@ -153,15 +159,16 @@ pub struct CxaStats {
 }
 
 /// Resolve the active reverb mode: an area whose builder set `EnvAudio` (> 0) overrides
-/// simulated room (1) / per-sound echoes (2) to Area Preset (3); Off (0) and Area Preset (3) stay unchanged.
+/// simulated room (1) / per-sound echoes (2) / smooth room (4) to Area Preset (3); Off (0) and Area Preset (3)
+/// stay unchanged.
 #[inline]
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(r =>
     ensures
-        (env_row > 0 && (knob == 1 || knob == 2)) ==> r == 3,
-        !(env_row > 0 && (knob == 1 || knob == 2)) ==> r == knob,
+        (env_row > 0 && (knob == 1 || knob == 2 || knob == 4)) ==> r == 3,
+        !(env_row > 0 && (knob == 1 || knob == 2 || knob == 4)) ==> r == knob,
 ))]
 pub fn reverb_mode(knob: i32, env_row: i32) -> i32 {
-    if env_row > 0 && (knob == 1 || knob == 2) {
+    if env_row > 0 && (knob == 1 || knob == 2 || knob == 4) {
         3
     } else {
         knob
@@ -292,6 +299,16 @@ pub fn window_state_from_flags(flags: u32) -> (bool, bool) {
 ))]
 pub fn should_override_2d_loop(place_loops: bool, group: u8) -> bool {
     place_loops && group == AREA_WIDE_LOOP
+}
+
+/// True when `prioritygroups.2da` row `group` is the `GUI` row (interface clicks, NUI cues,
+/// and inventory item pickup/drop sounds).
+#[inline]
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(r =>
+    ensures r <==> (group == GROUP_GUI),
+))]
+pub fn is_ui_sound_group(group: u8) -> bool {
+    group == GROUP_GUI
 }
 
 /// Classify `StreamFadeAndStop` target pointer against `CNWCAmbientSound::{music, ambient}`.
@@ -464,6 +481,26 @@ pub fn device_master(enabled: bool, master: f32, bg_muted: bool) -> f32 {
     }
 }
 
+/// Scale a 2D GUI voice's OpenAL `AL_GAIN` by `sound.ui` (`[0.0, 1.5]`), returning `raw_gain`
+/// untouched when CX sound is disabled or `ui_volume == 1.0`.
+#[inline]
+#[cfg_attr(verus_keep_ghost, verifier::external_body)]
+pub fn scale_ui_gain(raw_gain: f32, enabled: bool, ui_volume: f32) -> f32 {
+    if !enabled || !raw_gain.is_finite() || raw_gain <= 0.0 {
+        return raw_gain;
+    }
+    let vol = if ui_volume.is_finite() {
+        ui_volume.clamp(UI_VOLUME_MIN, UI_VOLUME_MAX)
+    } else {
+        1.0
+    };
+    if vol == 1.0 {
+        raw_gain
+    } else {
+        raw_gain * vol
+    }
+}
+
 /// Normalized music level `[0, 1]` fed to ambience ducking.
 #[inline]
 #[cfg_attr(verus_keep_ghost, verifier::external_body)]
@@ -509,6 +546,8 @@ mod tests {
         assert_eq!(reverb_mode(2, 0), 2);
         assert_eq!(reverb_mode(0, 11), 0);
         assert_eq!(reverb_mode(3, 0), 3);
+        assert_eq!(reverb_mode(4, 0), 4);
+        assert_eq!(reverb_mode(4, 11), 3);
 
         assert_eq!(binaural_mode(OUT_AUTO), -1);
         assert_eq!(binaural_mode(OUT_HEADPHONES), 1);
@@ -603,7 +642,25 @@ mod tests {
     }
 
     #[test]
-    fn cxa_struct_sizes_match_native() {
+    fn ui_sound_group_and_gain_scaling() {
+        for g in 0u8..=21 {
+            assert_eq!(is_ui_sound_group(g), g == GROUP_GUI);
+        }
+        assert!((scale_ui_gain(0.7, true, 1.0) - 0.7).abs() < 1e-6);
+        assert_eq!(scale_ui_gain(0.7, true, 0.0), 0.0);
+        assert!((scale_ui_gain(0.8, true, 0.5) - 0.4).abs() < 1e-6);
+        assert!((scale_ui_gain(0.8, true, 1.5) - 1.2).abs() < 1e-6);
+        assert_eq!(scale_ui_gain(0.8, true, -0.5), 0.0);
+        assert!((scale_ui_gain(0.8, true, 3.0) - 1.2).abs() < 1e-6);
+        assert!((scale_ui_gain(0.8, true, f32::NAN) - 0.8).abs() < 1e-6);
+        assert!((scale_ui_gain(0.8, true, f32::INFINITY) - 0.8).abs() < 1e-6);
+        assert!((scale_ui_gain(0.7, false, 0.0) - 0.7).abs() < 1e-6);
+        assert!((scale_ui_gain(0.7, false, 0.25) - 0.7).abs() < 1e-6);
+        assert_eq!(scale_ui_gain(0.0, true, 1.5), 0.0);
+    }
+
+    #[test]
+    fn cxa_struct_sizes_are_pinned() {
         assert_eq!(core::mem::size_of::<CxaConfig>(), 144);
         assert_eq!(core::mem::size_of::<CxaMeta>(), 36);
         assert_eq!(core::mem::size_of::<CxaStats>(), 88);

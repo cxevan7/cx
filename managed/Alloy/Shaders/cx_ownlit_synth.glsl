@@ -106,6 +106,8 @@ void main()
 #endif
 #ifdef CX_GLOW_WRITE
     CxGlowMain();
+#elif defined(CX_OIT_FOLIAGE)
+    CxOitFolMain();
 #else
     if (uCapture == 2 && vWorld.z < uMirrorZ) discard;
     // inc_standard.shd:182-183: a back face's frame, march and lighting all take the flipped normal
@@ -154,7 +156,7 @@ void main()
 #endif
     if (kh < 0.0) discard;
     // CX-273: a decal fragment the layer already folded into the surface under it draws nothing here
-    if (uDecal == 2 && CxDecalOn(imageLoad(uDecalSurf, ivec2(gl_FragCoord.xy)).r, vDepth)) discard;
+    if (uDecal == 2 && CxDecalOn(imageLoad(uDecalSurf, ivec2(gl_FragCoord.xy)).r, vDepth, CX_DECAL_DIP, d.emi.w > 0.5 ? CX_DECAL_TILE_M : CX_DECAL_TOL_M)) discard;
     int slots = int(d.pbr.w);
 #ifdef CX_CONTENT_SLOT_MASK
     // A content fragment stage only uses texture1..5 as stock PBR maps when it #defines the matching *_MAP 1;
@@ -180,12 +182,12 @@ void main()
     {
 #if defined(CX_BLENDED_LIT) || defined(CX_DEFERRED)
         earlyTex = texture(uTex, vUV, uLodBias);
-        earlyA = earlyTex.a;
+        earlyA = CxLodAlpha(earlyTex.a);
 #if !defined(CX_CONTENT_OWN_ALPHA) && !defined(CX_CONTENT_ENVMAP)
         if (CxCoverCut(earlyA, d.rot.w)) discard;
 #endif
 #else
-        earlyA = texture(uTex, vUV, uLodBias).a;
+        earlyA = CxLodAlpha(texture(uTex, vUV, uLodBias).a);
 #if !defined(CX_CONTENT_OWN_ALPHA) && !defined(CX_CONTENT_ENVMAP)
         if (CxCoverCut(earlyA, d.rot.w)) discard;
 #endif
@@ -195,11 +197,16 @@ void main()
 #if defined(CX_BLENDED_LIT) && !defined(CX_CONTENT_PROGRAM)
     // A layer lying past 0.55 behind the front blended surface (uOitDepth) takes under 0.14% of CxOitOut's weight,
     // so its lit colour cannot show: it hands over its revealage at the alpha the tail would write, and nothing else.
-    if (uOit != 0 && uViz == 0 && earlyA >= 0.0)
+    // Env-mapped draws (non-PLT) always have coverage 1.0 (alpha is reflectivity), so they qualify without a diffuse tap.
+    if (uOit != 0 && uViz == 0)
     {
-        float fd = texelFetch(uOitDepth, ivec2(gl_FragCoord.xy), 0).r;
-        cxOitDz = fd > gl_FragCoord.z && fd > 1e-6 ? (1.0 - gl_FragCoord.z / fd) / max(gl_FragCoord.w, 1e-5) : 0.0;
-        if (cxOitDz > CX_OIT_BURIED) { frag = vec4(0.0); oReveal = clamp(earlyA * d.rot.w, 0.0, 1.0); return; }
+        float buriedA = earlyA >= 0.0 ? earlyA : ((slots & CX_SLOT_ENV) != 0 && !CxPltOn(vDraw) ? 1.0 : -1.0);
+        if (buriedA >= 0.0)
+        {
+            float fd = texelFetch(uOitDepth, ivec2(gl_FragCoord.xy), 0).r;
+            cxOitDz = fd > gl_FragCoord.z && fd > 1e-6 ? (1.0 - gl_FragCoord.z / fd) / max(gl_FragCoord.w, 1e-5) : 0.0;
+            if (cxOitDz > CX_OIT_BURIED) { frag = vec4(0.0); oReveal = clamp(buriedA * d.rot.w, 0.0, 1.0); return; }
+        }
     }
 #endif
     vec2 uv = vUV;
@@ -221,7 +228,11 @@ void main()
     bool aoMine = uSsaoOn > 0 && aoDz < CX_AO_DEPTH_EPS + 0.5 * aoSlope;
     if (aoMine) screenAo = mix(1.0, CxSsaoAt(ivec2(gl_FragCoord.xy), aoDepth, aoSlope), uAlphaCut >= 0.0 ? uAoCutout : 1.0);
     float occl = screenAo;
+#ifdef CX_BLENDED_LIT
+    if ((slots & CX_SLOT_NORMAL) != 0)
+#else
     if ((slots & CX_SLOT_NORMAL) != 0 || ((slots & CX_SLOT_HEIGHT) != 0 && vDepth < 64.0))
+#endif
     {
         bool derived = d.leaf.z > 0.5;   // AlloyRenderer.DbWriteLeaf: the normal map is a plugin's (cx_plug_ai.glsl)
         // CX-221: the frame the MESH supplied, from the arena's packed tangent word, or -- for a mesh
@@ -231,19 +242,8 @@ void main()
         // gets mirrored UVs right for free.
         vec3 T, B;
         float inv;
-        float tanL2 = dot(vTan.xyz, vTan.xyz);
-        if (vTan.w != 0.0 && tanL2 > 1e-12)
-        {
-            // SetupTSB, inc_transform.shd:206-217: the tangent normalised and no more, the handedness on the
-            // BITANGENT alone, which works out to +dP/dv, the axis the derivative frame below builds.
-            T = vTan.xyz * inversesqrt(tanL2);
-            B = cross(N, T) * vTan.w;
-            inv = 1.0;
-        }
-        else
-        {
-            inv = CxCotangentFrame(N, dp1, dp2, du1, du2, T, B);
-        }
+        CxSurfaceFrame(N, vTan, dp1, dp2, du1, du2, T, B, inv);
+#ifndef CX_BLENDED_LIT
         if ((slots & CX_SLOT_HEIGHT) != 0 && vDepth < 64.0)
         {
             // inc_standard.shd:213-217: the displaced UV is what every later tap of the material reads;
@@ -269,12 +269,12 @@ void main()
             surfAo = mix(a * a, 1.0, smoothstep(48.0, 64.0, vDepth));
             occl *= surfAo;
         }
+#endif
         if ((slots & CX_SLOT_NORMAL) != 0)
         {
-            vec3 nm;
-            nm.xy = textureGrad(uNrmTex, uv, tapDx, tapDy).rg * 2.0 - 1.0;
-            nm.xy = CxPlugNormalXY(nm.xy, derived);
-            nm.z = sqrt(max(1.0 - dot(nm.xy, nm.xy), 0.0));
+            // cx.shader slot: a plugin's derived map remaps the sampled xy before z is rebuilt
+            vec2 nxy = CxPlugNormalXY(textureGrad(uNrmTex, uv, tapDx, tapDy).rg * 2.0 - 1.0, derived);
+            vec3 nm = vec3(nxy, sqrt(max(1.0 - dot(nxy, nxy), 0.0)));
             // 23 = the TANGENT-SPACE normal as sampled, before the frame touches it. Flat lavender
             //      means the map carries no signal (or is not the map we think it is), which viz 7
             //      cannot tell apart from a frame throwing the perturbation away.
@@ -284,9 +284,7 @@ void main()
             // choice actually moves, matches vanilla UNFLIPPED (+0.50 against +0.34, and the gap
             // widens the more the flip matters). Which is what the RE says too -- SetupTSB's
             // bitangent works out to +dP/dv, the same axis the frame below builds.
-            vec3 nPert = mat3(T * inv, B * inv, N) * nm;
-            float nL2 = dot(nPert, nPert);
-            if (nL2 > 1e-12) N = nPert * inversesqrt(nL2);
+            N = CxMappedNormal(N, T, B, inv, nm);
         }
     }
     else N = CxPlugDetail(N, uv, tapDx, tapDy, dp1, dp2, du1, du2, feat, slots, vDraw);
@@ -346,11 +344,15 @@ void main()
     float sunDot = dot(N, uAreaDir);
     float sunRaw = clamp(sunDot, 0.0, 1.0);
     float sunNdl = CxWrap(dot(N, uAreaDir), uWrapN);
+#ifdef CX_DEFERRED_SUN
+    float sunVis = 1.0;
+#else
     // the widest sun-lit band, not sunNdl alone -- every term that multiplies sunVis (the wrap,
     // sunSss, snow scatter) must still sample the cascade, or a normal-mapped terminator band
     // (-uSss.x .. 0, where CxWrap already hit 0) short-circuits sunVis to 1 and glows through casters
     float sunGate = CxSunShadowGate(sunNdl, sunDot, uSss, uWeather.y > 0.0 ? uSnowLight.x : 0.0);
     float sunVis = (slots & CX_SLOT_NOSHADOW) != 0 ? 1.0 : CxSunShadow(vWorld, N, sunGate, sunRaw);
+#endif
     if ((slots & CX_SLOT_NOSHADOW) != 0) cxRecvShadow = 0.0;
     // cut-out cards are skipped: leaf over leaf in the prepass would speckle every canopy
     if (uContactOk != 0 && uAlphaCut < 0.0 && sunNdl > 0.0 && sunVis > 0.0 && (slots & CX_SLOT_NOSHADOW) == 0)
@@ -415,7 +417,8 @@ void main()
     // a content stage's own ENVIRONMENT_MAP 1 is the define stock reads, whatever the material says
     alphaIsEnv = alphaIsEnv || feat >= CX_FEAT_CONTENT0;
 #endif
-    float coverage = alphaIsEnv ? 1.0 : texel.a;
+    // the early alpha already carries a leaf-card level's gain; a PLT's, read here for the first time, takes it now
+    float coverage = alphaIsEnv ? 1.0 : earlyA >= 0.0 ? texel.a : CxLodAlpha(texel.a);
     // #126: the cutout, on the FINAL diffuse alpha and ahead of every other branch -- a discarded
     // fragment must cost neither the material synthesis nor a probe sample, and the probe capture
     // has to punch the same holes the screen does or the cube reflects solid foliage.
@@ -434,7 +437,7 @@ void main()
     {
         float z = texelFetch(uSceneDepth, ivec2(gl_FragCoord.xy), 0).r;
         float c = clamp(coverage * d.rot.w * kh, 0.0, 1.0);
-        if (c <= 0.0 || !CxDecalOn(z, vDepth)) discard;
+        if (c <= 0.0 || !CxDecalOn(z, vDepth, CX_DECAL_DIP, d.emi.w > 0.5 ? CX_DECAL_TILE_M : CX_DECAL_TOL_M)) discard;
         frag = vec4(albedo * c, c);
         oDecalSurf = vec2(z, vDepth);
         return;
@@ -447,7 +450,9 @@ void main()
     {
         ivec2 dp = ivec2(gl_FragCoord.xy);
         vec4 dl = imageLoad(uDecalLayer, dp);
-        if (dl.a < 1.0 && CxDecalOn(gl_FragCoord.z, imageLoad(uDecalSurf, dp).g))
+        // d.emi.w: 1 on a tileset's own surface, the only kind a dipping or slope-bridging decal folds into
+        bool tileSurf = d.emi.w > 0.5;
+        if (dl.a < 1.0 && CxDecalOn(gl_FragCoord.z, imageLoad(uDecalSurf, dp).g, tileSurf ? CX_DECAL_DIP : CX_DECAL_TOL, tileSurf ? CX_DECAL_TILE_M : CX_DECAL_TOL_M))
         { albedo = albedo * dl.a + dl.rgb; cxDecalCover = 1.0 - dl.a; }
     }
     // 53 = the decal layer: how much of this surface's albedo the folded decals took, black where none did
@@ -547,7 +552,8 @@ void main()
     oVisId = CxVisId(vDraw, gl_PrimitiveID);
 #endif
 #ifndef CX_CAST
-    frag = vec4(uHlColor, 1.0);
+    float hlCover = uHlColor.a > 0.0 ? clamp(coverage * d.rot.w, 0.0, 1.0) : 1.0;
+    frag = vec4(uHlColor.rgb * hlCover, hlCover);
 #endif
     return;
 #endif

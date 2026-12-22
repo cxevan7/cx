@@ -19,6 +19,7 @@ layout(location = 3) in float aDraw;
 uniform mat4 uVP;
 uniform vec4 uFlFlow;           // xy = unit flow dir, z = speed (m/s), w = space (0=uv, 1=local, 2=world)
 uniform vec4 uFlFlowTune;       // x = turbulence, y = foamMult, z = mode (0=auto, 1=calm, 2=river, 3=ocean), w = hasFlowMap
+uniform vec4 uFlMatter;         // x = viscosity (0 = water .. 1 = syrup), y = thickness, z = clarity mult, w = texture weight (fragment stage)
 uniform sampler2D uFlOceanC0;   // FFT Cascade 0: (Dx0, Dy0, Dz0, fold)
 uniform sampler2D uFlOceanC1;   // FFT Cascade 1: (Dz1, Sx1, Sy1, Vz0)
 uniform sampler2D uFlSim;       // Local interactive ripple/wake clipmap: (h, vh, foam, energy)
@@ -37,10 +38,13 @@ flat out int vDraw;
 /// Water mesh vertices that extend slightly behind a quay wall, ship hull, or piling inherit
 /// the adjacent wet basin's openness instead of pinning to a hardcoded low amplitude, preventing
 /// water from glueing/hanging onto vertical walls or forming sharp 3D ridges across wave troughs.
-float CxFlVsOpenness(vec2 worldXY, out float wallProx)
+float CxFlVsOpenness(vec2 worldXY, float worldZ, out float wallProx)
 {
     wallProx = 0.0;
     if ((uFlCounts.z & 8) == 0) return 1.0;
+    float obsZBot = uFlOcean.w - CX_FL_OBS_Z_BELOW + 0.05;
+    float obsZTop = uFlOcean.w + CX_FL_OBS_Z_ABOVE - 0.05;
+    if (worldZ < obsZBot || worldZ > obsZTop) return 1.0;
     vec2 uv = CxFluidObsUv(worldXY);
     float mask = CxFluidObsMask(uv);
     if (mask <= 1e-4) return 1.0;
@@ -107,7 +111,7 @@ float CxFlVsOpenness(vec2 worldXY, out float wallProx)
     if (oCnt > 0.5)
         return mix(1.0, oSum / oCnt, mask);
 
-    return 0.0;
+    return 1.0 - mask;
 }
 
 void main()
@@ -119,7 +123,7 @@ void main()
     vec3 rawNrm = mat3(d.model) * aNrm;
     vec3 baseNrm = dot(rawNrm, rawNrm) > 1e-8 ? normalize(rawNrm) : vec3(0.0, 0.0, 1.0);
 
-    float flatFactor = smoothstep(0.72, 0.94, abs(baseNrm.z));
+    float flatFactor = smoothstep(0.76, 0.96, abs(baseNrm.z));
     float camDist = length(baseWorld.xy - uCamPos.xy);
     float distFade = 1.0 - smoothstep(45.0, 95.0, camDist);
 
@@ -136,15 +140,16 @@ void main()
 
     // Resolve basin openness and wall proximity once: in auto mode (0) with authored flow, narrow
     // channels (openness <= 0.18) run pure river physics while open harbors/seas (openness >= 0.58)
-    // ignore river data and heave with FFT swells.
+    // ignore river data and heave with FFT swells. Mode 4 = waterfall (boundary-pinned curtain billow).
+    bool isWaterfall = flMode == 4;
     float wallProx = 0.0;
     float openness = flMode == 3 ? 1.0
-                   : (flMode == 1 || flMode == 2) ? 0.0
-                   : (flatFactor > 0.01 ? CxFlVsOpenness(baseWorld.xy, wallProx) : 0.0);
+                   : (flMode == 1 || flMode == 2 || isWaterfall) ? 0.0
+                   : (flatFactor > 0.01 ? CxFlVsOpenness(baseWorld.xy, baseWorld.z, wallProx) : 0.0);
     float riverW = flMode == 2 ? 1.0
                  : (flMode == 0 && hasAuthFlow) ? (1.0 - smoothstep(0.18, 0.58, openness))
                  : 0.0;
-    float oceanAmp = (flMode == 1 || flMode == 2) ? 0.0 : openness * (1.0 - riverW);
+    float oceanAmp = (flMode == 1 || flMode == 2 || isWaterfall) ? 0.0 : openness * (1.0 - riverW);
 
     vec3 oceanDisp = vec3(0.0);
     if ((uFlCounts.z & 4) != 0 && oceanAmp > 1e-4)
@@ -172,7 +177,24 @@ void main()
         riffZ = riff * clamp(flowSpd * 0.006 * flowTurb, 0.0, 0.018) * riverW;
     }
 
-    disp = (oceanDisp + vec3(0.0, 0.0, riffZ + rip.r)) * (flatFactor * distFade);
+    // A viscous material (cx_fluid_viscosity) barely heaves: swells, riffles and wakes all flatten with it.
+    float matCalm = 1.0 - 0.9 * clamp(uFlMatter.x, 0.0, 1.0);
+    oceanDisp *= matCalm;
+    fold *= matCalm;
+    riffZ *= matCalm;
+    rip.r *= matCalm;
+
+    if (isWaterfall)
+    {
+        // Keep vertical/sloped waterfall curtain vertices at their exact authored positions so
+        // mesh wings tucked behind canyon cliff walls never poke out through grazing rock faces;
+        // horizontal lip vertices still ride the interactive ripple field.
+        disp = vec3(0.0, 0.0, rip.r * flatFactor * distFade);
+    }
+    else
+    {
+        disp = (oceanDisp + vec3(0.0, 0.0, riffZ + rip.r)) * (flatFactor * distFade);
+    }
 
     vWorld  = baseWorld + disp;
     vBaseXY = baseWorld.xy;

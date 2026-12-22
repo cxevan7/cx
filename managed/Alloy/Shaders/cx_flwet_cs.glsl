@@ -13,6 +13,7 @@ uniform sampler2D uFlSim;       // live interactive ripple state: (h, vh, foam, 
 uniform sampler2D uFlOceanC0;   // FFT Cascade 0: (Dx0, Dy0, Dz0, fold)
 uniform sampler2D uFlOceanC1;   // FFT Cascade 1: (Dz1, Sx1, Sy1, Vz0)
 uniform sampler2D uFlObstacle;  // 128 m obstacle map: dry=(solidZ,0,0,-1), wet=(localWaterZ,wallAng,openness,wallEdge>=0)
+uniform sampler2D uFlHull;      // dry hulls of boats and ships: R > 0.5 inside
 
 #include "cx_fluidblk.glsl"
 
@@ -41,6 +42,12 @@ vec4 CxWetFetchObs(vec2 worldXY, float refWaterZ, out bool inBounds)
     if (any(isnan(o)) || any(isinf(o)))
         return vec4(refWaterZ, 0.0, 0.0, -1.0);
     return o;
+}
+
+/// Is this spot aboard a boat? Its floor may lie below the water beside it, so height says nothing there.
+bool CxWetInHull(vec2 worldXY)
+{
+    return texelFetch(uFlHull, ivec2(CxFluidObsUv(worldXY) * CX_FL_HULL_RES), 0).r > 0.5;
 }
 
 float CxWetSampleOceanDz(vec2 worldXY, bool fftReady)
@@ -98,7 +105,14 @@ void main()
         return;
     }
 
-    if (obs.a >= -0.5)
+    bool aboard = CxWetInHull(worldXY);
+    if (aboard)
+    {
+        // what the sea soaked here before the boat came lies under it
+        hadPrev = false;
+        wet = 0.0;
+    }
+    if (obs.a >= -0.5 && !aboard)
     {
         // Wet texel (submerged bed, shore slope, or base of a quay wall / pillar right at the waterline).
         float localWaterZ = obs.r;
@@ -133,7 +147,7 @@ void main()
         float bestCrestZ = solidZ;
         float baseDz = CxWetSampleOceanDz(worldXY, fftReady);
 
-        for (int i = 0; i < 8; i++)
+        for (int i = 0; i < 8 && !aboard; i++)
         {
             float rad = i < 4 ? r1 : r2;
             vec2 nbWorld = worldXY + dirs[i] * rad;
@@ -187,6 +201,41 @@ void main()
             }
         }
 
+        // Waterfall spray-zone rock soaking: damp plunge boulders and lower gorge rocks around active falls
+        // (strictly below the crest elevation so upper dry cliff rims & grass never get soaked).
+        int fallCount = clamp(uFlFallCtrl.x, 0, CX_FLUID_MAX_WATERFALLS);
+        if (fallCount > 0)
+        {
+            vec2 windShift = uFlWind.xy * (clamp(uFlWind.z, 0.0, 4.0) * 0.25);
+            for (int f = 0; f < fallCount; f++)
+            {
+                vec4 seg = uFlFallSeg[f];
+                vec4 meta = uFlFallMeta[f];
+                float topZ = meta.x;
+                float botZ = meta.y;
+                if (solidZ < botZ - 0.50 || solidZ > topZ + 0.12) continue;
+                vec2 outDir = dot(meta.zw, meta.zw) > 1e-4 ? normalize(meta.zw) : vec2(0.0, 1.0);
+                vec2 shift = outDir * 0.55 + windShift;
+                // Trim 15% from each segment endpoint so buried tile wings inside canyon walls do not soak dry banks.
+                vec2 sA = mix(seg.xy, seg.zw, 0.15) + shift;
+                vec2 sB = mix(seg.xy, seg.zw, 0.85) + shift;
+                float segT;
+                vec2 closest = CxFlClosestOnSeg(worldXY, sA, sB, segT);
+                float dist = length(worldXY - closest);
+                float drop = max(topZ - botZ, 0.45);
+                float rad = clamp(1.5 + drop * 0.16, 1.5, 2.8);
+                if (dist >= rad) continue;
+                float radial = 1.0 - dist / rad;
+                float zNorm = clamp((solidZ - botZ) / max(drop, 0.45), 0.0, 1.0);
+                float fallSoak = clamp(radial * radial * mix(0.82, 0.22, zNorm), 0.0, 0.85);
+                if (fallSoak > soak)
+                {
+                    soak = fallSoak;
+                    bestCrestZ = max(bestCrestZ, solidZ + 0.12);
+                }
+            }
+        }
+
         if (soak > 0.01)
         {
             wet = max(wet, soak);
@@ -198,7 +247,7 @@ void main()
         // so wetness softens ragged grid steps without ever creeping across dry ground).
         float wick = 0.0;
         const ivec2 card[4] = ivec2[4](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < 4 && !aboard; i++)
         {
             vec2 nbW = CxWetReadPrev(tc + card[i], shift, gridN);
             if (nbW.x > 0.78)

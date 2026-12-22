@@ -54,6 +54,14 @@ internal static unsafe partial class LightmapBake
     internal static int CensusStatic, CensusDynamic;
     /// <summary>Static lights this walk refused because their gob is still blending: the close waits on it.</summary>
     internal static int CensusUnsettled;
+    /// <summary>True while the area's static light set is still waiting to close (under a loading hold or after
+    /// <c>LoadArea</c> returned): <see cref="DbAnim"/> uses this to finish blending light-bearing objects immediately
+    /// instead of holding them off-view or rate-throttled across multiple walks.</summary>
+    internal static bool SettlingClose => Hold || (!_closed && _loadArmed && _clsArea != IntPtr.Zero);
+
+    /// <summary>Record one otherwise-static light refused because its object's animation runs have not yet settled,
+    /// so <see cref="EndWalk"/> waits for the blend before closing the static set.</summary>
+    internal static void NoteUnsettled() { if (_drift.InWalk && !_closed) CensusUnsettled++; }
     /// <summary>The census of the closing walk: after the close the walk counts only static / dynamic.</summary>
     private static int _closeStatic, _closeDynamic;
 
@@ -63,7 +71,7 @@ internal static unsafe partial class LightmapBake
     private static int _setN;
     /// <summary>The closed set's identity, 0 = none. Every edge that moves the set assigns it AFTER the arrays,
     /// so the setter is where a live light's cached set index goes stale (<see cref="SetIndexOf"/>).</summary>
-    internal static ulong SetHash { get => _setHash; private set { _setHash = value; _setIdxPtr.Clear(); } }
+    internal static ulong SetHash { get => _setHash; private set { _setHash = value; _setIdxPtr.Clear(); TouchEnrolEpoch(); } }
 
     /// <summary>True once the current area's static light set has closed with zero static lights, so there is
     /// nothing for the bake to light and <see cref="MeshChart"/> should not spend CPU or arena vertices charting it.</summary>
@@ -131,8 +139,8 @@ internal static unsafe partial class LightmapBake
     private static int _cslEdges;
 
     private const ulong FnvOffset = 14695981039346656037UL, FnvPrime = 1099511628211UL;
-    private static ulong Mix(ulong h, long v) { h ^= (ulong)v; return h * FnvPrime; }
-    private static long Q(float v, float step) => (long)MathF.Round(v / step);
+    private static ulong Mix(ulong h, long v) => RustHost.P18PassLightLmFnv1aMix(h, v);
+    private static long Q(float v, float step) => RustHost.P18PassLightLmQuantize(v, step);
 
     /// <summary>The static lights of this area by quantised position and reach, filled by the walks before the
     /// set closes and read-only after.</summary>
@@ -164,10 +172,12 @@ internal static unsafe partial class LightmapBake
         if (_reopen) { _reopen = false; Reopen(); }
         if (_closed)
         {
+            _drift.InWalk = false;
             if (_drift.Met.Length < _stN) _drift.Met = new bool[_stPosR.Length];
             Array.Clear(_drift.Met, 0, _stN);
             return;
         }
+        _drift.InWalk = true;
         // open, every walk is the whole set again: the lights the engine re-sets after the edge must not leave
         // their first reading in the set beside their real one
         _seen.Clear(); _seenPtr.Clear(); _stN = 0;
@@ -199,19 +209,19 @@ internal static unsafe partial class LightmapBake
                                   bool isStatic, out int setIndex)
     {
         setIndex = -1;
-        ulong key = Mix(Mix(Mix(Mix(FnvOffset, Q(pos.X, 0.05f)), Q(pos.Y, 0.05f)), Q(pos.Z, 0.05f)), Q(adjR, 0.05f));
-        if (ambient) { CensusDynamic++; return false; }
+        // A live spell can share a lamp's position and radius. Look up a shared bake
+        // key only after the caller has certified this particular light as static.
+        if (ambient || !isStatic) { CensusDynamic++; return false; }
         // CX-120: a STATIC light is lit from a baked page and from nowhere else -- the live loop passes over
         // it on purpose. Calling one static where no page can ever exist is therefore the same as switching
         // it off: nothing enrols, so no rect is ever minted (see LightmapBake.Hold's NoRectSource). Every
         // light stays dynamic until the arena ranges are charted, which is what keeps the tiles lit
         // meanwhile. Self-retiring: the first chart offered ends it.
         if (!Produces) { CensusDynamic++; return false; }
-        if (!_closed && _seen.ContainsKey(key)) { CensusStatic++; setIndex = SetIndexOf(id, pos, adjR); return true; }
         if (_closed)
         {
-            // only a static light near its OWN entry is baked; one stacked on another's key never was
-            if (isStatic && _seenPtr.TryGetValue(id, out int at) && Near(_stPosR[at], pos, adjR))
+            // Only a light near its own entry was baked.
+            if (_seenPtr.TryGetValue(id, out int at) && Near(_stPosR[at], pos, adjR))
             {
                 Drifted(id, at, pos, adjR, color);
                 CensusStatic++; setIndex = SetIndexOf(id, pos, adjR); return true;
@@ -219,7 +229,8 @@ internal static unsafe partial class LightmapBake
             CensusDynamic++;
             return false;
         }
-        if (!isStatic) { CensusDynamic++; return false; }
+        ulong key = Mix(Mix(Mix(Mix(FnvOffset, Q(pos.X, 0.05f)), Q(pos.Y, 0.05f)), Q(pos.Z, 0.05f)), Q(adjR, 0.05f));
+        if (_seen.ContainsKey(key)) { CensusStatic++; setIndex = SetIndexOf(id, pos, adjR); return true; }
         CensusStatic++;
         if (_stN == _stPosR.Length)
         {
@@ -269,25 +280,22 @@ internal static unsafe partial class LightmapBake
     /// Callers ask only while the set is not already reopening.</summary>
     private static bool Reclose(bool freshRemoval = false)
     {
-        if (freshRemoval)
+        if (!RustHost.P18PassLightLmDriftCanReclose(freshRemoval, _drift.Closes, _drift.RemovalCloses))
         {
-            if (_drift.RemovalCloses >= MaxRemovalCloses)
+            if (freshRemoval)
             {
                 if (!_drift.RemovalSaid) _log?.Always($"LightmapBake: static lights keep leaving after the close -- {MaxRemovalCloses} removal re-closes this area already, the set stays as it stands");
                 _drift.RemovalSaid = true;
-                return false;
             }
-            _drift.RemovalCloses++;
-            _reopen = true;
-            return true;
-        }
-        if (_drift.Closes >= MaxDriftCloses)
-        {
-            if (!_drift.Said) _log?.Always($"LightmapBake: the static lights keep changing after the close -- {MaxDriftCloses} re-closes this area already, the set stays as it stands");
-            _drift.Said = true;
+            else
+            {
+                if (!_drift.Said) _log?.Always($"LightmapBake: the static lights keep changing after the close -- {MaxDriftCloses} re-closes this area already, the set stays as it stands");
+                _drift.Said = true;
+            }
             return false;
         }
-        _drift.Closes++;
+        if (freshRemoval) _drift.RemovalCloses++;
+        else _drift.Closes++;
         _reopen = true;
         return true;
     }
@@ -302,7 +310,7 @@ internal static unsafe partial class LightmapBake
     private sealed class DriftState
     {
         public int Closes, RemovalCloses;
-        public bool Said, RemovalSaid;
+        public bool Said, RemovalSaid, InWalk;
         public bool[] Met = [];
         public readonly System.Collections.Generic.HashSet<IntPtr> EverGone = new();
     }
@@ -316,6 +324,7 @@ internal static unsafe partial class LightmapBake
     /// return, and every instance re-keys against it once. Closed, it only checks the walk met every set light.</summary>
     internal static void EndWalk()
     {
+        _drift.InWalk = false;
         if (_closed) { Gone(); return; }
         if (_clsArea == IntPtr.Zero) return;
         // the area's own message has not finished spawning it (or it failed): there is nothing to close over
@@ -436,7 +445,7 @@ internal static unsafe partial class LightmapBake
     private static ComputeStaticLightingFn _origCsl;
 
     /// <summary>The edges the static set is built on: <c>LoadArea</c> (the one that CLOSES the set),
-    /// <c>SetTile</c> (a tile re-spawns, the set is walked again), the AreaLoaded send (the hold) and the
+    /// <c>SetTile</c> (a tile re-spawns, the set is walked again), the AreaLoaded send (the hold watches it go) and the
     /// engine's own "the static lighting changed" signal (counted on the period line). All cold hooks; none
     /// allocates.</summary>
     internal static void Install(ExtenderLog log, HookService hooks)
@@ -454,10 +463,10 @@ internal static unsafe partial class LightmapBake
         _loadedSlot = hooks.ChainSendAreaLoaded(&OnSendAreaLoaded, EdgePriority);
         _setTileSlot = hooks.ChainAreaSetTile(&OnSetTile, EdgePriority);
         if (_loadedSlot == null) log.Always("LightmapBake: the AreaLoaded send did not resolve -- the set still closes at LoadArea, but there is no loading hold and the player enters an unbaked area");
-        else InstallHold(log, hooks);
+        else InstallHold(log);
     }
 
-    /// <summary>Observers, bar the hold (<c>LightmapBake.Hold.cs</c>): they read nothing and call through, so any priority is fine.
+    /// <summary>Observers, the hold included (<c>LightmapBake.Hold.cs</c>): they read nothing and call through, so any priority is fine.
     /// On <c>LoadArea</c> it puts this INSIDE <c>TexStream</c>'s own chain link, which times the whole call.</summary>
     private const int EdgePriority = 0;
     private static SendAreaLoadedFn* _loadedSlot;

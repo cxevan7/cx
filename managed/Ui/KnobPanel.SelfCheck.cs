@@ -348,9 +348,18 @@ public sealed partial class KnobPanel
             p.MouseMove(p.Cats.X + 10f, p.Cats.Y + 10f); p.MouseWheel(-1);
             check.Expect(p.Cats.Offset == 0f && p.List.Offset > 0f, "a wheel over a column that fits moves nothing else");
             // Header drag moves the panel and its columns; a category press relayouts.
+            UiHost.Alone(() => KnobPanelService.NewWindow(p));   // the header drag is the window frame's
             float ox = p.X, oy = p.Y;
             p.MouseDown(p.X + p.Pad + 5f, p.Y + 5f); p.MouseMove(p.X + p.Pad + 35f, p.Y + 25f); p.MouseUp();
             check.Expect(MathF.Abs(p.X - ox - 30f) < 0.5f && MathF.Abs(p.Y - oy - 20f) < 0.5f && MathF.Abs(p.List.X - (p.X + p.Cats.W + p.SubCol.W)) < 0.5f, "the header drags the panel and the columns follow");
+            // Given the header grabbed and the pointer moving it
+            // When the game window loses focus and the pointer then moves with no release
+            // Then the drag has ended where it stood and the late release is still swallowed
+            p.MouseDown(p.X + p.Pad + 5f, p.Y + 5f); p.MouseMove(p.X + p.Pad + 15f, p.Y + 5f);
+            float lostX = p.X;
+            p.CancelDrags(); p.MouseMove(p.X + 200f, p.Y + 5f);
+            check.Expect(!p.Moving && p.X == lostX && p.MouseUp(), "focus lost ends the header drag where it stood; the late release is still the panel's");
+            p.Mover!.Detach();
             p.MouseDown(p.Cats.X + 10f, p.CatTop(2) + 5f); p.MouseUp();
             check.Expect(p.Category == 2 && p.Sub == (p.Subs.Count > 0 ? 0 : -1), "a category press selects it and its first submenu");
             check.Expect(!p.MouseDown(1f, 1f), "a press off the panel is not consumed");
@@ -412,6 +421,72 @@ public sealed partial class KnobPanel
             vb.Clear(); p.Emit(vb);
             check.Expect(R(dens).Value == "3", "a value moved outside the panel re-formats its text on the next draw");
             g.Master.Set(true); pg.Master.Set(true);
+
+            // See-through: holding a slider fades everything but the title bar and the dragged row (on its own
+            // backdrop) over the motion-scaled ramp, allocating nothing; the release brings the whole panel back.
+            p.Tip.Cut();
+            Row seeRow = R(dens); Show(seeRow);
+            for (int i = 0; i < 20; i++) { now += Stopwatch.Frequency / 20; vb.Clear(); p.Emit(vb); }
+            p.TrackRect(seeRow, p.RowTop(seeRow), out float stx0, out float stx1, out float sty);
+            p.MouseDown((stx0 + stx1) / 2f, sty);
+            for (int i = 0; i < 20; i++) { now += Stopwatch.Frequency / 20; vb.Clear(); p.Emit(vb); }
+            float rowTop = p.RowTop(seeRow), band0 = rowTop - p.Em, band1 = rowTop + seeRow.H + p.Em, head1 = p.Y + p.HeaderH + 1f;
+            ReadOnlySpan<float> sv = vb.AsSpan();
+            int lit = 0, stray = 0;
+            for (int i = 0; i + 7 < sv.Length; i += VertexBatch.Floats)
+            {
+                if (sv[i + 7] <= 0.001f) continue;
+                lit++;
+                float vy = sv[i + 1];
+                if (vy > head1 && (vy < band0 || vy > band1)) stray++;
+            }
+            check.Expect(p.SliderDragging && p.SeeThroughAmount == 1f && lit > 0 && stray == 0,
+                         $"a held slider leaves only the title bar and its row lit (t={p.SeeThroughAmount} lit={lit} stray={stray})");
+            AllocMark seeAlloc = AllocMark.Start();
+            for (int i = 0; i < 100; i++) { vb.Clear(); p.Emit(vb); }
+            long seeDelta = seeAlloc.Delta();
+            check.Expect(seeDelta == 0, $"100 see-through draws allocate nothing ({seeDelta} bytes)");
+            p.MouseUp();
+            for (int i = 0; i < 20; i++) { now += Stopwatch.Frequency / 20; vb.Clear(); p.Emit(vb); }
+            check.Expect(!p.SliderDragging && p.SeeThroughAmount == 0f, $"the release brings the whole panel back (t={p.SeeThroughAmount})");
+            p.SeeThroughDrag = false;
+            p.MouseDown((stx0 + stx1) / 2f, sty);
+            for (int i = 0; i < 20; i++) { now += Stopwatch.Frequency / 20; vb.Clear(); p.Emit(vb); }
+            check.Expect(p.SliderDragging && p.SeeThroughAmount == 0f, "with see-through off a held slider keeps the whole panel");
+            p.MouseUp();
+            p.SeeThroughDrag = true;
+            dens.Set(3f);
+
+            // Placement: a saved place reopens there, clamped on screen; a reset place reopens centred.
+            var placeGroup = new KnobGroup("cx-panelplace", "Controls", "Place check", "Enable", "The master.", true,
+                                           Effect.Live, null, null, "", register: false);
+            var place = new WindowPlacement(placeGroup, prefix: "settings");
+            p.Placement = place;
+            place.SavePosition(40f, 60f);
+            p.Close(); p.OpenAt(1920f, 1080f, 30f, body, small);
+            bool atSaved = p.X == 40f && p.Y == 60f;
+            place.SavePosition(5000f, 5000f);
+            p.Close(); p.OpenAt(1920f, 1080f, 30f, body, small);
+            bool clamped = p.X >= 0f && p.Y >= 0f && p.X + p.W <= 1920f && p.Y + p.H <= 1080f;
+            // Given the 1344 x 810 panel dropped at (560, 250) in 1920 x 1080, when the window grows to 2560 x 1440, then
+            // it keeps its distance to the bottom right: the slack is 576 x 270, so 560 and 250 sit in the last thirds and
+            // the offsets are 560 - 576 = -16 and 250 - 270 = -20 from that corner.
+            p.Close(); p.OpenAt(1920f, 1080f, 30f, body, small);
+            place.SavePosition(560f, 250f, p.W, p.H, 1920, 1080);
+            bool br = place.AnchorPoint.V == "br" && place.OffX.V == -16f && place.OffY.V == -20f;
+            p.Rebase(2560f, 1440f, 30f, body, small);
+            bool tracked = p.X == 2560f - p.W - 16f && p.Y == 1440f - p.H - 20f;
+            p.Rebase(1920f, 1080f, 30f, body, small);
+            bool back = p.X == 560f && p.Y == 250f;
+            check.Expect(br && tracked && back,
+                         $"a dropped panel anchors to the bottom right and keeps its distance across a resize: br={br} tracked={tracked} back={back} ({place.AnchorPoint.V} {place.OffX.V},{place.OffY.V}; {p.X},{p.Y} {p.W}x{p.H})");
+            place.Reset();
+            p.Close(); p.OpenAt(1920f, 1080f, 30f, body, small);
+            // 1344 x 810 in 1920 x 1080: (1920 - 1344) / 2 = 288, (1080 - 810) / 2 = 135.
+            bool centred = p.X == 288f && p.Y == 135f;
+            check.Expect(atSaved && clamped && centred, $"the panel reopens where it was dragged, on screen, and centred after a reset: saved={atSaved} clamped={clamped} centred={centred} ({p.X},{p.Y} {p.W}x{p.H})");
+            p.Placement = null;
+            p._subs = new[] { new SubMenu(g) }; p.Sub = 0; p.LayoutRows();
             // Collapse: at Em 30 on 1344 px the box is 1212..1263 px in (the right pad 36 less 6, the × 51, then its own 51).
             Press(p.X + 1237f, p.Y + 40f);
             check.Expect(p.Collapsed && p.ShownH == 81f && !p.Contains(p.X + 600f, p.Y + 400f) && p.Contains(p.X + 600f, p.Y + 40f),
@@ -762,6 +837,17 @@ public sealed partial class KnobPanel
                     Press((srx0 + srx1) * 0.5f, (sry0 + sry1) * 0.5f);
                     check.Expect(kA.IsDefault && !kB.IsDefault, "Reset section resets only the active slice's knobs, leaving sibling slices intact");
 
+                    // A row placed in another submenu than its group's master: off, the master greys it under a strip that
+                    // says where the master is (quickbar.compass under Map).
+                    var awayG = new KnobGroup("cx-away", "Interface", "Home", "Enable home", "Home's master.", true, Effect.Live, null, null, "", register: false);
+                    var kAway = awayG.Toggle("far", "Far row", true, help: "Placed elsewhere.").InPanel("Interface", "Elsewhere", 205, "Far");
+                    p._subs = new[] { new SubMenu("Elsewhere", new[] { new SubSlice(awayG, new Knob[] { kAway }, "Far", 205, false) }) };
+                    p.SelectSub(0); p.LayoutRows();
+                    check.Expect(Find(RowKind.Strip) == null && !p.Greyed(R(kAway)), "a placed row under an on master is live, no strip");
+                    awayG.Master!.Set(false); p.LayoutRows();
+                    check.Expect(Find(RowKind.Strip) is { K: null } awayStrip && awayStrip.Text.Contains("Enable home is off") && p.Greyed(R(kAway)),
+                                 "an off master greys its row placed elsewhere under a strip naming it, not pressable");
+
                     // Fixed widths: sliders with and without units align on identical TrackRect/ValueRect X coordinates;
                     // dropdowns, text boxes, sliders, and toggles share the same fixed ControlColW wrap boundary.
                     p._subs = new[] { new SubMenu(g) }; p.Sub = 0; p.AdvOpen = false; p.LayoutRows();
@@ -936,10 +1022,12 @@ public sealed partial class KnobPanel
             p.HeaderButtonRect(out float hbx0, out float hbx1, out float hby0, out float hby1);
             Press((hbx0 + hbx1) / 2f, (hby0 + hby1) / 2f);
             check.Expect(headerFires == 1 && p.Open && !p.Moving, "the header button fires its action, no drag, stays open");
+            UiHost.Alone(() => KnobPanelService.NewWindow(p));
             float px = p.X;
             p.MouseDown(hbx0 - 2f, (hby0 + hby1) / 2f); p.MouseMove(hbx0 - 2f + 40f, (hby0 + hby1) / 2f);
             check.Expect(headerFires == 1 && p.Moving && MathF.Abs(p.X - (px + 40f)) < 0.5f, "left of the button is the drag handle");
             p.MouseUp();
+            p.Mover!.Detach();
 
             // Slider: the track and the value box go through ApplyValue; a press elsewhere commits the edit.
             p.TrackRect(slider, p.RowTop(slider), out float sx0, out float sx1, out float scy);

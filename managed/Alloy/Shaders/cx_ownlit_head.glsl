@@ -10,13 +10,25 @@ in vec4 vTan;                  // CX-221: the supplied world tangent, handedness
 in float vDepth;
 in vec2 vChart;                // #674: chart UV in atlas texels
 flat in int vDraw;             // this fragment's CxDraw record: the material colours live there now
+#include "cx_lodalpha.glsl"
 #include "cx_drawbuf.glsl"
 #include "cx_featdecl.glsl"
 #include "cx_leaf.glsl"
+#ifndef CX_OIT_FOLIAGE
 #include "cx_keyfogdecl.glsl"
 #include "cx_chartbuf.glsl"
 #include "cx_plt.glsl"
 #include "cx_conbuf.glsl"
+#else
+uniform vec4 uFogParams;
+uniform vec4 uFogColor;
+uniform vec3 uFogSky;
+uniform vec3 uFogSkyColor;
+uniform vec3 uEyePos;
+uniform vec3 uKeyholeDia;
+uniform vec2 uKeyholeCam;
+uniform vec3 uPixel;
+#endif
 uniform sampler2D uTex;
 #define CX_ARRIVE_SECONDS 0.6   // CX-52: a streamed diffuse's fade-in, see the diffuse sample
 #define CX_ARRIVE_MIPS 6.0      // ...starting this many mips blurred
@@ -31,7 +43,7 @@ uniform sampler2D uIllumTex;   // slot 5: self-illumination
 uniform sampler2D uAoTex;      // #146 slot 7: baked ambient occlusion in r
 // CX-43: uAreaAmbient / uAreaDiffuse / uAreaDir ride the pass block.
 #include "cx_pass.glsl"
-#ifndef CX_GLOW_WRITE
+#if !defined(CX_GLOW_WRITE) && !defined(CX_OIT_FOLIAGE)
 #include "cx_skyview.glsl"
 #endif
 uniform mat4 uVP;              // this frame's view-projection, shared with cx_ownlit_v for content m_vp / m_vp_inv
@@ -39,18 +51,18 @@ uniform int uViz;              // /alloy viz, see OwnedLitFsMain
 // #121: the per-area IBL probe, holding LINEAR radiance (EnvProbe captures with uCapture = 1, which
 // is what skips the display-space encode below). uProbeMips 0 = nothing captured yet, so no ambient
 // specular at all -- the pre-#121 behaviour, never a half-written cube.
-#ifndef CX_GLOW_WRITE
+#if !defined(CX_GLOW_WRITE) && !defined(CX_OIT_FOLIAGE)
 uniform samplerCube uProbe;
 #endif
 // uProbeMips / uProbeGain / uSceneEnv ride the pass block (cx_pass).
 uniform int uCapture;          // 1 = this draw IS the probe capture: stay linear, never sample uProbe; 2 = the planar reflection's mirrored draw
 uniform float uMirrorZ;        // uCapture 2: the mirror plane's world z -- what lies under it would mirror up over the reflection
-#ifndef CX_GLOW_WRITE
+#if !defined(CX_GLOW_WRITE) && !defined(CX_OIT_FOLIAGE)
 uniform sampler2D uSsao;       // #379: this frame's screen-space visibility (SsaoPass), at gl_FragCoord
 #endif
 uniform int uSsaoOn;           // >0 when this BATCH is in the depth SsaoPass read; <0 names why not (viz 35)
 uniform int uSsaoHalf;         // post.halfres: 1 = uSsao is half the frame's extent, read bilaterally
-#ifndef CX_GLOW_WRITE
+#if !defined(CX_GLOW_WRITE) && !defined(CX_OIT_FOLIAGE)
 uniform sampler2D uSceneDepth; // the prepass depth SsaoPass read, to check the pixel is OURS (viz 37)
 #endif
 uniform float uAoDirect;       // /ao direct: how much of the screen-space occlusion the DIRECT terms take (ADR 0061)
@@ -69,10 +81,15 @@ uniform float uAlphaCut;
 uniform int uSolid;
 const float CX_SOLID_ALPHA = 0.99;
 layout(location = 0) out vec4 frag;
+#ifdef CX_OIT_FOLIAGE
+layout(location = 2) out vec4 oFolAlbedo;
+layout(location = 3) out vec4 oFolNormal;
+#endif
 #if defined(CX_DEPTH_ONLY) && !defined(CX_CAST)
-// a content pair's depth twin doubles as its outline-highlight mask: location 0 takes the root's colour
-// there, and nothing in the prepass, whose draw buffer 0 is NONE or masked off
-uniform vec3 uHlColor;
+// a content pair's depth twin doubles as its outline-highlight mask and its glow occluder: location 0 takes the
+// root's colour there, at full alpha or (a > 0, a blended occluder) at the part's own, and nothing in the prepass,
+// whose draw buffer 0 is NONE or masked off
+uniform vec4 uHlColor;
 #endif
 #ifdef CX_CAST
 // Shadow caster twins run the same ordered 4x4 Bayer dither as the plain masked stage on the
@@ -84,7 +101,7 @@ float CxCastHash(uvec2 p)
     return (m[(p.y & 3u) * 4u + (p.x & 3u)] + 0.5) / 16.0;
 }
 #endif
-#ifndef CX_GLOW_WRITE
+#if !defined(CX_GLOW_WRITE) && !defined(CX_OIT_FOLIAGE)
 #include "cx_ssr.glsl"
 #include "cx_depthlin.glsl"
 #include "cx_reflrec.glsl"
@@ -96,12 +113,19 @@ float CxCastHash(uvec2 p)
 /// deferred twin records it for the rain splash that lands here.
 float cxWxStand = 0.0;
 // CX-188: the deferred pass's light record, read by a forward fragment lying on a deferred surface (blended only)
-#ifndef CX_GLOW_WRITE
+#if !defined(CX_GLOW_WRITE) && !defined(CX_OIT_FOLIAGE)
 layout(binding = 26) uniform usampler2D uLightRec;
 #endif
 uniform int uLightRecOn;
+// The baked tile lights' volume, as the blended walk reads it (CX_BLENDED_LIT in cx_lightfrag.glsl):
+// TextureSlots.LightVolBlended, the unit past every one the lit and content stages claim.
+#ifndef CX_OIT_FOLIAGE
+layout(binding = 35) uniform sampler3D uLightVol;
+#endif
+uniform vec4 uLightVolMap;   // xyz: world corner of texel (0, 0, 0); w: 1 / cell, 0 = no volume this frame
+uniform int uLightVolLive;   // the lights ahead of the baked ones' records: the ones the walk still adds itself
 // Fluid water wave-spillage & overflow ground-wetness clipmap (RG16F: R=wet, G=wet*topZ; 60 s drying).
-#ifndef CX_GLOW_WRITE
+#if !defined(CX_GLOW_WRITE) && !defined(CX_OIT_FOLIAGE)
 #include "cx_fluidblk.glsl"
 layout(binding = 28) uniform sampler2D uFlGroundWet;
 #endif
@@ -115,34 +139,45 @@ uniform int uLmMoverOff;
 // prepassed ground, a cutout drawn over it, a wash's interior -- folds the layer into its albedo and is lit once.
 uniform int uDecal;      // 1 = fold the layer into this surface; 2 = a decal batch whose on-surface fragments the layer took
 uniform vec2 uDecalZ;    // the folded projection's (M33, M43), as CxDepthViewZ takes them
-#ifndef CX_GLOW_WRITE
+#if !defined(CX_GLOW_WRITE) && !defined(CX_OIT_FOLIAGE)
 layout(rgba16f, binding = 6) readonly uniform image2D uDecalLayer;
 layout(rg32f, binding = 7) readonly uniform image2D uDecalSurf;
 #endif
 /// How high above a surface a decal may lie and still fold into it: metres, plus a share of view depth for the
-/// depth buffer's own precision.
-const float CX_DECAL_TOL_M = 0.1, CX_DECAL_TOL = 0.001;
+/// reversed-Z D32F depth buffer's own precision (5e-5 = 0.5 mm at 10 m, ~400x D32F ULP; keeps ~1 cm rugs from
+/// folding lower decals as distance grows). Tileset ground sheets on slopes bridge opposite quad diagonals above
+/// their own tile's terrain (up to ~0.46 m on rural road slopes), so tileset decals and tileset ground surfaces
+/// take CX_DECAL_TILE_M while objects and creatures stay at CX_DECAL_TOL_M.
+const float CX_DECAL_TOL_M = 0.1, CX_DECAL_TILE_M = 0.5, CX_DECAL_TOL = 5e-5;
+/// How far UNDER tileset ground a decal may lie and still fold into it, as a share of view depth. A tileset's road
+/// and splotch sheets are cut coarser than the ground they cover and dip millimetres under it in places (a road
+/// sheet 6 mm under its own tile's ground is ordinary content); at CX_DECAL_TOL alone each dip is a hole in the road.
+/// No other surface takes it: an object lying on a decal -- a rug -- must not fold the decal under it over itself.
+const float CX_DECAL_DIP = 0.001;
 /// The window depth no decal takes: uDecalSurf clears to it where no writer reached the pixel, and a fragment
 /// at it lies on the world's near plane. Not a far plane -- the world's is 0.
 const float CX_DECAL_UNWRITTEN = 1.0;
 /// Does a decal at linear view depth <paramref name="d"/> lie on the surface whose window depth is <paramref name="z"/>?
 /// As HEIGHT off that surface (a grazing ray stretches depth without bound), one-sided: a surface over the decal (a foot
-/// on it) never takes it. The writer and the blended pass ask it of the same inputs, so one of them takes each decal
-/// fragment; a surface folding the layer asks it of the nearest decal.
-#ifndef CX_GLOW_WRITE
-bool CxDecalOn(float z, float d)
+/// on it) never takes it, beyond <paramref name="dip"/>, the share of view depth the decal may lie under it, and at most
+/// <paramref name="above"/> metres above it. The writer and the blended pass ask it of the same inputs, so one of them
+/// takes each decal fragment; neither knows whose surface the prepass depth is, so both ask with CX_DECAL_DIP and their
+/// own <c>d.emi.w</c> height cap. A surface folding the layer asks it of the nearest decal and knows what it is: tileset
+/// ground folds a dipping or slope-bridging decal, anything else keeps the tight margins.
+#if !defined(CX_GLOW_WRITE) && !defined(CX_OIT_FOLIAGE)
+bool CxDecalOn(float z, float d, float dip, float above)
 {
     if (!(z > 0.0 && z < CX_DECAL_UNWRITTEN)) return false;
     float s = CxDepthViewZ(z, uDecalZ);
     float h = (s - d) / max(d, 1e-4) * abs(dot(vWorld - uEyePos, normalize(vNrm)));
     float eps = CX_DECAL_TOL * s;
-    return h > -eps && h < CX_DECAL_TOL_M + eps;
+    return h > -max(dip, CX_DECAL_TOL) * s && h < above + eps;
 }
 #endif
 #include "cx_oitout.glsl"
 #include "cx_slotbits.glsl"
 #include "cx_border.glsl"
-#ifndef CX_GLOW_WRITE
+#if !defined(CX_GLOW_WRITE) && !defined(CX_OIT_FOLIAGE)
 #include "cx_silhouettemix.glsl"
 #endif
 /// the depth encode's own rounding, nothing more: #119 makes a prepassed fragment's depth EQUAL
@@ -172,7 +207,7 @@ const float CX_ENV_PAT_MAX = 4.0;
 // a plain bilinear upsample drags a wall's occlusion out over the floor in front of it. The
 // tolerance is the fragment's own depth slope (a steep surface accepts what a flat one rejects), and
 // where no tap agrees at all the nearest one is taken whole rather than a blend of four wrong ones.
-#ifndef CX_GLOW_WRITE
+#if !defined(CX_GLOW_WRITE) && !defined(CX_OIT_FOLIAGE)
 float CxSsaoAt(ivec2 pix, float myDepth, float slope)
 {
     if (uSsaoHalf == 0) return texelFetch(uSsao, pix, 0).r;
@@ -181,12 +216,15 @@ float CxSsaoAt(ivec2 pix, float myDepth, float slope)
     ivec2 b = ivec2(floor(hp));
     vec2 f = hp - vec2(b);
     float tol = max(slope * CX_AO_UP_SLOPES, CX_AO_DEPTH_EPS);
+    // uSsao uses the ClampToEdge default sampler; gather all 4 bilinear taps in one op (.w=(0,0), .z=(1,0), .x=(0,1), .y=(1,1)).
+    vec4 gv = textureGather(uSsao, (vec2(b) + 1.0) / vec2(sz), 0);
+    float sv[4] = float[4](gv.w, gv.z, gv.x, gv.y);
     float sum = 0.0, wsum = 0.0, near = 1.0, best = 1e30;
     for (int i = 0; i < 4; i++)
     {
         ivec2 o = ivec2(i & 1, i >> 1);
         ivec2 p = clamp(b + o, ivec2(0), sz - 1);
-        float v = texelFetch(uSsao, p, 0).r;
+        float v = sv[i];
         // the full-res texel the half-res pass sampled its depth at: uv (p + 0.5) / (size / 2)
         float dz = abs(texelFetch(uSceneDepth, clamp(p * 2 + 1, ivec2(0), dsz - 1), 0).r - myDepth);
         if (dz < best) { best = dz; near = v; }

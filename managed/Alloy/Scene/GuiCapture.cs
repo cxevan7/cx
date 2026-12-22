@@ -31,6 +31,10 @@ internal static unsafe class GuiCapture
     /// else the first vertex.</summary>
     internal struct Draw
     {
+        public bool Weighted;
+        public AlloyClass ModelClass;
+        public bool ModelCoverage;
+        public float ModelZ;
         public bool Stream, Indexed, Blend, DepthTest, DepthWrite, Cull;
         public int Count, BaseVertex, Stride, Tex;
         /// <summary>The GL texture a <see cref="GuiCapture.FlagEnvMap"/> draw reflects; 0 = whatever is bound.</summary>
@@ -59,7 +63,7 @@ internal static unsafe class GuiCapture
     /// row, the recipe's slot mask and the GL name of each material unit, 0 where it binds nothing.</summary>
     internal struct ConDraw
     {
-        public int Feat, Row, Slots;
+        public int Feat, Row, Slots, Recipe, FailedUnits;
         public ConMaps Maps;
     }
 
@@ -94,6 +98,8 @@ internal static unsafe class GuiCapture
     internal const int FlagEnvMap = 256;
     /// <summary>With <see cref="FlagEnvMap"/>: a texture is bound for the part to reflect. Without it the part takes the grey bake.</summary>
     internal const int FlagEnvTex = 512;
+    // Bits 10 and 11 are assigned at Vulkan upload for bindless images.
+    internal const int FlagUvSets = 1 << 12;
     /// <summary>Initial GUI staging sizes and runaway sanity ceilings; every array doubles on demand up to its ceiling.</summary>
     internal const int InitDraws = 2048, MaxDraws = 1 << 22,
                        InitLayers = 256, MaxLayers = 1 << 20,
@@ -107,7 +113,10 @@ internal static unsafe class GuiCapture
     {
         public Layer[] Layers = new Layer[InitLayers];
         public Layer[] Order = new Layer[InitLayers];
+        public RustP18GuiLayerOrderKey[] Keys = new RustP18GuiLayerOrderKey[InitLayers];
+        public RustP18GuiLayerOrderKey[] KeyScratch = new RustP18GuiLayerOrderKey[InitLayers];
         public Draw[] Draws = new Draw[InitDraws];
+        public int[] ModelOrder = new int[InitDraws];
         public GuiRec[] Records = new GuiRec[InitDraws];
         public BonePalette[] Bones = new BonePalette[InitSkins];
         public byte[] Vtx = new byte[InitVtxBytes];
@@ -117,6 +126,7 @@ internal static unsafe class GuiCapture
     private static readonly StagingState _st = new();
 
     internal static Layer[] Layers => _st.Layers;
+    internal static int[] ModelOrder => _st.ModelOrder;
     internal static Draw[] Draws => _st.Draws;
     internal static GuiRec[] Records => _st.Records;
     internal static BonePalette[] Bones => _st.Bones;
@@ -140,71 +150,42 @@ internal static unsafe class GuiCapture
     /// The CLEAR stays here, because the latch is per RUN of GUI views rather than per view.</summary>
     internal static void DepthOf(byte* name, ref bool latch, out float near, out float far, out bool clear,
                                 float fovy = 1f)
-    {
-        bool gui = fovy == 0f || Prefix(name, "sceneGUI"u8);
-        clear = gui && !latch;
-        latch = gui;
-        AlloyCamera.DepthRange(name, fovy, out near, out far);
-    }
-
-    private static bool Prefix(byte* s, ReadOnlySpan<byte> want)
-    {
-        for (int i = 0; i < want.Length; i++) if (s[i] != want[i]) return false;
-        return true;
-    }
+        => RustHost.P18SceneCamDepthOf(name, ref latch, out near, out far, out clear, fovy);
 
     /// <summary><c>RenderOnlyGobs</c>' two strcasecmp's: the character-preview model view and the compass are the only
     /// GUI scenes it lights. A model view's scene past the first carries the digits the engine's unique-name rule appends
     /// (<c>sceneGUI_guiModelView1</c>). The engine lights the exact name only, and CX shows its own views to it as that,
     /// so here the digits are accepted after the model view's name and after no other.</summary>
-    internal static bool IsLitScene(byte* name)
-        => NameIs(name, "sceneGUI_guiModelView"u8) || NameIs(name, "sceneGUI_Viewport_Compass"u8) || ModelViewNumbered(name);
-
-    private static bool ModelViewNumbered(byte* s)
-    {
-        ReadOnlySpan<byte> want = "sceneGUI_guiModelView"u8;
-        for (int i = 0; i < want.Length; i++)
-            if ((s[i] | 0x20) != (want[i] | 0x20)) return false;
-        int n = want.Length;
-        if (s[n] == 0) return false;
-        for (; s[n] != 0; n++) if (s[n] < (byte)'0' || s[n] > (byte)'9') return false;
-        return true;
-    }
-
-    private static bool NameIs(byte* s, ReadOnlySpan<byte> want)
-    {
-        for (int i = 0; i < want.Length; i++)
-            if ((s[i] | 0x20) != (want[i] | 0x20)) return false;
-        return s[want.Length] == 0;
-    }
+    internal static bool IsLitScene(byte* name) => RustHost.P18SceneGuiIsLitScene(name);
 
     /// <summary>Copy one run into staging and point <paramref name="d"/> at it. Indexed: the referenced vertex span is
     /// copied and the indices rebased onto it; otherwise <paramref name="first"/>/<paramref name="count"/> vertices. Every
     /// run starts on a multiple of its stride, so a draw addresses it by base or first vertex. False = over a ceiling.</summary>
     private static bool Stage(ref Draw d, byte* vtx, int stride, uint fmt, uint glPrim, ReadOnlySpan<ushort> idx, int count, int first)
     {
-        int lo = first, n = count;
-        if (!idx.IsEmpty)
-        {
-            lo = int.MaxValue; int hi = -1;
-            for (int i = 0; i < count; i++) { int x = idx[i]; if (x < lo) lo = x; if (x > hi) hi = x; }
-            n = hi - lo + 1;
-            if (!EnsureIdx((long)IdxN + count)) return false;
-        }
+        RustP18GuiStagePlanOut plan = RustHost.P18SceneGuiPlanStage(VtxN, IdxN, stride, count, first, !idx.IsEmpty, idx);
+        if (plan.Ok == 0) { Overflow("staging"); return false; }
+        if (!idx.IsEmpty && !EnsureIdx((long)plan.NewIdxN)) return false;
         d.Arena = false; d.ArenaFmt = 0;   // Draws[] is reused across frames: a stale layout here would bind the wrong buffers
         d.Content = 0;
-        int at = (VtxN + stride - 1) / stride * stride;
-        long bytes = (long)n * stride;
-        if (!EnsureVtx(at + bytes)) return false;
-        new ReadOnlySpan<byte>(vtx, checked((int)((long)lo * stride + bytes))).Slice(lo * stride, (int)bytes).CopyTo(Vtx.AsSpan(at));
-        VtxN = at + (int)bytes;
+        int at = (int)plan.VtxAlignedOffset;
+        int bytes = (int)plan.VtxCopyBytes;
+        int lo = (int)plan.MinIdx;
+        if (!EnsureVtx((long)plan.NewVtxN)) return false;
+        if (bytes > 0)
+        {
+            if (vtx == null) return false;
+            fixed (byte* dst = &Vtx[at])
+                Buffer.MemoryCopy(vtx + (long)lo * stride, dst, Vtx.Length - at, bytes);
+        }
+        VtxN = (int)plan.NewVtxN;
         d.Stream = true; d.Stride = stride; d.Format = fmt; d.Prim = glPrim; d.Count = count;
         if (!idx.IsEmpty)
         {
             Span<ushort> dst = Idx.AsSpan(IdxN);
             for (int i = 0; i < count; i++) dst[i] = (ushort)(idx[i] - lo);
             d.Indexed = true; d.Offset = IdxN * 2L; d.BaseVertex = at / stride;
-            IdxN += count;
+            IdxN = (int)plan.NewIdxN;
         }
         else { d.Indexed = false; d.Offset = at / stride; d.BaseVertex = 0; }
         return true;
@@ -257,8 +238,11 @@ internal static unsafe class GuiCapture
         public ConDraw Con;
         public long Offset;
         public Matrix4x4 Mvp, Mv;
+        public Vector3 ModelCenter;
         /// <summary>The record's <c>globalColor</c> lane: the object's tint, with the part's alpha folded in.</summary>
         public Vector4 Colour, Ambient, Diffuse, Emissive;
+        public AlloyClass ModelClass;
+        public bool ModelCoverage;
         public bool Blend, DepthTest, DepthWrite, Cull, AlphaTest, Lit;
         /// <summary>Draw the texel's alpha as 1: it is reflectivity here, never opacity.</summary>
         public bool SolidTexel;
@@ -291,6 +275,9 @@ internal static unsafe class GuiCapture
             d.ConAt = Con.N++;
         }
         d.Arena = p.Arena; d.ArenaFmt = p.ArenaFmt; d.Content = p.Content; d.Prim = p.Prim; d.Count = p.Count; d.Offset = p.Offset; d.BaseVertex = p.BaseVertex;
+        d.ModelClass = p.ModelClass;
+        d.ModelCoverage = p.ModelCoverage;
+        d.ModelZ = p.ModelClass == AlloyClass.Blended ? Vector3.Transform(p.ModelCenter, p.Mv).Z : 0f;
         d.Blend = p.Blend; d.Src = p.Src; d.Dst = p.Dst;
         d.DepthTest = p.DepthTest; d.DepthWrite = p.DepthWrite; d.Cull = p.Cull; d.Tex = p.Tex; d.EnvTex = p.Lit && p.EnvMap ? p.EnvTex : 0;
         ref GuiRec rec = ref Records[DrawN];
@@ -311,6 +298,7 @@ internal static unsafe class GuiCapture
             rec.PltRow9 = p.PltRows[p.PltAt + 9];
             flags |= FlagPlt;
         }
+        if (p.Arena && Db.MeshArena.CarriesUvSets((Db.MeshArena.Fmt)p.ArenaFmt)) flags |= FlagUvSets;
         if (p.Bones >= 0) flags = DbSkin(p.Bones, flags);
         Seal(flags);
         Layers[LayerN - 1].Count = DrawN - Layers[LayerN - 1].First;
@@ -328,6 +316,23 @@ internal static unsafe class GuiCapture
         Records[DrawN].BoneBase = SkinN * BoneFloats / 4 + at % AlloyRenderer.BoneCount * 4;
         SkinN++;
         return flags | FlagSkin;
+    }
+
+    // A DB scene is one contiguous layer. Rewind its staging cursors together so a
+    // streaming preview cannot clear its last good target or leak rows into the next view.
+    internal readonly record struct ModelStart(int Draw, int Skin, int Vertex, int Index, int Content)
+    {
+        internal static ModelStart Capture() => new(DrawN, SkinN, VtxN, IdxN, Con.N);
+
+        internal void Defer()
+        {
+            LayerN--;
+            DrawN = Draw;
+            SkinN = Skin;
+            VtxN = Vertex;
+            IdxN = Index;
+            Con.N = Content;
+        }
     }
 
     /// <summary>Close the layer <see cref="BeginDbLayer"/> opened -- the LAST layer, which is the one it opened:
@@ -396,10 +401,12 @@ internal static unsafe class GuiCapture
     {
         Layer[] layers = _st.Layers;
         if (LayerN < layers.Length) return true;
-        if (layers.Length >= MaxLayers) { Overflow("layers"); return false; }
-        int cap = Math.Min(MaxLayers, layers.Length * 2);
+        int cap = RustHost.P18SceneGuiGrowCap(layers.Length, LayerN + 1, MaxLayers);
+        if (cap == 0) { Overflow("layers"); return false; }
         Array.Resize(ref _st.Layers, cap);
         Array.Resize(ref _st.Order, cap);
+        Array.Resize(ref _st.Keys, cap);
+        Array.Resize(ref _st.KeyScratch, cap);
         return true;
     }
 
@@ -407,9 +414,10 @@ internal static unsafe class GuiCapture
     {
         Draw[] draws = _st.Draws;
         if (DrawN < draws.Length) return true;
-        if (draws.Length >= MaxDraws) { Overflow("draws"); return false; }
-        int cap = Math.Min(MaxDraws, draws.Length * 2);
+        int cap = RustHost.P18SceneGuiGrowCap(draws.Length, DrawN + 1, MaxDraws);
+        if (cap == 0) { Overflow("draws"); return false; }
         Array.Resize(ref _st.Draws, cap);
+        Array.Resize(ref _st.ModelOrder, cap);
         Array.Resize(ref _st.Records, cap);
         return true;
     }
@@ -418,8 +426,9 @@ internal static unsafe class GuiCapture
     {
         ConDraw[] draws = Con.Draws;
         if (Con.N < draws.Length) return true;
-        if (draws.Length >= MaxConDraws) { Overflow("content draws"); return false; }
-        Array.Resize(ref Con.Draws, Math.Min(MaxConDraws, draws.Length * 2));
+        int cap = RustHost.P18SceneGuiGrowCap(draws.Length, Con.N + 1, MaxConDraws);
+        if (cap == 0) { Overflow("content draws"); return false; }
+        Array.Resize(ref Con.Draws, cap);
         return true;
     }
 
@@ -427,8 +436,9 @@ internal static unsafe class GuiCapture
     {
         BonePalette[] bones = _st.Bones;
         if (SkinN < bones.Length) return true;
-        if (bones.Length >= MaxSkins) { Overflow("skinned draws"); return false; }
-        Array.Resize(ref _st.Bones, Math.Min(MaxSkins, bones.Length * 2));
+        int cap = RustHost.P18SceneGuiGrowCap(bones.Length, SkinN + 1, MaxSkins);
+        if (cap == 0) { Overflow("skinned draws"); return false; }
+        Array.Resize(ref _st.Bones, cap);
         return true;
     }
 
@@ -437,10 +447,9 @@ internal static unsafe class GuiCapture
         long want = (need + 1) & ~1L;
         ushort[] idx = _st.Idx;
         if (want <= idx.Length) return true;
-        if (want > IdxMax) { Overflow("indices"); return false; }
-        long cap = idx.Length;
-        while (cap < want) cap = Math.Min(IdxMax, cap * 2);
-        Array.Resize(ref _st.Idx, (int)cap);
+        int cap = want > IdxMax ? 0 : RustHost.P18SceneGuiGrowCap(idx.Length, (int)want, IdxMax);
+        if (cap == 0) { Overflow("indices"); return false; }
+        Array.Resize(ref _st.Idx, cap);
         return true;
     }
 
@@ -449,10 +458,9 @@ internal static unsafe class GuiCapture
         long want = (need + 3) & ~3L;
         byte[] vtx = _st.Vtx;
         if (want <= vtx.Length) return true;
-        if (want > MaxVtxBytes) { Overflow("vertex bytes"); return false; }
-        long cap = vtx.Length;
-        while (cap < want) cap = Math.Min(MaxVtxBytes, cap * 2);
-        Array.Resize(ref _st.Vtx, (int)cap);
+        int cap = want > MaxVtxBytes ? 0 : RustHost.P18SceneGuiGrowCap(vtx.Length, (int)want, MaxVtxBytes);
+        if (cap == 0) { Overflow("vertex bytes"); return false; }
+        Array.Resize(ref _st.Vtx, cap);
         return true;
     }
 
@@ -472,31 +480,33 @@ internal static unsafe class GuiCapture
     /// an overlay no panel follows keeps its own.</summary>
     internal static int Partition(Span<Layer> layers, int nui, Span<Layer> scratch, out int front)
     {
-        int n = layers.Length, k = 0;
-        nui = Math.Clamp(nui, 0, n);
-        bool owed = false;
-        int lastPanel = -1;
-        for (int i = nui; i < n; i++)
+        int n = layers.Length;
+        if (n == 0) { front = 0; return 0; }
+        if (n > _st.Keys.Length)
         {
-            if (layers[i].Overlay) { owed |= layers[i].Clear; continue; }
-            scratch[k] = layers[i];
-            scratch[k++].Clear |= owed;
-            owed = false;
-            lastPanel = i;
+            int cap = RustHost.P18SceneGuiGrowCap(_st.Keys.Length, n, MaxLayers);
+            if (cap == 0) { front = 0; return 0; }
+            Array.Resize(ref _st.Keys, cap);
+            Array.Resize(ref _st.KeyScratch, cap);
         }
-        int panels = k;
-        layers[..nui].CopyTo(scratch[k..]);
-        k += nui;
-        front = k;
-        for (int i = nui; i < n; i++)
+        Span<RustP18GuiLayerOrderKey> keys = _st.Keys.AsSpan(0, n);
+        Span<RustP18GuiLayerOrderKey> kScratch = _st.KeyScratch.AsSpan(0, n);
+        for (int i = 0; i < n; i++)
+            keys[i] = new RustP18GuiLayerOrderKey
+            {
+                OrigIndex = (uint)i,
+                Overlay = layers[i].Overlay ? (byte)1 : (byte)0,
+                Clear = layers[i].Clear ? (byte)1 : (byte)0,
+            };
+        RustP18GuiPartitionOut part = RustHost.P18SceneGuiPartitionLayers(keys, nui, kScratch);
+        for (int i = 0; i < n; i++)
         {
-            if (!layers[i].Overlay) continue;
-            scratch[k] = layers[i];
-            if (i < lastPanel) scratch[k].Clear = false;
-            k++;
+            scratch[i] = layers[(int)keys[i].OrigIndex];
+            scratch[i].Clear = keys[i].Clear != 0;
         }
         scratch[..n].CopyTo(layers);
-        return panels;
+        front = (int)part.Front;
+        return (int)part.Panels;
     }
 
     /// <summary>Consumed by a flush: the next scene starts a fresh list.</summary>
@@ -571,6 +581,21 @@ internal static unsafe class GuiCapture
                          && Draws[0].ConAt == 0 && Draws[wantDraws - 1].ConAt == wantDraws - 1 && Con.Draws[wantDraws - 1].Row == 9,
                          "draws and content draws doubled past initial capacities cleanly");
 
+            ModelStart start = ModelStart.Capture();
+            BeginDbLayer(0, 0, 64, 64, 0f, 1f, true, false);
+            Layers[LayerN - 1].Target = 77;
+            DbPart(in d);
+            SkinN++; VtxN++; IdxN++;
+            start.Defer();
+            check.Expect(LayerN == wantLayers && ModelStart.Capture() == start && Layers[LayerN - 1].Count == wantDraws,
+                         "deferring a streaming model preserves earlier views and restores every staging cursor");
+            BeginDbLayer(0, 0, 64, 64, 0f, 1f, false, false);
+            DbPart(in d);
+            EndDbLayer();
+            check.Expect(Layers[LayerN - 1].Target == 0 && Layers[LayerN - 1].First == wantDraws &&
+                         Draws[wantDraws].ConAt == wantDraws && Con.N == wantDraws + 1,
+                         "the following panel reuses the deferred space without inheriting its target");
+
             check.Expect(EnsureIdx(InitIdx + 33) && Idx.Length >= ((InitIdx + 34) & ~1),
                          "index staging doubled on demand past initial capacity");
             check.Expect(_overflow == wasOverflow, "dynamic growth did not record an overflow");
@@ -623,32 +648,13 @@ internal static class GuiStream
     /// <summary>Byte offsets within a vertex; -1 = absent. <see cref="PosN"/> is the position's component count.</summary>
     internal struct Offsets { public int Pos, PosN, Uv, Color, Normal; }
 
-    /// <summary>(flag, bytes) in the engine's interleave order; bit 0x400 is never bound and takes no room.</summary>
-    private static ReadOnlySpan<uint> Order => [0x1, 4, 0x2, 12, 0x4, 12, 0x8, 12, 0x10, 4, 0x20, 8, 0x40, 16,
-                                                0x80, 4, 0x100, 12, 0x200, 4, 0x800, 8, 0x1000, 8, 0x2000, 8, 0x4000, 8];
-
     /// <summary>Lay <paramref name="fmt"/> out. False = no position, or the flags do not add up to the stride the
     /// engine stored -- i.e. this table no longer describes the build, which is a refusal, not a guess.</summary>
     internal static bool Layout(uint fmt, int stride, out Offsets o)
     {
-        if (fmt == FmtNuklear)
-        {
-            o = new Offsets { Pos = 0, PosN = 2, Uv = 8, Color = 16, Normal = -1 };
-            return stride == 20;
-        }
-        o = new Offsets { Pos = -1, PosN = 3, Uv = -1, Color = -1, Normal = -1 };
-        int at = 0;
-        ReadOnlySpan<uint> t = Order;
-        for (int i = 0; i < t.Length; i += 2)
-        {
-            if ((fmt & t[i]) == 0) continue;
-            if (t[i] == FmtPos) o.Pos = at;
-            else if (t[i] == FmtUv0) o.Uv = at;
-            else if (t[i] == FmtColor) o.Color = at;
-            else if (t[i] == FmtNormal) o.Normal = at;
-            at += (int)t[i + 1];
-        }
-        return o.Pos >= 0 && at == stride && stride > 0;
+        RustP18GuiStreamOffsets r = RustHost.P18SceneGuiStreamLayout(fmt, stride);
+        o = new Offsets { Pos = r.Pos, PosN = r.PosN, Uv = r.Uv, Color = r.Color, Normal = r.Normal };
+        return r.Valid != 0;
     }
 
     internal static void SelfCheck(ExtenderLog log)

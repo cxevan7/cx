@@ -45,6 +45,7 @@ internal static partial class DbSelfCheck
             check.Expect(BBox(), "ComputePartBBox: the geometry through the part's own pose with all three corners rounded to 0.001, zeroed only for a part with no faces -- never for one that does not render");
             check.Expect(Ranges(), "part ranges: a freed chunk is reused by the next tree of its size class, and a tree past the table is a counted refusal");
             check.Expect(ArenaDedup(), "mesh arena: two objects over one mesh are ONE range with two references, and the last release frees it at the frame edge");
+            check.Expect(ChartRetry(), "an aborted chart can be retried only by the original mesh");
             check.Expect(ArenaReuse(), "mesh arena: a freed range's place -- its vertices and its index run -- is handed to the next mesh that fits, and no other range moves");
             check.Expect(ArenaStreams(), "mesh arena: the packed tangent and paint words round-trip, sit last in both formats, and land at the locations the lit vertex stage declares");
             check.Expect(ArenaStreamIdentity(), "mesh arena: two meshes that differ only in their tangent frame or their paint are different content, so they get ranges of their own");
@@ -60,6 +61,7 @@ internal static partial class DbSelfCheck
             check.Expect(StagedHandle(), "a staged part's record carries its diffuse's handle: a row left empty is the white stand-in on every lit surface");
             check.Expect(TexReplace(), "Gob::ReplaceTexture: a part already showing the texture asked for is refreshed to the model's own first, so the SAME pair issued twice swaps again");
             check.Expect(PltMtrDiffuse(), "a PLT/plain replace never overrides a .mtr slot that names a texture (1:1 vanilla parity), and a separate-name material drops on Restore and reattaches on PLT replace");
+            check.Expect(PltSubtree(), "Gob::ReplaceTextureSubtree: a body part's PLT lands on every mesh under the named node, grafts included, and on no other piece whose bitmap has that name");
             check.Expect(LateCoverage(), "a .mtr that lands after a recipe was interned re-seeds the coverage mode, which no texture serial would move");
             MaterialFaces(check);
             SampleFbWaterClass(check);
@@ -422,6 +424,67 @@ internal static partial class DbSelfCheck
         return Seam.ObjectTex.MtrDiffuseKept == stood + 2;
     }
 
+    // Given a chest whose mesh borrows the neck's bitmap, as stock pfh0_chest005 does
+    // When the chest and then the neck are dressed, in CreateBodyParts' order
+    // Then each piece shows its own PLT
+    /// <summary><c>Gob::ReplaceTextureSubtree</c> @0x43ed40 picks a part by NODE name and takes its whole subtree.
+    /// Oracle: the names typed here.</summary>
+    private static bool PltSubtree()
+    {
+        Reset();
+        MtrDef.Forget();
+        MtrDef.Bytes = _ => null;
+        var kinds = new[] { NodeKind.Dummy, NodeKind.TriMesh };
+        DbId Piece(string name, string bitmap)
+        {
+            DbId o = NewObject();
+            return PartTree.Build(o, Model(name, new[] { -1, 0 }, kinds, new MeshDef?[] { null, Quad(bitmap) },
+                                           new[] { name, name + "g" })) ? o : default;
+        }
+        static bool Graft(DbId body, DbId piece, int at)
+        {
+            SceneDb.SetAttachTo(piece.Index, body);
+            SceneDb.SetAttachPart(piece.Index, at);
+            return SceneDb.PieceLink(body, piece);
+        }
+        static int Mesh(DbId o) => SceneDb.ObjPartFirst[o.Index] + 1;
+
+        DbId body = NewObject();
+        if (!PartTree.Build(body, Model("cx_body", new[] { -1, 0, 0 }, new[] { NodeKind.Dummy, NodeKind.Dummy, NodeKind.Dummy },
+                                        new MeshDef?[] { null, null, null }, new[] { "cx_body", "torso_g", "neck_g" }))) return false;
+        DbId chest = Piece("cx_chest005", "cx_neck001"), neck = Piece("cx_neck001", "cx_neck001"), badge = Piece("cx_badge", "cx_badge_d");
+        if (chest.IsNull || neck.IsNull || badge.IsNull) return false;
+        int torsoG = SceneDb.ObjPartFirst[body.Index] + 1;
+        if (!Graft(body, chest, torsoG) || !Graft(body, neck, torsoG + 1) || !Graft(chest, badge, Mesh(chest))) return false;
+        try
+        {
+            Span<int> chestRows = stackalloc int[SceneDb.PltLayers], neckRows = stackalloc int[SceneDb.PltLayers];
+            for (int l = 0; l < SceneDb.PltLayers; l++) { chestRows[l] = l + 1; neckRows[l] = l + 21; }
+
+            if (Seam.ObjectTex.ReplaceSubtree(body, "cx_chest005", "cx_chest_plt", chestRows) != 2) return false;
+            if (Shows(Mesh(chest)) != "cx_chest_plt" || Shows(Mesh(badge)) != "cx_chest_plt" || Shows(Mesh(neck)) != "") return false;
+            if (Seam.ObjectTex.ReplaceSubtree(body, "cx_neck001", "cx_neck_plt", neckRows) != 1) return false;
+            if (Shows(Mesh(neck)) != "cx_neck_plt" || Shows(Mesh(chest)) != "cx_chest_plt") return false;
+            if (SceneDb.PartPltRow[Mesh(chest) * SceneDb.PltLayers] != 1 || SceneDb.PartPltRow[Mesh(neck) * SceneDb.PltLayers] != 21) return false;
+
+            // a bitmap's name is not a node's: nothing is found, and nothing moves
+            return Seam.ObjectTex.ReplaceSubtree(body, "cx_badge_d", "cx_neck_plt", neckRows) == -1
+                   && Seam.ObjectTex.ReplaceSubtree(body, null, "cx_neck_plt", neckRows) == -1
+                   && Shows(Mesh(badge)) == "cx_chest_plt";
+        }
+        finally
+        {
+            Seam.ObjectTex.Restore(body);
+            SceneDb.PieceDropAll(chest);
+            SceneDb.PieceDropAll(body);
+            foreach (DbId o in (ReadOnlySpan<DbId>)[chest, neck, badge])
+            {
+                SceneDb.SetAttachTo(o.Index, default);
+                SceneDb.SetAttachPart(o.Index, -1);
+            }
+        }
+    }
+
     /// <summary>One armour part as <c>CreateBodyParts</c> @0x734440 grafts it: the model named for the part
     /// (<c>cx_chest003</c>), a mesh whose bitmap is another (<c>cx_chest001</c>), and the material file
     /// <paramref name="material"/> if any. Returns the mesh part's index, or -1.</summary>
@@ -707,6 +770,33 @@ internal static partial class DbSelfCheck
         if (bare >= 0) MeshArena.Release(bare);
         MeshArena.FrameEdgeForCheck();
         return ok;
+    }
+
+    private static bool ChartRetry()
+    {
+        Reset();
+        int r = MeshArena.Acquire(Quad("retry"));
+        if (r < 0) return false;
+        try
+        {
+            if (!MeshArena.HostMeshSize(r, out _, out _, out ulong content, out uint gen, out _)) return false;
+            ulong sig = MeshArena.Sig(content, gen);
+            int cursor = 0;
+            MeshArena.WantBake(r);
+            MeshArena.MarkOffered(r);
+            MeshArena.ReturnBakeOffer(r, sig ^ 1UL);
+            if (MeshArena.NextOfferable(ref cursor) != -1) return false;
+            MeshArena.ReturnBakeOffer(r, sig);
+            MeshArena.ReturnBakeOffer(r, sig);
+            if (MeshArena.NextOfferable(ref cursor) != r) return false;
+            MeshArena.MarkOffered(r);
+            return MeshArena.NextOfferable(ref cursor) == -1;
+        }
+        finally
+        {
+            MeshArena.Release(r);
+            MeshArena.FrameEdgeForCheck();
+        }
     }
 
     /// <summary>The packed words are part of the arena's CONTENT identity, so a mesh that differs only in
@@ -1225,6 +1315,21 @@ internal static partial class DbSelfCheck
         bool customWater = rCustom >= 0 && DrawRecipe.Cls(rCustom) == (int)AlloyClass.Water && DrawRecipe.WaterContent(rCustom);
         ForgetFixture(customModel);
         check.Expect(customWater, "a custom-shader sample_framebuffer 2 material classifies as Water so it hosts against the framebuffer copy");
+
+        // cx_fluid_surface 1 is CX's own opt-in: a material that is not water in vanilla, its own shader pair
+        // included, is a fluid surface here; the same material without it stays what it was.
+        (ModelDef plainModel, int rPlain) = InternFace("fls_plain", "customshadervs cx_sc_fls_v\ncustomshaderfs cx_sc_fls_f\n", "");
+        bool plainNotWater = rPlain >= 0 && DrawRecipe.Cls(rPlain) != (int)AlloyClass.Water;
+        ForgetFixture(plainModel);
+        (ModelDef surfModel, int rSurf) = InternFace("fls_surface", "customshadervs cx_sc_fls_v\ncustomshaderfs cx_sc_fls_f\nparameter int cx_fluid_surface 1\n", "");
+        bool surfWater = rSurf >= 0 && DrawRecipe.Cls(rSurf) == (int)AlloyClass.Water
+                      && !AlloyRenderer.VkWaterIsHostedContent(DrawRecipe.Feat(rSurf));
+        ForgetFixture(surfModel);
+        (ModelDef offModel, int rOff) = InternFace("fls_off", "parameter int cx_fluid_surface 1\nparameter int cx_fluid_mode -1\n", "");
+        bool offNotWater = rOff >= 0 && DrawRecipe.Cls(rOff) != (int)AlloyClass.Water;
+        ForgetFixture(offModel);
+        check.Expect(plainNotWater && surfWater && offNotWater,
+            $"cx_fluid_surface 1 makes a custom-shader material a non-hosted Water surface, and cx_fluid_mode -1 still opts out (plain={plainNotWater}, surface={surfWater}, optout={offNotWater})");
     }
 
     /// <summary>Does a one-quad model whose mesh names a <c>.mtr</c> holding <paramref name="text"/> draw both faces,

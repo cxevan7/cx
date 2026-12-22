@@ -6,34 +6,6 @@ using System.Text;
 namespace CX.Framework;
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct RustCxAudioApi
-{
-    public nint Shim;
-    public nint SetOriginal;
-    public nint Config;
-    public nint Device;
-    public nint TestTone;
-    public nint Music;
-    public nint Rain;
-    public nint Underwater;
-    public nint AlLive;
-    public nint Shutdown;
-    public nint Resampler;
-    public nint Attach;
-    public nint Begin3d;
-    public nint End3d;
-    public nint MoveSrc;
-    public nint Environment;
-    public nint PresetRow;
-    public nint Scene;
-    public nint Stats;
-    public nint Error;
-    public nint Describe;
-    public nint RenderPriority;
-    public nint Ready;
-}
-
-[StructLayout(LayoutKind.Sequential)]
 internal struct RustSoundHostCallbacks
 {
     public nint Notice;
@@ -46,8 +18,13 @@ internal struct RustSoundHostCallbacks
 public static unsafe partial class RustHost
 {
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-    private static extern byte cxrs_sound_boot_init(
-        nint hooks, nint frames, RustCxAudioApi* api, RustSoundHostCallbacks* cbs);
+    private static extern byte cxrs_sound_boot_init(nint hooks, nint frames, RustSoundHostCallbacks* cbs);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern byte cxrs_sound_bind(nint phonon, nint openal);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern byte cxrs_sound_scene(float* verts, int nv, int* tris, int nt, byte bake, int material);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern byte cxrs_sound_arm(
@@ -61,6 +38,12 @@ public static unsafe partial class RustHost
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern void cxrs_sound_push_device();
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void cxrs_sound_push_ui();
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern float cxrs_sound_scale_ui_gain(float rawGain, byte enabled, float uiVolume);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern void cxrs_sound_set_resampler(byte* ptr, nuint len);
@@ -93,13 +76,19 @@ public static unsafe partial class RustHost
     private static extern void cxrs_crash_report_expose(
         byte* verPtr, nuint verLen, byte* issuesPtr, nuint issuesLen);
 
-    internal static bool SoundBootInit(
-        HookService hooks, in RustCxAudioApi api, in RustSoundHostCallbacks cbs)
+    internal static bool SoundBootInit(HookService hooks, in RustSoundHostCallbacks cbs)
     {
-        RustCxAudioApi a = api;
         RustSoundHostCallbacks c = cbs;
-        return cxrs_sound_boot_init(hooks.RustHandle, FrameRegistry.Global.RustHandle, &a, &c) != 0;
+        return cxrs_sound_boot_init(hooks.RustHandle, FrameRegistry.Global.RustHandle, &c) != 0;
     }
+
+    /// <summary>Resolves the mixer's entry points from the two loaded libraries; false (and sound stood down, with
+    /// the reason logged) when one is not the pinned build.</summary>
+    internal static bool SoundBind(nint phonon, nint openal) => cxrs_sound_bind(phonon, openal) != 0;
+
+    /// <summary>The area's static geometry for the acoustic scene (the mixer copies it).</summary>
+    internal static bool SoundScene(float* verts, int nv, int* tris, int nt, bool bake, int material)
+        => cxrs_sound_scene(verts, nv, tris, nt, bake ? (byte)1 : (byte)0, material) != 0;
 
     internal static bool SoundArm(HookService hooks, ReadOnlySpan<nuint> alTargets, string resampler)
     {
@@ -119,6 +108,9 @@ public static unsafe partial class RustHost
 
     internal static void SoundPush() => cxrs_sound_push();
     internal static void SoundPushDevice() => cxrs_sound_push_device();
+    internal static void SoundPushUi() => cxrs_sound_push_ui();
+    internal static float SoundScaleUiGain(float rawGain, bool enabled, float uiVolume)
+        => cxrs_sound_scale_ui_gain(rawGain, enabled ? (byte)1 : (byte)0, uiVolume);
 
     internal static void SoundSetResampler(string resampler)
     {

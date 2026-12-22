@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 set -e
 cd "$(dirname "$0")"
-# On a machine with Nix, outside the dev shell, the toolchain is the flake's: enter it, so `./build.sh` is the
-# whole command there as everywhere else. `nix develop` and CI set IN_NIX_SHELL; a machine without nix uses its own.
+# On a machine with Nix, outside the dev shell, the toolchain is default.nix's: enter it, so `./build.sh` is the
+# whole command there as everywhere else. `nix develop` / `nix-shell` and CI set IN_NIX_SHELL; a machine without nix uses its own.
 if [ -z "${IN_NIX_SHELL:-}" ] && command -v nix >/dev/null 2>&1; then
-  echo ">> entering the flake's dev shell (nix develop)..."
-  exec nix --extra-experimental-features 'nix-command flakes' develop --command ./build.sh "$@"
+  echo ">> entering the dev shell (nix develop -f shell.nix)..."
+  exec nix --extra-experimental-features nix-command develop -f shell.nix --command ./build.sh "$@"
 fi
 # Up front, so a client that has this checkout's staged runtime loaded costs a second rather than a build.
 bash tools/no-loaded-runtime.sh
 mkdir -p build
 # shellcheck source=tools/build-cache.sh
 . tools/build-cache.sh
+# shellcheck source=tools/cargo-src.sh
+. tools/cargo-src.sh
 # Bare `-j` is unbounded under make: OpenAL Soft then forks every TU at once and OOMs the host.
 JOBS=${JOBS:-$(nproc)}
 
@@ -89,6 +91,26 @@ if [ ! -f build/libcxatlas.a ] || [ "$(cat build/libcxatlas.a.key 2>/dev/null)" 
   cx_cache_fetch_or_build xatlas-linux "$xatlas_key" _build_xatlas build/libcxatlas.a build/libcxatlas.a.key
 fi
 
+# Vendored meshoptimizer (native/meshoptimizer/, MIT) behind native/cxmeshopt.cpp (DirectPInvoke "cxmeshopt").
+# MESHOPTIMIZER_ALLOC_EXPORT routes allocations to malloc/free in cxmeshopt.cpp, keeping libstdc++ out of the link.
+meshopt_srcs=(native/meshoptimizer/vcacheoptimizer.cpp native/meshoptimizer/overdrawoptimizer.cpp native/meshoptimizer/vfetchoptimizer.cpp native/meshoptimizer/simplifier.cpp native/cxmeshopt.cpp)
+meshopt_key=$( { c++ --version | sed -n '1p'; sha256sum native/meshoptimizer/meshoptimizer.h "${meshopt_srcs[@]}"; } | sha256sum | cut -d' ' -f1 )
+if [ ! -f build/libcxmeshopt.a ] || [ "$(cat build/libcxmeshopt.a.key 2>/dev/null)" != "$meshopt_key" ]; then
+  _build_meshopt() {
+    echo ">> building meshoptimizer (libcxmeshopt.a)..."
+    local objs=() src base
+    mkdir -p build/meshopt
+    for src in "${meshopt_srcs[@]}"; do
+      base=$(basename "$src" .cpp)
+      c++ -std=c++14 -O2 -fPIC -fno-exceptions -fno-rtti -DNDEBUG -DMESHOPTIMIZER_ALLOC_EXPORT -c "$src" -o "build/meshopt/$base.o"
+      objs+=("build/meshopt/$base.o")
+    done
+    rm -f build/libcxmeshopt.a build/libcxmeshopt.a.key && ar rcs build/libcxmeshopt.a "${objs[@]}"
+    echo "$meshopt_key" > build/libcxmeshopt.a.key
+  }
+  cx_cache_fetch_or_build meshopt-linux "$meshopt_key" _build_meshopt build/libcxmeshopt.a build/libcxmeshopt.a.key
+fi
+
 # The C wrappers for engine functions that throw (native/cxthunk.c, DirectPInvoke "cxthunk"). Unwind tables are
 # the point: a C++ exception thrown by the wrapped function unwinds through this frame.
 if [ ! -f build/libcxthunk.a ] || [ native/cxthunk.c -nt build/libcxthunk.a ]; then
@@ -108,15 +130,21 @@ fi
 # are generated from EngineLayout*/SymbolMap/Builds BEFORE Cargo builds cx_host.
 python3 tools/engine/views.py
 
+# FSR 3.1 upscaling: AMD's FidelityFX SDK fetched, patched and its shaders generated, then libcxfsr.a built from it.
+# Before the Rust build: the cdylib below links the archive in (tools/cargo-src.sh).
+bash tools/ffx/prepare.sh python3 glslang
+bash tools/ffx/build-lib.sh
+
 # Verified Rust worker decoders and compute cores (rust/, DirectPInvoke "cxrs"). Cargo targets live under build/
 # so tools/codehash.py never hashes build outputs; cdylib feeds tools/selfcheck/run.sh and tools/rastercheck.
 rust_key=$(bash tools/rust-key.sh)
 if [ ! -f build/libcx_rs.a ] || [ ! -f build/libcxrs.so ] || [ "$(cat build/libcx_rs.a.key 2>/dev/null)" != "$rust_key" ]; then
   _build_rust() {
     echo ">> building Rust core (libcx_rs.a, libcxrs.so)..."
-    cargo test --manifest-path rust/Cargo.toml --target-dir build/rust-target --offline --quiet
-    cargo build --manifest-path rust/Cargo.toml --target-dir build/rust-target --release --offline --quiet -p cx_ffi
-    cargo rustc --manifest-path rust/Cargo.toml --target-dir build/rust-target --release --offline --quiet -p cx_ffi --lib --crate-type cdylib
+    cx_cargo_fetch
+    cargo test --manifest-path rust/Cargo.toml --target-dir build/rust-target "${CX_CARGO_SRC[@]}" --offline --quiet
+    cargo build --manifest-path rust/Cargo.toml --target-dir build/rust-target "${CX_CARGO_SRC[@]}" --release --offline --quiet -p cx_ffi "${CX_CARGO_SHIP[@]}"
+    cargo rustc --manifest-path rust/Cargo.toml --target-dir build/rust-target "${CX_CARGO_SRC[@]}" --release --offline --quiet -p cx_ffi "${CX_CARGO_SHIP[@]}" --lib --crate-type cdylib "${CX_CDYLIB_LINK[@]}"
     cp build/rust-target/release/libcx_rs.a build/libcx_rs.a
     cp build/rust-target/release/libcx_rs.so build/libcxrs.so
     echo "$rust_key" > build/libcx_rs.a.key
@@ -132,7 +160,7 @@ fi
 python3 tools/deps.py openal-src build/deps
 python3 tools/deps.py steamaudio build/deps/sa
 OAL=build/deps/openal-soft-1.25.2
-# The flake's dev shells set OPENAL_LIB to the copy Nix built from the same pin and script, once per pin.
+# The dev shells set OPENAL_LIB to the copy Nix built from the same pin and script, once per pin.
 if [ -n "${OPENAL_LIB:-}" ]; then
   install -D -m 644 "$OPENAL_LIB" build/openal/libopenal.so.1
 elif [ ! -f build/openal/libopenal.so.1 ]; then
@@ -140,23 +168,12 @@ elif [ ! -f build/openal/libopenal.so.1 ]; then
   JOBS=$JOBS bash tools/build-openal.sh "$OAL" build/openal-build build/openal/libopenal.so.1 > build/openal-build.log 2>&1 \
     || { echo "!! OpenAL Soft build failed:"; tail -20 build/openal-build.log; exit 1; }
 fi
-# The mixer behind it (native/cxaudio.cpp), static and PIC like xatlas (DirectPInvoke "cxaudio").
-if [ ! -f build/libcxaudio.a ] || [ native/cxaudio.cpp -nt build/libcxaudio.a ]; then
-  echo ">> building the audio core (libcxaudio.a)..."
-  c++ -std=c++17 -O2 -fPIC -fno-exceptions -fno-rtti -DNDEBUG -Ithird_party/steamaudio -I"$OAL/include" \
-    -c native/cxaudio.cpp -o build/cxaudio.o
-  rm -f build/libcxaudio.a && ar rcs build/libcxaudio.a build/cxaudio.o
-fi
 # The dlopen cx_managed.so links (native/cxssl.c, -Wl,--wrap=dlopen): libssl deep-binds, out of the engine's OpenSSL.
 if [ ! -f build/libcxssl.a ] || [ native/cxssl.c -nt build/libcxssl.a ]; then
   echo ">> building the libssl wrapper (libcxssl.a)..."
   cc -O2 -fPIC -c native/cxssl.c -o build/cxssl.o
   rm -f build/libcxssl.a && ar rcs build/libcxssl.a build/cxssl.o
 fi
-
-# FSR 3.1 upscaling: AMD's FidelityFX SDK fetched, patched and its shaders generated, then libcxfsr.a built from it.
-bash tools/ffx/prepare.sh python3 glslang
-bash tools/ffx/build-lib.sh
 
 # Typed engine views (Views.g.cs + engine_gen.rs) were already regenerated before the Rust build above.
 
@@ -218,16 +235,25 @@ bash tools/no-loaded-runtime.sh
 rm -rf "$OUT" && mkdir -p "$OUT"
 cp -a build/libcx.so build/cx_managed.so "$OUT/"
 cp build/openal/libopenal.so.1 build/deps/sa/libphonon.so "$OUT/"
-# CX-320: the Vulkan toolchain's native halves, dropped in build/ by the publish above (NuGet
-# runtimes/linux-x64/native) and shipped beside us like the audio runtime -- shaderc because it is 9 MB
-# with its own notices, VMA because it is a C++ TU we do not compile. Named, not globbed: a publish that
-# stops copying one of them has to fail here rather than ship an install that is missing it.
+# CX-320: the Vulkan toolchain's native halves, shipped beside us like the audio runtime -- shaderc because it
+# is 9 MB with its own notices, VMA because it is a C++ TU we do not compile. The Nix shells fetch them out of
+# their NuGet packages (default.nix, CX_VK_NATIVE); without Nix the publish above drops them in build/ (NuGet
+# runtimes/linux-x64/native). Named, not globbed: a source that stops providing one of them has to fail here
+# rather than ship an install that is missing it.
+vk_native=${CX_VK_NATIVE:-build}
 for lib in libshaderc_shared.so libvma.so; do
-  [ -f "build/$lib" ] || { echo "!! build/$lib is missing -- the Vulkan toolchain packages did not restore" >&2; exit 1; }
+  [ -f "$vk_native/$lib" ] || { echo "!! $vk_native/$lib is missing -- the Vulkan toolchain libraries did not restore" >&2; exit 1; }
   want=$(awk -v f="$lib" '$2 == f { print $1; exit }' tools/nuget-native.sha256)
   [ -n "$want" ] || { echo "!! tools/nuget-native.sha256 has no entry for $lib" >&2; exit 1; }
-  printf '%s  %s\n' "$want" "build/$lib" | sha256sum -c - >/dev/null || { echo "!! build/$lib SHA-256 mismatch against tools/nuget-native.sha256" >&2; exit 1; }
-  cp "build/$lib" "$OUT/"
+  printf '%s  %s\n' "$want" "$vk_native/$lib" | sha256sum -c - >/dev/null || { echo "!! $vk_native/$lib SHA-256 mismatch against tools/nuget-native.sha256" >&2; exit 1; }
+  # Inside a Nix shell the copy staged is the store's, so the one the publish dropped in build/ -- what a runner
+  # without Nix stages, the release's -- is checked too: a csproj that stops providing it fails here, not on a tag.
+  if [ "$vk_native" != build ]; then
+    [ -f "build/$lib" ] || { echo "!! the publish dropped no build/$lib -- managed/cx_managed.csproj no longer provides it" >&2; exit 1; }
+    printf '%s  %s\n' "$want" "build/$lib" | sha256sum -c - >/dev/null || { echo "!! build/$lib (from the publish) SHA-256 mismatch against tools/nuget-native.sha256" >&2; exit 1; }
+  fi
+  # The store copy is read-only; the staged one stays writable like the rest of the folder.
+  cp "$vk_native/$lib" "$OUT/" && chmod u+w "$OUT/$lib"
 done
 cp packaging/cx-launch "$OUT/cx-launch"
 sed "s/@VERSION@/$CX_VERSION/g" packaging/README.txt > "$OUT/README.txt"

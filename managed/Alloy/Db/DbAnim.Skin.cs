@@ -3,6 +3,7 @@ using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using CX.Alloy.Mdl;
+using CX.Framework;
 
 namespace CX.Alloy.Db;
 
@@ -16,6 +17,60 @@ public static unsafe partial class DbAnim
     private const int BoneCount = AlloyRenderer.BoneCount;
     private static int _skinned, _skinNoBind, _skinNoSlot;
     private static bool _skinNoSlotSaid;
+
+    /// <summary>Compact set of objects whose matrices were composed since their last skin solve, drained at the
+    /// end of <see cref="Animate"/> and <see cref="Settle"/> when <see cref="FinishTail"/> did not consume them.</summary>
+    private sealed class SkinDueState
+    {
+        public int[] Objects = new int[256];
+        public int Count;
+        public readonly bool[] Queued = new bool[SceneDb.MaxObjects];
+    }
+
+    private static readonly SkinDueState _skinDue = new();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool HasSkinWork(int i)
+        => _hasSkin[i] || SceneDb.HasPieces(i) || _stitch.Due[i];
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void MarkSkinDue(int i)
+    {
+        _flags[i] |= ObjAnim.SkinDue;
+        SkinDueState st = _skinDue;
+        if (st.Queued[i]) return;
+        if (st.Count >= st.Objects.Length)
+            Array.Resize(ref st.Objects, Math.Min(SceneDb.MaxObjects, st.Objects.Length * 2));
+        st.Objects[st.Count++] = i;
+        st.Queued[i] = true;
+    }
+
+    /// <summary>Solve skin palettes for any object composed outside <see cref="FinishTail"/> (e.g. external
+    /// <see cref="PoseWritten"/>, <see cref="ComposeFor"/>, or a fresh graft composed in <see cref="Settle"/>).
+    /// Zero work on settled frames or when <see cref="FinishTail"/> already consumed the debt.</summary>
+    private static void FlushSkinDue()
+    {
+        SkinDueState st = _skinDue;
+        if (st.Count == 0) return;
+        for (int k = 0; k < st.Count; k++)
+        {
+            int i = st.Objects[k];
+            st.Queued[i] = false;
+            if (!SceneDb.Objects.LiveAt(i)) continue;
+            ObjAnim f = _flags[i];
+            if ((f & ObjAnim.SkinDue) == 0) continue;
+            _flags[i] &= ~ObjAnim.SkinDue;
+            if ((f & ObjAnim.ChildrenDue) != 0)
+            {
+                _flags[i] &= ~ObjAnim.ChildrenDue;
+                PlaceChildren(i);
+            }
+            DbId obj = SceneDb.Objects.IdAt(i);
+            SkinObject(obj);
+            SkinPieces(obj, 0);
+        }
+        st.Count = 0;
+    }
 
     /// <summary>Solve every skinned part of <paramref name="obj"/> into the renderer's bone stage and name the
     /// slot in <see cref="SceneDb.PartBoneBase"/>. Called at the end of the object's step, after the pose and
@@ -182,20 +237,11 @@ public static unsafe partial class DbAnim
     private static void FillBonePalette(ref BonePalette dst, SkinBindState st, int limit, in Matrix4x4 meshInv,
                                         int slot, bool freshSlot)
     {
-        if (slot < 0)
-        {
-            if (limit < BoneCount) ((Span<Matrix4x4>)dst).Slice(limit).Fill(Matrix4x4.Identity);
-        }
-        else if (freshSlot || st.TailSlot != slot || limit < st.TailLimit)
-        {
-            if (limit < BoneCount) ((Span<Matrix4x4>)dst).Slice(limit).Fill(Matrix4x4.Identity);
-            st.TailSlot = slot;
-            st.TailLimit = limit;
-        }
-        else if (limit > st.TailLimit)
-        {
-            st.TailLimit = limit;
-        }
+        RustP18SkinTailPlan plan = RustHost.P18DbAnimSkinTailPlan(limit, slot, freshSlot, st.TailSlot, st.TailLimit);
+        if (plan.FillTail != 0 && plan.FillCount > 0)
+            ((Span<Matrix4x4>)dst).Slice((int)plan.FillStart, (int)plan.FillCount).Fill(Matrix4x4.Identity);
+        st.TailSlot = plan.NextTailSlot;
+        st.TailLimit = (int)plan.NextTailLimit;
         for (int b = 0; b < limit; b++)
         {
             ref Matrix4x4 m = ref dst[b];
@@ -231,7 +277,12 @@ public static unsafe partial class DbAnim
             if (_hasSkin[ci])
             {
                 if (_composeAt[ci] != _poseGen || Stale(ci)) ComposeObject(c);
+                _flags[ci] &= ~ObjAnim.SkinDue;
                 SkinObject(c);
+            }
+            else
+            {
+                _flags[ci] &= ~ObjAnim.SkinDue;
             }
             SkinPieces(c, depth + 1);
         }
@@ -239,12 +290,7 @@ public static unsafe partial class DbAnim
 
     /// <summary>How many slots a bone MAP addresses: its largest entry plus one. Meaningless for the ASCII
     /// slot LIST, whose entries are node indices -- <see cref="SkinDef.BoneNodesAreMap"/> is the gate.</summary>
-    private static int SlotCount(int[] map)
-    {
-        int max = -1;
-        for (int i = 0; i < map.Length; i++) if (map[i] > max) max = map[i];
-        return max + 1;
-    }
+    private static int SlotCount(int[] map) => RustHost.P18DbAnimSkinSlotCount(map);
 
     /// <summary>
     /// The inverse bind pose a compiled binary does not carry, derived once per <see cref="SkinDef"/> from the
@@ -297,9 +343,7 @@ public static unsafe partial class DbAnim
     {
         if (_slotNodes.TryGetValue(skin, out int[]? have) && have.Length == slots) return have;
         var r = new int[slots];
-        Array.Fill(r, -1);
-        for (int n = map.Length - 1; n >= 0; n--)
-            if ((uint)map[n] < (uint)slots) r[map[n]] = n;
+        RustHost.P18DbAnimSkinBuildSlotNodes(map, r);
         _slotNodes.AddOrUpdate(skin, r);
         return r;
     }
@@ -309,11 +353,7 @@ public static unsafe partial class DbAnim
     /// <summary>The model node whose bone-map entry is slot <paramref name="b"/>, or -1. Linear over the
     /// map, which is the model's node count; a skinmesh addresses a few dozen slots and only on the frames its
     /// bones move.</summary>
-    private static int MapNode(int[] map, int b)
-    {
-        for (int n = 0; n < map.Length; n++) if (map[n] == b) return n;
-        return -1;
-    }
+    private static int MapNode(int[] map, int b) => RustHost.P18DbAnimSkinMapNode(map, b);
 
     /// <summary>The part of this object instancing <paramref name="node"/> of <paramref name="model"/>. Linear
     /// over the range, which is the whole creature: a humanoid is a few dozen parts, and a map per object would
@@ -332,8 +372,7 @@ public static unsafe partial class DbAnim
     /// GLSL reads a 64-byte run as. <c>Alloy/Scene/SkinPose.cs</c>'s <c>Compose</c> has the pair of transposes
     /// this is derived from, and its self-check pins the layout -- the one thing here a sign slip would
     /// silently invert.</summary>
-    private static Matrix4x4 Store(in Matrix4x4 w)
-        => new(w.M11, w.M12, w.M13, 0f, w.M21, w.M22, w.M23, 0f, w.M31, w.M32, w.M33, 0f, w.M41, w.M42, w.M43, 1f);
+    private static Matrix4x4 Store(in Matrix4x4 w) => RustHost.P18DbAnimSkinStoreAffine(in w);
 
     /// <summary>The API's body: one part's palette into a caller's buffer (<c>64 * 16</c> floats). Used by the
     /// self-checks and by any consumer that wants the matrices without the stage.</summary>

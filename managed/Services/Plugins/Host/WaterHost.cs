@@ -63,9 +63,9 @@ internal sealed unsafe class WaterHost : IPluginHostService
     internal const float LowCellM = 0.5f;
     internal const int MaxSurfaceCells = 256;
 
-    /// <summary>The moving surface's window this frame after the alloy.watergrid ceiling: corner xy, metres a cell, cells
-    /// a side (0 = off). A coarsened window keeps its extent.</summary>
-    internal static System.Numerics.Vector4 Surface => Clamp(_s.Surface, CX.Alloy.Renderer.WaterGrid.V);
+    /// <summary>The moving surface's window a plugin last asked for (corner xy, metres a cell, cells a side). Nothing draws
+    /// it since fluid water replaced the grid; kept so the cx.water ABI stays whole.</summary>
+    internal static System.Numerics.Vector4 Surface => Clamp(_s.Surface, 0);
 
     /// <summary>A plugin's ask under the ceiling: level 0 none, 1 no finer than <see cref="LowCellM"/>, 2 as asked.</summary>
     internal static System.Numerics.Vector4 Clamp(System.Numerics.Vector4 ask, int level)

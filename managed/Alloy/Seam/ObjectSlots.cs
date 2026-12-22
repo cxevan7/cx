@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using CX.Alloy.Db;
 using CX.Alloy.Mdl;
 using CX.Engine;
+using CX.Framework;
 
 namespace CX.Alloy.Seam;
 
@@ -573,7 +574,9 @@ public sealed unsafe partial class ObjectSlots : ISeamProvider
         for (int i = 0; i < n; i++) if (list[i] == child) return;
         if (n == cap)
         {
-            int grow = cap == 0 ? 16 : cap * 2;
+            if (!RustHost.P18SaObjAttachGrowCap((nuint)Math.Max(n, 0), (nuint)Math.Max(cap, 0), out RustSaAttachCapResult growRes) || growRes.Ok == 0)
+                return;
+            int grow = (int)growRes.NewCap;
             void* bigger = NativeMemory.Realloc((void*)arr, (nuint)(grow * sizeof(nint)));
             if (bigger == null) { Facade.Log?.Always("seam: out of memory growing an attachment list"); return; }
             arr = (nint)bigger;
@@ -632,7 +635,7 @@ public sealed unsafe partial class ObjectSlots : ISeamProvider
     /// <summary>The <c>mode</c> argument of <c>Gob::AttachToObject</c> @0x43e0e0 as the column holds it: its
     /// switch has five arms (0 plain, 1 translate, 2 rotate, 3 no-orientation, 4 GUI-scale) and its default
     /// arm installs a NULL behaviour, which is <see cref="SceneDb.AttachNone"/> here.</summary>
-    internal static byte Mode(int flags) => (byte)((uint)flags <= 4 ? flags : SceneDb.AttachNone);
+    internal static byte Mode(int flags) => RustHost.P18SaObjAttachMode(flags);
 
     /// <summary><c>Gob::AttachToPart(CAurObject*, CAurPart*, int)</c> @0x43e2a0: the same with the part given
     /// as the <c>CAurPart*</c> a previous <c>GetPart</c> handed out.</summary>
@@ -946,7 +949,7 @@ public sealed unsafe partial class ObjectSlots : ISeamProvider
         if (string.IsNullOrEmpty(name) || !TexRegistry.PltExists(name)) return 1;
         Span<int> got = stackalloc int[SceneDb.PltLayers];
         int n = PltRows(id, layers, rows, got);
-        return ObjectTex.Replace(id, Str(from), name, 0, subtree: true, got[..n], TexKind.Plt);
+        return ObjectTex.ReplaceSubtree(id, Str(from), name, got[..n]) < 0 ? 0 : 1;   // the engine's answer: was the part found
     }
 
     [UnmanagedCallersOnly]
@@ -982,10 +985,10 @@ public sealed unsafe partial class ObjectSlots : ISeamProvider
     }
 
     [UnmanagedCallersOnly]
-    private static void SetMaterialParam(nint self, nint part, nint name, nint value)
+    private static void SetMaterialParam(nint self, nint param, nint value, nint material)
     {
         if (!Live(self, 30, out DbId id, out _)) return;
-        SeamBridge.SetMaterialParam(id, Str(part), Str(name), Str(value));
+        SeamBridge.SetMaterialParam(id, Str(param), Str(value), Str(material));
         SceneDb.Touch(id, Dirty.Material);
     }
 

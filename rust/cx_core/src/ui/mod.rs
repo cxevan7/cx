@@ -1,10 +1,15 @@
+pub mod anchor;
 pub mod arbiter;
 pub mod atlas_shelf;
 pub mod chrome;
 pub mod fonts;
+pub mod gui_panels;
 pub mod host;
 pub mod knob_panel;
 pub mod modifiers;
+pub mod native_panels;
 pub mod pointer_track;
+pub mod registry;
 pub mod sound;
 pub mod widgets;
+pub mod window_frame;

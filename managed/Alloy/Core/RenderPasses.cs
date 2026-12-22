@@ -270,7 +270,7 @@ internal static class RenderPasses
             Attach = LutPass.Attach,
             SelfCheck = l => LutPass.SelfCheck(l),
             Revoke = PassLifecycle.NoRevoke("content-keyed LUT table"),
-            ContextLost = LutPass.Forget,
+            // No ContextLost: the volumes are cx_alloy::lut's, kept with their device and dropped with it.
             Stats = _ => LutPass.Stats(),
         }, log);
         // #375: the display-space stack after the resolve; its dials are the post group's. No Revoke -- it
@@ -280,7 +280,6 @@ internal static class RenderPasses
         Reg(new PassLifecycle
         {
             Name = "motion",
-            Attach = MotionVectors.Attach,
             SelfCheck = l => MotionVectors.SelfCheck(l),
             Revoke = MotionVectors.Revoke,
             Stats = MotionVectors.Stats,
@@ -488,7 +487,7 @@ internal static class RenderPasses
             Name = "modelcache",
             Attach = l => { ModelFeed.Attach(l); ModelVerify.Attach(l); MtrFeed.Attach(l); },
             Install = Seam.CreaturePrefetch.Install,
-            SelfCheck = l => { CX.Alloy.Mdl.ModelCache.SelfCheck(l); CX.Alloy.Mdl.ModelCache.IdleModelsSelfCheck(l); CX.Alloy.Mdl.ModelCache.IdleModelsFoundSelfCheck(l); Seam.CreaturePrefetch.SelfCheck(l); },
+            SelfCheck = l => { CX.Alloy.Mdl.ModelCache.SelfCheck(l); CX.Alloy.Mdl.ModelCache.IdleModelsSelfCheck(l); CX.Alloy.Mdl.ModelCache.IdleModelsFoundSelfCheck(l); Seam.CreaturePrefetch.SelfCheck(l); ModelCompileSelfCheck.Run(l); },
             Revoke = CX.Alloy.Db.DrawRecipe.AreaEdge,
             Stats = f => Join(Join(Join(CX.Alloy.Mdl.ModelCache.Stats(f), ModelFeed.Note()), MtrFeed.Stats()), Seam.CreaturePrefetch.Stats()),
         }, log);

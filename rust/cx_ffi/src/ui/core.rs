@@ -2,12 +2,12 @@
 
 use cx_core::ui::arbiter::{
     band_order, covered_by_nui, cursor_for, gui_pointer, over_gui_window, resolve_key_layer,
-    stock_first, takes_before_nui,
+    stock_first,
 };
 use cx_core::ui::modifiers::{KeyModsState, current_mods, settle};
 use cx_host::runtime::frame::FrameHost;
 use cx_host::runtime::hooks::HookManager;
-use cx_host::platform::sdl::{self, GUI_PRESS_MASK};
+use cx_host::platform::sdl;
 use cx_host::services::ui::ui_input::{self, UiInputRustService, UiManagedCallbacks};
 
 use crate::host::services::init_rust_service;
@@ -172,21 +172,6 @@ pub extern "C" fn cxrs_ui_over_gui_window(layer: u8, captures_pointer: u8) -> u8
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn cxrs_ui_takes_before_nui(
-    captures_pointer: u8,
-    suppress_chords: u8,
-    band: u8,
-    hit: u8,
-) -> u8 {
-    u8::from(takes_before_nui(
-        captures_pointer != 0,
-        suppress_chords != 0,
-        band,
-        hit != 0,
-    ))
-}
-
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn cxrs_ui_gui_pointer(
     mx: i32,
     my: i32,
@@ -217,12 +202,14 @@ pub extern "C" fn cxrs_ui_stock_first(
     cutscene: u8,
     any_owner: u8,
     engine_keyboard: u8,
+    targeting: u8,
 ) -> u8 {
     u8::from(stock_first(
         stock_modal != 0,
         cutscene != 0,
         any_owner != 0,
         engine_keyboard != 0,
+        targeting != 0,
     ))
 }
 
@@ -271,7 +258,12 @@ pub extern "C" fn cxrs_ui_nui_hovered() -> u8 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn cxrs_ui_engine_gui_wants_press() -> u8 {
-    u8::from(sdl::nui_hovered() || sdl::vanilla_gui_at(GUI_PRESS_MASK) != 0)
+    u8::from(sdl::engine_gui_wants_press())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_ui_vanilla_radial_open() -> u8 {
+    u8::from(sdl::vanilla_radial_open())
 }
 
 #[unsafe(no_mangle)]
@@ -319,6 +311,16 @@ pub extern "C" fn cxrs_ui_set_key_diag(on: u8) {
 #[unsafe(no_mangle)]
 pub extern "C" fn cxrs_ui_win_msg_hooked() -> u8 {
     u8::from(ui_input::win_msg_hooked())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_ui_snap_suppressed() -> u8 {
+    u8::from(ui_input::snap_suppressed())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_ui_set_snap_suppressed_override(mode: i8) -> i8 {
+    ui_input::set_snap_suppressed_override(mode)
 }
 
 #[unsafe(no_mangle)]
@@ -404,11 +406,12 @@ mod tests {
         assert_eq!(cxrs_ui_covered_by_nui(2, 1), 0);
         assert_eq!(cxrs_ui_over_gui_window(1, 1), 1);
         assert_eq!(cxrs_ui_over_gui_window(0, 1), 0);
-        assert_eq!(cxrs_ui_takes_before_nui(1, 1, 1, 0), 1);
         assert_eq!(cxrs_ui_cursor_for(7, 1, 0, -1), 3);
         assert_eq!(cxrs_ui_resolve_key_layer(1, 1), 0);
         assert_eq!(cxrs_ui_resolve_key_layer(0, 1), 1);
         assert_eq!(cxrs_ui_resolve_key_layer(0, 0), 2);
+        assert_eq!(cxrs_ui_stock_first(0, 0, 0, 0, 1), 1);
+        assert_eq!(cxrs_ui_stock_first(0, 0, 1, 0, 1), 0);
 
         let (mut gx, mut gy) = (0, 0);
         assert_eq!(unsafe { cxrs_ui_gui_pointer(-5, 999, 800, 600, &mut gx, &mut gy) }, 1);
@@ -418,5 +421,13 @@ mod tests {
         assert_eq!(cxrs_ui_nui_covers_in(0, 5.0, 5.0), 0);
         assert_eq!(cxrs_ui_nui_over(0, 0, 5, 5), 0);
         assert_eq!(cxrs_ui_chord_gate_clear(0, 0), u8::from(cxrs_ui_app_focused() != 0));
+
+        let prev_snap = cxrs_ui_set_snap_suppressed_override(-1);
+        assert_eq!(cxrs_ui_snap_suppressed(), 0);
+        assert_eq!(cxrs_ui_set_snap_suppressed_override(1), -1);
+        assert_eq!(cxrs_ui_snap_suppressed(), 1);
+        assert_eq!(cxrs_ui_set_snap_suppressed_override(0), 1);
+        assert_eq!(cxrs_ui_snap_suppressed(), 0);
+        cxrs_ui_set_snap_suppressed_override(prev_snap);
     }
 }

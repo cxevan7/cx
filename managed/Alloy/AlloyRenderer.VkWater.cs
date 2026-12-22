@@ -1,7 +1,7 @@
-using System.Runtime.InteropServices;
 using System;
 using System.Diagnostics;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using CX.Alloy.Db;
 using CX.Framework;
 using CX.Graphics;
@@ -24,64 +24,99 @@ public sealed unsafe partial class AlloyRenderer
     {
         public VkBackend? Dev;
         public VkProg? Prog;
-        /// <summary>The snapshot pair: the scene colour and depth as everything up to the copy left them.</summary>
+        /// <summary>The snapshot pair as Rust's last copy answered it: the scene colour and depth as everything up to
+        /// the copy left them, at <c>W</c> x <c>H</c>.</summary>
         public ImageId Col, Dep;
         public int W, H;
-        public bool Failed, Logged, NoiseMissed;
+        public bool Failed;
         /// <summary>The snapshot holds this frame's scene and the water / content binds may read it.</summary>
         public bool Ready;
         /// <summary>Stock <see cref="VkPrograms.Id.Water"/> has both its compiled program and <c>solid_noise</c>.</summary>
         public bool NoiseReady;
         /// <summary>This frame's env map is on Vulkan, so <c>uEnvOk</c> is honest.</summary>
         public bool EnvLive;
+        /// <summary>Rust's samplers (<c>cx_alloy::water</c> owns them, and the pair): linear and clamped for the pair
+        /// and the env map, linear and repeating for the noise.</summary>
         public SamplerId Snap, Noise;
-        public CommandList? Side;
         /// <summary>This frame's view and projection, latched at the frame's head: the Vulkan frame carries no
         /// matrices past its view-projection.</summary>
         public Matrix4x4 View, Proj;
-        /// <summary>The stage's own locations, past the ones a plain program's build resolves: the stock water's, and
-        /// the moving surface's grid's (the same fragment stage, its own vertex stage and so its own block).</summary>
-        public readonly WaterLocs L = new(), GL = new();
-        /// <summary>The moving surface's grid program, or null until the surface is first on; refused once, it sits out.</summary>
-        public VkProg? Grid;
-        public bool GridFailed;
-        /// <summary>This frame's grid: on, its window, and each surface key in it with the batch it draws for (one grid
-        /// draw a key), picked before the water batches issue; GridKeySet is the keys as the stock stage tests them.</summary>
-        public bool GridOn;
-        public readonly int[] GridBatch = new int[MaxGridKeys], GridKey = new int[MaxGridKeys];
-        public int GridCount;
-        public System.Numerics.Vector4 GridKeySet;
-        public System.Numerics.Vector4 GridWin;
+        /// <summary>The stage's own locations, past the ones a plain program's build resolves.</summary>
+        public int ViewLoc = -1, ProjLoc = -1, NearFar = -1, EnvOk = -1, CubeCount = -1, Splash = -1;
         public int PrewarmMask;
         /// <summary>Dedicated slot-index storage buffer and CPU scratch arrays for <c>VkWaterCover</c> so overhead
         /// static water roofs draw 360° unculled without mutating the colour frame's slot buffer or draw tallies.</summary>
         public BufferId CoverSlots;
         public long CoverSlotCap;
-        public int[] CoverSlotList = [], CoverCount = [], CoverFirst = [], CoverBase = [];
+        public int[] CoverSlotList = [], CoverCount = [], CoverBase = [];
+        public nint[] CoverOff = [];
         public byte[] CoverFmt = [];
-        public int[] CoverOrderSlot = [], CoverOrderCount = [], CoverOrderFirst = [], CoverOrderBase = [];
+        /// <summary>The cover's own draw table (<see cref="VkWorldOwnDraws"/>), ordered by format: entry k an index count,
+        /// an index byte offset and a base vertex, its slot at k in <see cref="CoverSlots"/>.</summary>
+        public int[] CoverOrderSlot = [], CoverOrderCount = [], CoverOrderBase = [];
+        public nint[] CoverOrderOff = [];
     }
 
     private static VkWaterState _vkWater = new();
 
-    /// <summary>One water program's own loose locations.</summary>
-    private sealed class WaterLocs
+    /// <summary><c>cx_alloy::world::kind::WATER_COVER</c>.</summary>
+    private const byte WorldKindWaterCover = 30;
+
+    /// <summary>The cover's first <paramref name="n"/> ordered entries, <paramref name="fmtCount"/> of each arena format
+    /// in turn, stamped into layer <paramref name="layer"/> of <paramref name="cascades"/> through the world pass's water
+    /// cover kind: the depth program over GL's depth under <paramref name="coverVp"/>, both faces, clamped where the
+    /// device clamps, kept nearer-or-equal. False when the slot buffer, the arena or the recording refused.</summary>
+    private static bool VkWaterCoverRecord(VkBackend vk, CommandList cl, VkWaterState w, ReadOnlySpan<int> fmtCount, int n,
+                                           ImageId cascades, int layer, int size, in Matrix4x4 coverVp)
     {
-        public int ViewLoc = -1, ProjLoc = -1, NearFar = -1, EnvOk = -1, CubeCount = -1, Splash = -1, WxRun = -1, TrackBounds = -1;
-        public int WaveGrid = -1, WaveMap = -1, GridKeys = -1;
+        VkColourState s = _vkc;
+        if (s.Progs[(int)VkPrograms.Id.Depth] is not { } p) return false;
+        ulong prog = VkRustProg(vk, p);
+        if (prog == 0) return false;
+        if (!HeldBuffer.Doubled(vk, ref w.CoverSlots, ref w.CoverSlotCap, (long)n * sizeof(int),
+                                BufferUse.Storage, MemoryKind.Upload, "vk water cover slots"))
+            return false;
+        cl.UpdateBuffer(w.CoverSlots, 0, MemoryMarshal.AsBytes(w.CoverOrderSlot.AsSpan(0, n)));
+        int arena0 = s.ArenaUsed;
+        VkWorldBegin(WorldKindWaterCover);
+        VkWorldOwnDraws(w.CoverOrderCount, w.CoverOrderOff, w.CoverOrderBase);
+        int* viewport = stackalloc int[4] { 0, 0, size, size };
+        Matrix4x4 vp = WorldDepth.FoldGl(coverVp);
+        if (!VkWorldBind(_vkWorld, s, p, prog, 0, in vp, viewport, 0f, 0f))
+        {
+            VkWorldAbandon(arena0);
+            return false;
+        }
+        var depth = new DepthState(true, true, GlDepth.NearerOrEqual);
+        var raster = new RasterState(CullMode.None, DepthClamp: vk.HasDepthClamp);
+        var push = new VkBatchPush { AlphaCut = -1f };
+        for (int f = 0, start = 0; f < MeshArena.Formats; start += fmtCount[f++])
+            if (fmtCount[f] > 0 && !MeshArena.VkVbo((MeshArena.Fmt)f).IsNull)
+                VkWorldRun(f, start, fmtCount[f], w.CoverSlots, depth, raster, VkTargets.CoverDepth, in push);
+        if (_vkWorld.NBatches == 0)
+        {
+            VkWorldAbandon(arena0);
+            return true;
+        }
+        return VkWorldFlush(cl, s, arena0, default, new DepthAttachment(cascades, 0, layer, LoadOp.Load, StoreOp.Store, GlDepth.Clear),
+                            size, size, indirect: false, phase: 0);
     }
 
-    /// <summary>Drop the compiled Vulkan water stage on <paramref name="vk"/> while preserving snapshot targets and samplers.</summary>
-    private static void VkWaterDropPrograms(VkBackend vk)
+    /// <summary>Drop the compiled Vulkan water stage on <paramref name="vk"/> while preserving snapshot targets and samplers.
+    /// On a content edge, keep the standing water program and its warm pipelines when the spliced GLSL text is unchanged.</summary>
+    private static void VkWaterDropPrograms(VkBackend vk, bool contentEdge = false)
     {
         VkWaterState s = _vkWater;
         if (s.Dev != vk) return;
+        if (contentEdge && s.Prog != null && _log is ExtenderLog log)
+        {
+            VkProg? next = VkBuild(vk, VkPrograms.Id.Water, log, reuse: s.Prog);
+            if (ReferenceEquals(next, s.Prog)) return;
+            if (next != null) { VkProgFree(vk, s.Prog); s.Prog = next; s.Failed = false; VkWaterLocs(next, s); return; }
+        }
         VkProgFree(vk, s.Prog);
         s.Prog = null;
         s.Failed = false;
-        VkProgFree(vk, s.Grid);
-        s.Grid = null;
-        s.GridFailed = false;
     }
 
     /// <summary>The frame's camera for the Vulkan water stage, latched where GL's water pass takes it from its
@@ -120,8 +155,7 @@ public sealed unsafe partial class AlloyRenderer
     /// one as <see cref="PassId.FbCopy"/> sits. False (logged) = no snapshot, so the class sits out this frame.</summary>
     private static bool VkWaterCopy(VkBackend vk, CommandList cl, int w, int h, ExtenderLog log)
     {
-        VkWaterState s = _vkWater;
-        if (s.Dev != vk) _vkWater = s = new VkWaterState { Dev = vk, View = s.View, Proj = s.Proj };
+        VkWaterState s = VkWaterOn(vk);
         s.Ready = false;
         s.NoiseReady = false;
         if (!FluidWater.Active) VkFluidWaterRelease(vk);
@@ -133,109 +167,107 @@ public sealed unsafe partial class AlloyRenderer
             if (VkWaterIsHostedContent(_gFeat[g])) anyHosted = true;
             else anyStock = true;
         }
-        bool fluidReady = anyStock && FluidWater.Active && VkFluidWaterProgramEnsure(vk, log);
-        if (fluidReady && s.Noise.IsNull)
-            s.Noise = vk.CreateSampler(new SamplerDesc(Filter.Linear, Filter.Linear, MipMode.None, Wrap.Repeat));
-        fluidReady &= !s.Noise.IsNull;
+        if (!anyStock && FluidWater.Active && _vkFluid.Area.Current.WaterfallRunCount > 0)
+            anyStock = true;
+        bool fluidReady = anyStock && FluidWater.Active && VkFluidWaterProgramEnsure(vk, log) && VkWaterSamplers(vk, s);
         if (anyStock && !fluidReady && !s.Failed) VkWaterProgramEnsure(vk, s, log);
-        // the wave field IS the solid_noise texture at four scales, so stock water sits out without it;
-        // custom sample_framebuffer 2 content shaders only need the colour/depth snapshot and proceed regardless.
-        if (anyStock && FrameSnapshot.Noise == 0 && !s.NoiseMissed)
+        bool env = !VkTextures.Image(AlloyEnvMap.Tid()).IsNull;
+        // Rust gates the class (the wave field IS the solid_noise texture at four scales, so stock water sits out
+        // without it, while sample_framebuffer 2 content needs only the snapshot), then copies and hands over the pair
+        var f = new RustAlloyWaterFrame
         {
-            s.NoiseMissed = true;
-            log.Always("AlloyRenderer: the Vulkan water class sits out -- neither the engine's solid_noise nor "
-                     + "CX's own copy of it is mirrored on Vulkan, and without one the wave field has no amplitude");
-        }
-        bool hasStockProg = fluidReady ? _vkFluid.WaterProg != null : (!s.Failed && s.Prog != null);
-        s.NoiseReady = hasStockProg && FrameSnapshot.Noise != 0;
-        VkWaterGridPick(vk, s, log);
-        if (!anyHosted && !s.NoiseReady) return false;
-        if (!VkWaterTargetsEnsure(vk, s, w, h, log)) return false;
+            W = w, H = h, Mode = RustHost.WaterCopyColour | RustHost.WaterCopyDepth | RustHost.WaterRead, Class = 1,
+            AnyHosted = anyHosted ? (byte)1 : (byte)0, AnyStock = anyStock ? (byte)1 : (byte)0,
+            StockProg = (fluidReady ? _vkFluid.WaterProg != null : !s.Failed && s.Prog != null) ? (byte)1 : (byte)0,
+            Noise = FrameSnapshot.Noise != 0 ? (byte)1 : (byte)0, Env = env ? (byte)1 : (byte)0,
+        };
+        bool snapped = VkWaterSnap(vk, cl, s, f, out bool noiseReady);
+        s.NoiseReady = noiseReady;
+        if (!snapped) return false;
         if (fluidReady)
         {
             VkFluidWaterStep(vk, cl, _vkc, log);
-            if ((!_vkFluid.Area.Current.SubdivReady || _vkFluid.Area.Current.SubdivRunCount <= 0) && !s.Failed)
+            ref VkFluidArea fa = ref _vkFluid.Area.Current;
+            if (!s.Failed && (!fa.SubdivReady || fa.SubdivRunCount <= 0 || VkWaterAnyStockGroup()))
                 VkWaterProgramEnsure(vk, s, log);
         }
-        VkColourState c = _vkc;
-        // s.Col (AliasLanes.Wide) and s.Dep (AliasLanes.Record) discard prior contents on Claim() via
-        // VK_IMAGE_LAYOUT_UNDEFINED, and CxReflectionCoords marches up to 30u across the whole screen.
-        // Always copy the full viewport so every pixel and AMD DCC/HTILE metadata block is initialized.
-        var region = new ImageRegion(0, 0, 0, 0);
-        cl.CopyImage(new CopyImageCmd(c.Hdr, region, s.Col, region, w, h, 1));
-        cl.CopyImage(new CopyImageCmd(c.Depth, region, s.Dep, region, w, h, 1));
-        s.EnvLive = !VkTextures.Image(AlloyEnvMap.Tid()).IsNull;
+        s.EnvLive = env;
         s.Ready = true;
-        if (!s.Logged)
-        {
-            s.Logged = true;
-            log.Always($"AlloyRenderer: the Vulkan water class is LIVE at {w}x{h} -- the one framebuffer copy, then "
-                     + $"screen-space refraction and reflection off it{(s.EnvLive ? "" : " (the scene has no env map)")}");
-        }
         return true;
     }
 
-    /// <summary>The snapshot pair for a translucent plugin pass (cx_pass.h v3 <c>CX_PASS_SCENE</c>): water's own images,
-    /// not a second pair. False (logged) when refused at this size.</summary>
-    private static bool VkSceneCopyTargets(VkBackend vk, int w, int h, ExtenderLog log)
+    /// <summary>The water state on <paramref name="vk"/>, replaced whole on a new device (the camera carries over).</summary>
+    private static VkWaterState VkWaterOn(VkBackend vk)
     {
         VkWaterState s = _vkWater;
         if (s.Dev != vk) _vkWater = s = new VkWaterState { Dev = vk, View = s.View, Proj = s.Proj };
-        return VkWaterTargetsEnsure(vk, s, w, h, log);
+        return s;
     }
 
-    /// <summary>The scene colour and depth as they stand now into the snapshot pair, then made readable: water's copy
-    /// predates the water itself, so a pass after it takes a fresh one.</summary>
-    private static void VkSceneCopy(CommandList cl, int w, int h)
+    /// <summary>Rust's two water samplers, asked once per device. False while one is refused.</summary>
+    private static bool VkWaterSamplers(VkBackend vk, VkWaterState s)
     {
-        VkWaterState s = _vkWater;
-        VkColourState c = _vkc;
-        var region = new ImageRegion(0, 0, 0, 0);
-        cl.CopyImage(new CopyImageCmd(c.Hdr, region, s.Col, region, w, h, 1));
-        cl.CopyImage(new CopyImageCmd(c.Depth, region, s.Dep, region, w, h, 1));
-        ReadOnlySpan<ImageId> snap = [s.Col, s.Dep];
-        cl.ReadImages(snap);
+        if (!s.Snap.IsNull && !s.Noise.IsNull) return true;
+        RustAlloyWaterOut o;
+        if (RustHost.cxrs_alloy_water_samplers(vk.Handle, &o) != RustHost.PassWaterReady) return false;
+        (s.Snap, s.Noise) = (new SamplerId(o.Snap), new SamplerId(o.Noise));
+        return true;
     }
+
+    /// <summary>A snapshot of the scene colour and depth into the pair for a drip, waterfall or underwater frame,
+    /// <paramref name="mode"/> naming the halves (<c>RustHost.Water*</c>). False when there is none this frame.</summary>
+    private static bool VkWaterSnapshot(VkBackend vk, CommandList cl, VkWaterState s, byte mode, int w, int h)
+        => VkWaterSnap(vk, cl, s, new RustAlloyWaterFrame { W = w, H = h, Mode = mode }, out _);
+
+    /// <summary>Rust's snapshot (<c>cx_alloy::water</c>): the pair at the frame's size, the copies over the whole
+    /// frame, their hand-over for sampling, and for the class its gate. Spliced into <paramref name="cl"/>; the room
+    /// it asks for is made here. False when no snapshot was recorded (gated out, refused, logged by Rust).</summary>
+    private static bool VkWaterSnap(VkBackend vk, CommandList cl, VkWaterState s, RustAlloyWaterFrame f, out bool noiseReady)
+    {
+        VkColourState c = _vkc;
+        (f.Hdr, f.Depth) = (c.Hdr.Value, c.Depth.Value);
+        RustAlloyWaterOut o = default;
+        int evictions = 0;
+        bool lastTry = false;
+        for (int round = 0; round < WaterSnapRounds; round++)
+        {
+            f.LastTry = lastTry ? (byte)1 : (byte)0;
+            byte status = RustHost.cxrs_alloy_water_record(vk.Handle, &f, &o);
+            noiseReady = o.NoiseReady != 0;
+            if (status == RustHost.PassRecorded)
+            {
+                cl.AppendRust(o.Bytes);
+                (s.Col, s.Dep, s.W, s.H) = (new ImageId(o.Col), new ImageId(o.Dep), f.W, f.H);
+                (s.Snap, s.Noise) = (new SamplerId(o.Snap), new SamplerId(o.Noise));
+                return true;
+            }
+            if (status != RustHost.PassNeedRoom || !vk.MakeRoom((long)f.W * f.H * 12, ref evictions, ref lastTry)) return false;
+        }
+        noiseReady = o.NoiseReady != 0;
+        return false;
+    }
+
+    /// <summary>The scene colour and depth as they stand now into water's snapshot pair, for a translucent plugin pass
+    /// (cx_pass.h v3 <c>CX_PASS_SCENE</c>). False when Rust recorded none.</summary>
+    private static bool VkSceneSnapshot(VkBackend vk, CommandList cl, int w, int h)
+        => VkWaterSnapshot(vk, cl, VkWaterOn(vk), RustHost.WaterCopyColour | RustHost.WaterCopyDepth, w, h);
 
     /// <summary>The snapshot pair's colour and depth bindings at <see cref="FrameSnapshot.ColorUnit"/> and
     /// <see cref="FrameSnapshot.DepthUnit"/>, as water reads them.</summary>
     private static ImageBinding VkSceneColourBinding() => new(FrameSnapshot.ColorUnit, _vkWater.Col, _vkWater.Snap);
     private static ImageBinding VkSceneDepthBinding() => new(FrameSnapshot.DepthUnit, _vkWater.Dep, _vkc.Raw);
 
-    /// <summary>The snapshot pair and its linear sampler, independent of the stock water stage so custom
-    /// <c>sample_framebuffer 2</c> content shaders still receive the scene copy even if stock water stood down.</summary>
-    private static bool VkWaterTargetsEnsure(VkBackend vk, VkWaterState s, int w, int h, ExtenderLog log)
-    {
-        if (w <= 0 || h <= 0) return false;
-        if (s.Snap.IsNull) s.Snap = vk.CreateSampler(new SamplerDesc(Filter.Linear, Filter.Linear, MipMode.None, Wrap.Clamp));
-        if (s.Snap.IsNull) return false;
-        if (s.W == w && s.H == h && !s.Col.IsNull && !s.Dep.IsNull) return true;
-        vk.Destroy(s.Col);
-        vk.Destroy(s.Dep);
-        s.Col = vk.CreateImage(new ImageDesc(ImageKind.Tex2D, Format.Rgba16F, w, h, 1, 1, 1, 1,
-                                             ImageUse.Sampled | ImageUse.CopyDst, "vk water colour copy", AliasLanes.Wide));
-        s.Dep = vk.CreateImage(new ImageDesc(ImageKind.Tex2D, Format.D32F, w, h, 1, 1, 1, 1,
-                                             ImageUse.Sampled | ImageUse.CopyDst, "vk water depth copy", AliasLanes.Record));
-        s.W = w; s.H = h;
-        if (s.Col.IsNull || s.Dep.IsNull)
-        {
-            log.Always($"AlloyRenderer: the Vulkan water snapshot at {w}x{h} was REFUSED (logged above) -- the water "
-                     + "class is not drawn at this size");
-            return false;
-        }
-        return true;
-    }
+    /// <summary>Rounds of room-making a snapshot takes before it gives up (each evicts, the last tries for good).</summary>
+    private const int WaterSnapRounds = 72;
 
     /// <summary>The water stage and its samplers, independent of viewport target sizes. False when refused.</summary>
     private static bool VkWaterProgramEnsure(VkBackend vk, VkWaterState s, ExtenderLog log)
     {
         if (s.Failed) return false;
         if (s.Prog != null) return true;
-        s.Side ??= new CommandList("vulkan water", WaterArenaBytes, log);
-        if (s.Snap.IsNull) s.Snap = vk.CreateSampler(new SamplerDesc(Filter.Linear, Filter.Linear, MipMode.None, Wrap.Clamp));
-        if (s.Noise.IsNull) s.Noise = vk.CreateSampler(new SamplerDesc(Filter.Linear, Filter.Linear, MipMode.None, Wrap.Repeat));
+        bool samplers = VkWaterSamplers(vk, s);
         s.Prog = VkBuild(vk, VkPrograms.Id.Water, log);
-        if (s.Prog == null || s.Snap.IsNull || s.Noise.IsNull)
+        if (s.Prog == null || !samplers)
         {
             VkWaterDropPrograms(vk);
             s.Failed = true;
@@ -243,7 +275,7 @@ public sealed unsafe partial class AlloyRenderer
                      + "NOT DRAWN this session, as it was before the stage ported");
             return false;
         }
-        VkWaterLocs(s.Prog, s.L);
+        VkWaterLocs(s.Prog, s);
         return true;
     }
 
@@ -251,8 +283,7 @@ public sealed unsafe partial class AlloyRenderer
     /// formats within <paramref name="deadlineTicks"/> without creating viewport targets. True when done.</summary>
     internal static bool VkWaterPrewarmStep(VkBackend vk, long deadlineTicks, ExtenderLog log)
     {
-        VkWaterState s = _vkWater;
-        if (s.Dev != vk) _vkWater = s = new VkWaterState { Dev = vk, View = s.View, Proj = s.Proj };
+        VkWaterState s = VkWaterOn(vk);
         bool needProg = s.Prog == null && !s.Failed;
         if (!VkWaterProgramEnsure(vk, s, log) || s.Prog == null) return true;
         if (needProg && Stopwatch.GetTimestamp() >= deadlineTicks) return false;
@@ -268,24 +299,16 @@ public sealed unsafe partial class AlloyRenderer
         return true;
     }
 
-    /// <summary>Room for the class's binds and draws; a growth is one allocation and one log line.</summary>
-    private const int WaterArenaBytes = 1 << 18;
-
     /// <summary>The stage's own uniforms, resolved against its loose block.</summary>
-    private static void VkWaterLocs(VkProg p, WaterLocs s)
+    private static void VkWaterLocs(VkProg p, VkWaterState s)
     {
         LooseBlock.Resolve(p.Names, () =>
         {
-            s.WaveGrid = LooseBlock.Loc("uWaveGrid");
-            s.WaveMap = LooseBlock.Loc("uWaveMap");
-            s.GridKeys = LooseBlock.Loc("uGridKeys");
             s.ViewLoc = LooseBlock.Loc("uView");
             s.ProjLoc = LooseBlock.Loc("uProj");
             s.NearFar = LooseBlock.Loc("uNearFar");
             s.EnvOk = LooseBlock.Loc("uEnvOk");
             s.Splash = LooseBlock.Loc("uSplash");
-            s.WxRun = LooseBlock.Loc("uWxRun");
-            s.TrackBounds = LooseBlock.Loc("uTrackBounds");
             s.CubeCount = LooseBlock.Loc("uLocalCubes");
         });
     }
@@ -295,24 +318,14 @@ public sealed unsafe partial class AlloyRenderer
     /// and the shared pass block. Inside <see cref="VkBindProgram"/>'s capture.</summary>
     private static void VkWaterTerms(VkProg p, in Matrix4x4 vp, int* viewport, float near, float far)
     {
-        VkWaterState w = _vkWater;
-        WaterLocs s = p == w.Grid ? w.GL : w.L;
-        // the moving surface: zero (the stock look exactly) when off or in a capture, which never draws the grid
-        bool grid = w.GridOn && !_capturing;
-        LooseBlock.Set(s.WaveGrid, grid ? w.GridWin : default);
-        LooseBlock.Set(s.WaveMap, grid ? WaterSurface.MapUniform() : default);
-        LooseBlock.Set(s.GridKeys, grid ? w.GridKeySet : default);
+        VkWaterState s = _vkWater;
         LooseBlock.Set(p.Vp, vp);
-        LooseBlock.Set(s.ViewLoc, w.View);
-        LooseBlock.Set(s.ProjLoc, w.Proj);
+        LooseBlock.Set(s.ViewLoc, s.View);
+        LooseBlock.Set(s.ProjLoc, s.Proj);
         LooseBlock.Set(s.NearFar, [near, far]);
         LooseBlock.Set(p.Viz, _capturing ? 0 : _lightViz);
-        LooseBlock.Set(s.EnvOk, w.EnvLive ? 1 : 0);
+        LooseBlock.Set(s.EnvOk, s.EnvLive ? 1 : 0);
         LooseBlock.Set(s.Splash, Weather.SplashRate(_capturing));
-        // the footprint field, which the ice slot's snow reads (cx_wx_track)
-        Weather.UploadTracks(s.WxRun, s.TrackBounds, _capturing);
-        // the water stage's uCapture, which the lit stage already gets: plugin slots (cx_plug_ice) stand down in a capture
-        LooseBlock.Set(p.Capture, _capturing ? _planar ? 2 : 1 : 0);
         UploadFeatureTerms(p.F, viewport);
         BindPass(s.CubeCount, viewport, near, far);
     }
@@ -332,19 +345,43 @@ public sealed unsafe partial class AlloyRenderer
 
     /// <summary>The routing verdict for one <see cref="AlloyClass.Water"/> batch: stock water requires both the
     /// snapshot and <c>solid_noise</c>, whereas custom <c>sample_framebuffer 2</c> content shaders route strictly to
-    /// <see cref="ContentPrograms"/> and skip rather than falling back to stock water while compiling.</summary>
-    internal enum VkWaterRoute : byte { Skip, HostedContent, StockWater }
+    /// <see cref="ContentPrograms"/> and skip rather than falling back to stock water while compiling. While the
+    /// subdivided fluid surface draws, a batch it owns is left to it (<see cref="VkWaterRoute.Fluid"/>); a water batch
+    /// it does not own (an upright bumpy-shiny pane, a slot past the vertex budget) still draws stock.</summary>
+    internal enum VkWaterRoute : byte { Skip, HostedContent, StockWater, Fluid }
 
     /// <inheritdoc cref="VkWaterRoute"/>
-    internal static VkWaterRoute VkWaterRouteFor(bool isContent, bool hostedReady, bool snapshotReady, bool noiseReady)
+    internal static VkWaterRoute VkWaterRouteFor(bool isContent, bool hostedReady, bool snapshotReady, bool noiseReady,
+                                                 bool fluidDraws = false, bool fluidOwned = false)
         => !snapshotReady ? VkWaterRoute.Skip
          : isContent ? (hostedReady ? VkWaterRoute.HostedContent : VkWaterRoute.Skip)
+         : fluidDraws && fluidOwned ? VkWaterRoute.Fluid
          : noiseReady ? VkWaterRoute.StockWater : VkWaterRoute.Skip;
 
-    /// <summary>The water class into <paramref name="side"/>: hosted <c>sample_framebuffer 2</c> content shaders draw
+    /// <summary>Does the subdivided fluid surface draw this frame? Then <see cref="FluidWater.IsFluidOwnedSlot"/>
+    /// splits the water class between it and stock water.</summary>
+    private static bool VkWaterFluidDraws(VkWaterState s)
+        => FluidWater.Active && s.NoiseReady && _vkFluid.WaterProg != null
+        && _vkFluid.Area.Current.SubdivReady && _vkFluid.Area.Current.SubdivRunCount > 0;
+
+    /// <summary>Is water group <paramref name="g"/> one the fluid path owns? Batches cut water groups on ownership
+    /// (<c>KeyFluid</c>), so the first draw's slot speaks for the group.</summary>
+    private static bool VkWaterGroupFluidOwned(int g)
+        => _gLen[g] > 0 && FluidWater.IsFluidOwnedSlot(_dSlot[_gStart[g]]);
+
+    /// <summary>Is any non-hosted water group left for the stock program while the fluid surface draws?</summary>
+    private static bool VkWaterAnyStockGroup()
+    {
+        for (int g = _gBlendEnd; g < _gWaterEnd; g++)
+            if (_gCls[g] == (byte)AlloyClass.Water && !VkWaterIsHostedContent(_gFeat[g]) && !VkWaterGroupFluidOwned(g))
+                return true;
+        return false;
+    }
+
+    /// <summary>The water class, gathered for Rust's world pass: hosted <c>sample_framebuffer 2</c> content shaders draw
     /// through <see cref="ContentPrograms"/>, subdivided fluid water draws through <see cref="VkPrograms.Id.WaterFluid"/>,
     /// and plain stock water draws through <see cref="VkPrograms.Id.Water"/>.</summary>
-    private static bool VkWaterIssue(CommandList side, ref VkBound b, int from, int to, in Matrix4x4 vp, int* viewport,
+    private static bool VkWaterIssue(ref VkBound b, int from, int to, in Matrix4x4 vp, int* viewport,
                                      float near, float far, bool indirect, out bool drew)
     {
         drew = false;
@@ -353,154 +390,37 @@ public sealed unsafe partial class AlloyRenderer
         if (!s.Ready) return true;
         BufferId slots = indirect ? CullPassVk.Slots(CullPassVk.PhaseColour) : c.Slots;
         var push = new VkBatchPush();
-        bool drawFluidSubdiv = s.NoiseReady && VkFluidDrawsWater;
+        bool drawFluidSubdiv = VkWaterFluidDraws(s);
         for (int g = from; g < to; g++)
         {
             byte cls = _gCls[g];
             if (cls != (byte)AlloyClass.Water) { c.Skipped += _gLen[g]; continue; }
             int feat = _gFeat[g];
             bool isContent = VkWaterIsHostedContent(feat);
-            if (!isContent && drawFluidSubdiv) continue;
+            bool fluidOwned = drawFluidSubdiv && !isContent && VkWaterGroupFluidOwned(g);
             bool blend = AlloyClasses.Blends(cls);
             int blendKey = blend ? 1 + Math.Min((int)_gSrc[g], 7) * 8 + Math.Min((int)_gDst[g], 7) : 0;
             push.AlphaCut = AlloyClasses.Discard(cls);
             VkProg? cp = null;
             if (isContent && ContentPrograms.AskReady(feat))
                 cp = VkContent(feat, ContentVariant.Forward);
-            VkWaterRoute route = VkWaterRouteFor(isContent, cp != null, s.Ready, s.NoiseReady && s.Prog != null);
+            VkWaterRoute route = VkWaterRouteFor(isContent, cp != null, s.Ready, s.NoiseReady && s.Prog != null,
+                                                 drawFluidSubdiv, fluidOwned);
+            if (route == VkWaterRoute.Fluid) continue;
             if (route == VkWaterRoute.Skip) { c.Skipped += _gLen[g]; continue; }
             VkProg prog = route == VkWaterRoute.HostedContent ? cp! : s.Prog!;
             bool depthWrite = route == VkWaterRoute.HostedContent ? VkWaterContentDepthWrite(_gDst[g]) : true;
             int tex = route == VkWaterRoute.HostedContent ? (prog.TexBound ? _gTex[g] : 0) : _gTex[g];
-            if (!VkBatch(side, ref b, prog, g, VkTargets.Forward, blendKey,
-                         new DepthState(true, depthWrite, WorldDepth.NearerOrEqual),
-                         VkRaster(g), slots, tex, ref push, vp, viewport, near, far, CullPassVk.PhaseColour, indirect))
+            if (!VkWorldBatch(ref b, prog, g, VkTargets.Forward, blendKey,
+                              new DepthState(true, depthWrite, WorldDepth.NearerOrEqual),
+                              VkRaster(g), slots, tex, in push, in vp, viewport, near, far, indirect, WorldTagCounted))
                 continue;
             drew = true;
             Counters._batches++;
             Counters._draws += _gLen[g];
             Counters._drawsByClass[cls] += _gLen[g];
         }
-        VkWaterGridDraw(side, ref b, vp, viewport, near, far, slots);
         return true;
-    }
-
-    /// <summary>True while subdivided fluid water stands in for the stock water batches.</summary>
-    private static bool VkFluidDrawsWater => FluidWater.Active && _vkFluid.WaterProg != null
-                                          && _vkFluid.Area.Current.SubdivReady && _vkFluid.Area.Current.SubdivRunCount > 0;
-
-    /// <summary>The moving surface's map for the stages that read <c>uWaterSurf</c>; false (the zero stand-in, so no
-    /// pixel is the grid's) while no map is on the device.</summary>
-    private static bool VkWaterSurfImage(string name, out ImageId img, out SamplerId smp)
-    {
-        img = default; smp = default;
-        if (name != "uWaterSurf" || _vkc.Dev is not { } vk) return false;
-        img = WaterSurface.VkImage(vk);
-        smp = WaterSurface.VkSampler(vk);
-        return !img.IsNull && !smp.IsNull;
-    }
-
-    /// <summary>This frame's grid: the plugin's window under the setting's ceiling, the water under its middle, the
-    /// stock batch drawing that water, and the grid program. Off (and the flat water whole) when any is missing.</summary>
-    private static void VkWaterGridPick(VkBackend vk, VkWaterState s, ExtenderLog log)
-    {
-        s.GridOn = false;
-        s.GridCount = 0;
-        s.GridKeySet = default;
-        WaterSurface.Tick();
-        System.Numerics.Vector4 win = CX.Services.Plugins.Host.WaterHost.Surface;
-        // fluid water already redraws every stock water batch; a grid over it would draw that water twice
-        if (win.W < 1f || !s.NoiseReady || s.GridFailed || _capturing || VkFluidDrawsWater || WaterSurface.VkImage(vk).IsNull) return;
-        // every water texture in the window gets its own grid draw, so a tile of another water is not left flat
-        float span = win.Z * win.W, step = span / GridKeyProbes;
-        for (int j = 0; j < GridKeyProbes && s.GridCount < MaxGridKeys; j++)
-        for (int i = 0; i < GridKeyProbes && s.GridCount < MaxGridKeys; i++)
-        {
-            int key = WaterSurface.KeyAt(win.X + (i + 0.5f) * step, win.Y + (j + 0.5f) * step);
-            if (key == 0 || Array.IndexOf(s.GridKey, key, 0, s.GridCount) >= 0) continue;
-            int tex = WaterSurface.TexOfKey(key), g = -1;
-            for (int k = _gBlendEnd; k < _gWaterEnd && g < 0; k++)
-                if (_gCls[k] == (byte)AlloyClass.Water && !VkWaterIsHostedContent(_gFeat[k]) && _gTex[k] == tex) g = k;
-            if (g < 0) continue;
-            s.GridKey[s.GridCount] = key;
-            s.GridBatch[s.GridCount] = g;
-            s.GridKeySet[s.GridCount] = key;
-            s.GridCount++;
-        }
-        if (s.GridCount == 0) return;
-        if (s.Grid == null)
-        {
-            s.Grid = VkBuild(vk, VkPrograms.Id.WaterGrid, log);
-            if (s.Grid == null)
-            {
-                s.GridFailed = true;
-                s.GridCount = 0;
-                s.GridKeySet = default;
-                log.Always("AlloyRenderer: the moving water surface's program did not build (logged above) -- water stays flat");
-                return;
-            }
-            VkWaterLocs(s.Grid, s.GL);
-            log.Always("AlloyRenderer: the moving water surface is LIVE");
-        }
-        s.GridOn = true;
-        s.GridWin = win;
-    }
-
-    /// <summary>The most surface keys one window's grid draws, and the probes a side it looks for them with.</summary>
-    private const int MaxGridKeys = 4, GridKeyProbes = 32;
-
-    /// <summary>The grid's pipeline under <paramref name="blend"/>: no vertex input (the stage makes its cells from the
-    /// vertex index), the forward targets, both faces. Kept in the program's own table under a key no arena format makes.</summary>
-    private static PipelineId VkWaterGridPipe(VkProg p, int blend)
-    {
-        long key = -1L - blend;
-        if (p.Pipes.TryGetValue(key, out PipelineId id)) return id;
-        var d = new PipelineDesc
-        {
-            Vs = p.Vs, Fs = p.Fs, Topo = Topology.Triangles, Raster = new RasterState(CullMode.None),
-            Depth = new DepthState(true, true, WorldDepth.NearerOrEqual), Label = $"vk {p.Label} blend {blend}",
-        };
-        d.Targets.ColorCount = 1;
-        d.Targets.Colors[0] = Format.Rgba16F;
-        d.Targets.Depth = Format.D32F;
-        d.Targets.Samples = 1;
-        if (blend != 0)
-        {
-            BlendFactor src = VkFactor((blend - 1) >> 3), dst = VkFactor((blend - 1) & 7);
-            d.Blend[0] = new AttachmentBlend(true, src, dst, src, dst);
-        }
-        id = _vkc.Dev!.CreatePipeline(in d);
-        p.Pipes[key] = id;
-        return id;
-    }
-
-    /// <summary>The moving surface: one draw of the window's cells, as the batch it stands in for (its texture, blend
-    /// and draw slot) would draw them. After the flat water, which gave these pixels up.</summary>
-    private static void VkWaterGridDraw(CommandList side, ref VkBound b, in Matrix4x4 vp, int* viewport, float near, float far, BufferId slots)
-    {
-        VkWaterState s = _vkWater;
-        if (!s.GridOn || s.Grid is not { } p) return;
-        int n = (int)s.GridWin.W;
-        for (int i = 0; i < s.GridCount; i++)
-        {
-            int g = s.GridBatch[i];
-            int blendKey = AlloyClasses.Blends(_gCls[g]) ? 1 + Math.Min((int)_gSrc[g], 7) * 8 + Math.Min((int)_gDst[g], 7) : 0;
-            PipelineId pipe = VkWaterGridPipe(p, blendKey);
-            if (pipe.IsNull) continue;
-            if (!VkBindProgram(side, p, vp, viewport, near, far, slots, _gTex[g])) continue;
-            b.Prog = p; b.Tex = _gTex[g];
-            side.SetPipeline(pipe); b.Pipe = pipe;
-            var depth = new DepthState(true, true, WorldDepth.NearerOrEqual);
-            side.SetDepthState(depth); b.Depth = depth;
-            var raster = new RasterState(CullMode.None);
-            side.SetRasterState(raster); b.Raster = raster;
-            b.StateSet = true;
-            // the grid draws no OIT: its object-id slot carries the key this draw stands for
-            var push = new VkBatchPush { DrawBase = _gStart[g], AlphaCut = AlloyClasses.Discard(_gCls[g]), OitGob = s.GridKey[i] };
-            side.PushConstants(0, MemoryMarshal.AsBytes(new ReadOnlySpan<VkBatchPush>(in push)));
-            side.Draw(6 * n * n);
-            Counters._batches++;
-        }
     }
 
     /// <summary>Does a water-class batch occlude overhead rain/snow in the cover map (<c>weather.waterroof</c>)?
@@ -523,11 +443,19 @@ public sealed unsafe partial class AlloyRenderer
     internal static void VkWaterSelfCheck(ExtenderLog log)
     {
         var check = new Checker(log, "AlloyRenderer.VkWaterSelfCheck");
+        check.Expect(RustHost.cxrs_alloy_water_abi_size(0) == (nuint)sizeof(RustAlloyWaterFrame)
+                  && RustHost.cxrs_alloy_water_abi_size(1) == (nuint)sizeof(RustAlloyWaterOut),
+            "the snapshot's frame and answer match cx_alloy::water's");
+        // the frame binds' size is held to Rust's by SkyStage.SelfCheck; these hold the enums to that size
+        check.Expect(sizeof(RustAlloyUboKinds) / sizeof(BufferBinding) == Enum.GetValues<VkUboKind>().Length
+                  && sizeof(RustAlloySsboKinds) / sizeof(BufferBinding) == Enum.GetValues<VkSsboKind>().Length
+                  && sizeof(RustAlloySampledKinds) / sizeof(ImageBinding) == Enum.GetValues<VkSampledKind>().Length
+                  && sizeof(RustAlloyStandIns) / sizeof(ImageBinding) == Enum.GetValues<VkStandInKind>().Length
+                  && (int)VkSampledKind.CustomName == Enum.GetValues<VkSampledKind>().Length - 1,
+            "Rust's bind plan knows every binding kind this enum has (cx_alloy::colour::plan refuses a program that names another)");
         string head = ShaderSource.Get("cx_water_fhead.glsl"), main = ShaderSource.Get("cx_water_fmain.glsl");
         check.Expect(head.Contains("uniform sampler2D uFbColor;") && head.Contains("uniform sampler2D uFbDepth;"),
             "the stage reads the snapshot pair as two 2D samplers");
-        check.Expect(ShaderSource.Get("cx_water_fs.glsl").Contains("uniform sampler2D uWxTrack;"),
-            "the stage carries the footprint field, so the ice slot's snow can show prints");
         check.Expect(main.Contains("texture(uFbColor, uv).rgb") && main.Contains("CxMarchZ(uFbDepth, uNearFar, uv)"),
             "...reading uFbColor linearly and uFbDepth through CxMarchZ with a nearest D32F sampler");
         string conFs = ShaderSource.Get("cx_content_f.glsl");
@@ -554,6 +482,17 @@ public sealed unsafe partial class AlloyRenderer
         check.Expect(VkWaterRouteFor(isContent: false, hostedReady: false, snapshotReady: true, noiseReady: false) == VkWaterRoute.Skip
                   && VkWaterRouteFor(isContent: false, hostedReady: false, snapshotReady: true, noiseReady: true) == VkWaterRoute.StockWater,
             "stock water requires both the snapshot and solid_noise");
+        check.Expect(VkWaterRouteFor(isContent: false, hostedReady: false, snapshotReady: true, noiseReady: true,
+                                     fluidDraws: true, fluidOwned: true) == VkWaterRoute.Fluid,
+            "a water batch the subdivided fluid surface owns is left to it while the surface draws");
+        check.Expect(VkWaterRouteFor(isContent: false, hostedReady: false, snapshotReady: true, noiseReady: true,
+                                     fluidDraws: true, fluidOwned: false) == VkWaterRoute.StockWater,
+            "a water batch the fluid surface does not own (an upright bumpy-shiny pane) still draws stock water in fluid mode");
+        check.Expect(VkWaterRouteFor(isContent: false, hostedReady: false, snapshotReady: true, noiseReady: true,
+                                     fluidDraws: false, fluidOwned: true) == VkWaterRoute.StockWater
+                  && VkWaterRouteFor(isContent: true, hostedReady: true, snapshotReady: true, noiseReady: false,
+                                     fluidDraws: true, fluidOwned: true) == VkWaterRoute.HostedContent,
+            "ownership only matters while the fluid surface draws, and hosted content ignores it");
         check.Expect(!VkWaterContentDepthWrite(Issue.AuroraOne) && VkWaterContentDepthWrite(Issue.AuroraOneMinusSrcAlpha),
             "additive sample_framebuffer 2 content disables depth write while non-additive refraction/volume content writes depth");
         check.Expect(VkWaterShedsCover((byte)AlloyClass.Water, Issue.AuroraOneMinusSrcAlpha)

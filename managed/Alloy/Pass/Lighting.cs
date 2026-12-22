@@ -14,7 +14,7 @@ internal static class Lighting
                                          Daylight, DayLow, DayHigh, Flicker, FlickerSpeed, SsrRough, Relevance, Floor, FullModel;
     internal static readonly Knob<int> Fadeout, ProbeSize, BinCap, SsrDetail, SsrPlanarRes;
     internal static readonly Knob<bool> Probe, ReachFade, HiddenLights, Brdf, Grazing, SpecAa, Ssr, SsrPlanar,
-                                        Deferred, DeferredTiles, DeferredWave, LightRec;
+                                        Deferred, DeferredTiles, DeferredWave, LightRec, TileVolume, BlendVolume, OitFoliage;
 
     static Lighting()
     {
@@ -97,8 +97,18 @@ internal static class Lighting
         // tile's list is one, and its depth bound is the surface's own.</para>
         DeferredTiles = G.Toggle("deferredtiles", "deferredtiles", true, Tier.ChatOnly).AllowServer();
         // On a device whose subgroups offer ballot, 1 has a wave read each light index once and broadcast it, and reduce the
-        // tile's depth slab before one atomic. Chat-only; VkDefPick falls back automatically when wave ops are absent.
+        // tile's depth slab before one atomic. Chat-only; the deferred pick falls back automatically when wave ops are absent.
         DeferredWave = G.Toggle("deferredwave", "deferredwave", true, Tier.ChatOnly).AllowServer();
+        TileVolume = G.Toggle("tilevolume", "Bake steady tile lights", true, Tier.ChatOnly,
+                              help: "Tile lights that hold still are added up once into a 3D map of the area, and each pixel reads the "
+                                  + "map instead of adding every light again. Lights that flicker or change stay live. Same image, faster "
+                                  + "in areas lit by many tiles.").AllowServer();
+        // The A/B for the blended lit stage reading the same volume: 0 has every see-through fragment add each baked
+        // tile light itself again, as it did before the stage read the volume.
+        BlendVolume = G.Toggle("blendvolume", "blendvolume", true, Tier.ChatOnly).AllowServer();
+        // CX-786: light stock-shader soft-alpha foliage once per pixel after OIT material accumulation instead of once
+        // per overlapping leaf layer; 0 restores per-layer forward lighting (LitBlended) for A/B parity comparison.
+        OitFoliage = G.Toggle("oitfoliage", "oitfoliage", true, Tier.ChatOnly).AllowServer();
         // CX-188: the fallback light record's A/B -- allows unfurled ground decals to inherit the deferred pass's
         // surface lighting when the decal fold layer is unavailable; independent blended meshes always walk lights.
         LightRec = G.Toggle("lightrec", "lightrec", true, Tier.ChatOnly).AllowServer();
@@ -158,13 +168,13 @@ internal static class Lighting
         // reverted screen-space shadow mask. The share is light.relevance's own quantity, already computed:
         // continuous in position and in the light set, so a light drifting across the cut fades rather than
         // pops, and it costs three multiplies when it is off.</para>
-        // <para>DEFAULT OFF. It is pop-free and it is cheap, but it is a LOOK change -- the measured saving is
-        // roughly 10-15 of the ~100 scalar ops a light's body costs, and only on the faint tail -- and that is
-        // not a trade to make to the shipped image without a live A/B. `/alloy bench` has the two steps.</para>
-        FullModel = G.Slider("fullmodel", "Full lighting model above", 0f, 0.5f, 0.01f, 0f, tier: Tier.ChatOnly,
+        // <para>Shipped at 0.08: lights below 4% of the pixel's brightest skip specular, near-field core,
+        // source-sized spread and subsurface leak on non-glossy surfaces, fading smoothly over 4%..8%. Glossy
+        // surfaces keep their full specular lobes and mirror taps; set 0 for exact bit-parity benchmarking.</para>
+        FullModel = G.Slider("fullmodel", "Full lighting model above", 0f, 0.5f, 0.01f, 0.08f, tier: Tier.ChatOnly,
                              help: "Lights contributing less than this share of the brightest light at a pixel are drawn with the "
                                  + "plain falloff: no extra punch at the centre, no source-sized highlight, no light bleeding "
-                                 + "through the surface. Cheaper where many lamps overlap. 0 = every light gets everything.").AllowServer();
+                                 + "through the surface, and diffuse-only shading on non-glossy surfaces. Cheaper where many lamps overlap. 0 = every light gets everything.").AllowServer();
         ReachFade = G.Toggle("reachfade", "reachfade", true, Tier.ChatOnly).AllowServer();
     }
 }

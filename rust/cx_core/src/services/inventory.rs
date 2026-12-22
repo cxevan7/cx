@@ -59,6 +59,13 @@ pub const SLOT_MASKS: [u32; SLOT_COUNT] = [
     0x0200, // neck
 ];
 
+/// The head's slot mask; its bit is index 0 of `CNWCCreature::EquippedItems`.
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
+pub const HEAD_SLOT_MASK: u32 = 0x0001;
+
+/// The head's place in `SLOT_MASKS` order.
+pub const HEAD_SLOT_INDEX: usize = 6;
+
 /// Bit positions `log2(SLOT_MASKS[i])` indexing `CNWCCreature::EquippedItems[18]`.
 pub const SLOT_BITS: [usize; SLOT_COUNT] = [12, 13, 11, 7, 4, 10, 0, 1, 2, 8, 5, 3, 6, 9];
 
@@ -174,6 +181,36 @@ pub const WARMUP_ACT_CANCEL: u8 = 3;
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const WARMUP_ACT_CANCEL_AND_CLOSE: u8 = 4;
 
+/// `InvGrabState.phase` discriminants for inventory item drag / one-click grab gestures.
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
+pub const GRAB_PHASE_IDLE: u8 = 0;
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
+pub const GRAB_PHASE_PRESSED: u8 = 1;
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
+pub const GRAB_PHASE_DRAGGING: u8 = 2;
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
+pub const GRAB_PHASE_STICKY: u8 = 3;
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
+pub const GRAB_PHASE_EAT_UP: u8 = 4;
+
+/// Transition outcomes returned by `grab_*` functions.
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
+pub const GRAB_ACT_NONE: u8 = 0;
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
+pub const GRAB_ACT_ARMED: u8 = 1;
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
+pub const GRAB_ACT_CLICK: u8 = 2;
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
+pub const GRAB_ACT_PICK_UP: u8 = 3;
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
+pub const GRAB_ACT_DROP: u8 = 4;
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
+pub const GRAB_ACT_DOUBLE_CLICK: u8 = 5;
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
+pub const GRAB_ACT_CANCEL: u8 = 6;
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
+pub const GRAB_ACT_EAT: u8 = 7;
+
 /// Maximum 9-digit gold amount (`GoldPrompt.MaxDigits == 9`).
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const GOLD_MAX_TYPED: i64 = 999_999_999;
@@ -218,6 +255,11 @@ pub const MSG_DIALOG_CLOSE: u8 = 0x05;
 pub const MSG_BARTER_CLOSE: u8 = 0x04;
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const MSG_BARTER_ACCEPT: u8 = 0x0a;
+
+/// Offset of a `CNWMessage` frame's byte stream: after the marker, major, minor and the `u32` stream end
+/// (`CNWMessage::CreateWriteMessage` starts writing at 7).
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
+pub const MSG_BYTE_STREAM_START: usize = 7;
 
 /// Classification discriminants returned by `classify_inbound_inv_packet`.
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
@@ -348,6 +390,14 @@ pub struct GoldPromptCore {
     pub _pad: [u8; 3],
 }
 
+/// Pure state of an inventory item drag / one-click-grab gesture (`InventoryWindow`).
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub struct InvGrabState {
+    pub phase: u8,
+    pub _pad: [u8; 3],
+}
+
 /// World hit result matching `WorldHit`.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
@@ -378,6 +428,9 @@ pub struct ExWornWarmupState(WornWarmupState);
 
 #[verifier::external_type_specification]
 pub struct ExGoldPromptCore(GoldPromptCore);
+
+#[verifier::external_type_specification]
+pub struct ExInvGrabState(InvGrabState);
 
 /// Spec view of `SLOT_BITS[i]` for `0 <= i < 14`.
 pub open spec fn slot_bit_spec(i: usize) -> usize {
@@ -879,6 +932,29 @@ pub fn first_free_cell(
         p += 1;
     }
     (false, -1, -1)
+}
+
+/// The creature's worn ids without a helmet that was taken off. A confirmed unequip empties every creature slot but
+/// the head, which waits for an appearance update; the server sends none for a helmet hidden when equipped, so the id
+/// would stay for good. The item's own slot field (`head_item_slot`) is reset either way, so it decides.
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(out =>
+    ensures
+        forall|k: int| 0 <= k < EQUIPPED_ITEMS_COUNT ==>
+            out[k] == (if k == 0 && head_item_slot != HEAD_SLOT_MASK {
+                INVALID_OID
+            } else {
+                worn[k]
+            }),
+))]
+pub fn settle_worn_head(
+    worn: [u32; EQUIPPED_ITEMS_COUNT],
+    head_item_slot: u32,
+) -> [u32; EQUIPPED_ITEMS_COUNT] {
+    let mut out = worn;
+    if head_item_slot != HEAD_SLOT_MASK {
+        out[0] = INVALID_OID;
+    }
+    out
 }
 
 /// Resolve each paper-doll slot's displayed item id (`InventoryNative.WornIds`):
@@ -1423,9 +1499,13 @@ pub fn pick_reading_order_item(items: &[InvRect]) -> i32 {
 /// Classify an inbound server-to-player engine packet for inventory synchronization.
 ///
 /// Recognizes:
-/// - `GuiInventory / SelectPanel` (`[b'P', 0x0d, 0x02, page]` with `page < BAG_PAGES`):
-///   the server switched `CNWSPlayerInventoryGUI::m_nSelectedPanel` on its own (e.g. during
-///   `AIActionRepositoryMove`, `AIActionPickUpItem`, or `RunUnequip`).
+/// - `GuiInventory / SelectPanel` with `page < BAG_PAGES`: the server switched
+///   `CNWSPlayerInventoryGUI::m_nSelectedPanel` on its own (e.g. during `AIActionRepositoryMove`,
+///   `AIActionPickUpItem`, or `RunUnequip`). The frame is `CNWMessage`'s: `[b'P', 0x0d, 0x02]`, a
+///   little-endian `u32` end offset of the byte stream (it starts at `MSG_BYTE_STREAM_START`), the byte
+///   stream, then the bit fragments. `SendServerToPlayerInventory_SelectPanel` writes one typed BYTE, so
+///   the stream is the page alone (end 8) or a `WriteType` tag then the page (end 9), and the page is
+///   its last byte either way.
 /// - `Store` (`ConfirmTransaction` `0x03`, `Close` `0x06`), `Dialog` (`Entry` `0x01`,
 ///   `Close` `0x05`), and `Barter` (`CloseBarter` `0x04`, `AcceptTrade` `0x0a`): server-side
 ///   transactions or scripted conversation actions (such as dialog containers) that may create,
@@ -1434,7 +1514,7 @@ pub fn pick_reading_order_item(items: &[InvRect]) -> i32 {
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(res =>
     ensures
         res.0 == INBOUND_INV_NONE || res.0 == INBOUND_INV_SELECT_PANEL || res.0 == INBOUND_INV_EXTERNAL_CHANGE,
-        res.0 == INBOUND_INV_SELECT_PANEL ==> (0 <= res.1 < BAG_PAGES && bytes.len() == 4 && bytes[0] == MSG_FRAME_MARKER && bytes[1] == MSG_MAJOR_GUI_INVENTORY && bytes[2] == MSG_GUI_INV_SELECT_PANEL && bytes[3] as i32 == res.1),
+        res.0 == INBOUND_INV_SELECT_PANEL ==> (0 <= res.1 < BAG_PAGES && bytes.len() > bytes[3] as int && (bytes[3] as int == MSG_BYTE_STREAM_START + 1 || bytes[3] as int == MSG_BYTE_STREAM_START + 2) && bytes[0] == MSG_FRAME_MARKER && bytes[1] == MSG_MAJOR_GUI_INVENTORY && bytes[2] == MSG_GUI_INV_SELECT_PANEL && bytes[bytes[3] as int - 1] as i32 == res.1),
         res.0 != INBOUND_INV_SELECT_PANEL ==> res.1 == -1,
 ))]
 pub fn classify_inbound_inv_packet(bytes: &[u8]) -> (u8, i32) {
@@ -1444,10 +1524,13 @@ pub fn classify_inbound_inv_packet(bytes: &[u8]) -> (u8, i32) {
     let major = bytes[1];
     let minor = bytes[2];
     if major == MSG_MAJOR_GUI_INVENTORY && minor == MSG_GUI_INV_SELECT_PANEL {
-        if bytes.len() == 4 {
-            let page = bytes[3] as i32;
-            if page < BAG_PAGES {
-                return (INBOUND_INV_SELECT_PANEL, page);
+        if bytes.len() > MSG_BYTE_STREAM_START && bytes[4] == 0 && bytes[5] == 0 && bytes[6] == 0 {
+            let end = bytes[3] as usize;
+            if (end == MSG_BYTE_STREAM_START + 1 || end == MSG_BYTE_STREAM_START + 2) && bytes.len() > end {
+                let page = bytes[end - 1] as i32;
+                if page < BAG_PAGES {
+                    return (INBOUND_INV_SELECT_PANEL, page);
+                }
             }
         }
         return (INBOUND_INV_NONE, -1);
@@ -1476,6 +1559,211 @@ pub fn centred_cell(px: f32, size: i32, count: i32) -> i32 {
 #[cfg_attr(verus_keep_ghost, verifier::external)]
 pub fn drop_cell(hit: f32, origin: f32, size: i32, count: i32) -> i32 {
     centred_cell((hit - origin) / 0.01f32, size, count)
+}
+
+/// True when the item grab state machine is currently carrying an item (hold-drag or sticky click-grab).
+#[inline]
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(r =>
+    ensures
+        r == (phase == GRAB_PHASE_DRAGGING || phase == GRAB_PHASE_STICKY),
+))]
+pub const fn grab_is_carrying(phase: u8) -> bool {
+    phase == GRAB_PHASE_DRAGGING || phase == GRAB_PHASE_STICKY
+}
+
+/// True when the item grab state machine is carrying an item via one-click grab (mouse button up).
+#[inline]
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(r =>
+    ensures
+        r == (phase == GRAB_PHASE_STICKY),
+))]
+pub const fn grab_is_sticky(phase: u8) -> bool {
+    phase == GRAB_PHASE_STICKY
+}
+
+/// Handle a left mouse button press in the inventory item grab state machine.
+///
+/// - While sticky-carrying: a double-click (`clicks >= 2`) on the same item returns
+///   `GRAB_ACT_DOUBLE_CLICK` (cancelling the carry so a bag opens or a cast-spell item aims);
+///   any other click returns `GRAB_ACT_DROP`. Both move to `GRAB_PHASE_EAT_UP` so the matching
+///   button release is swallowed cleanly.
+/// - Otherwise: pressing on an item arms `GRAB_PHASE_PRESSED` (`GRAB_ACT_ARMED`); pressing
+///   elsewhere resets to `GRAB_PHASE_IDLE` (`GRAB_ACT_NONE`).
+#[inline]
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(r =>
+    requires
+        old(state).phase <= GRAB_PHASE_EAT_UP,
+    ensures
+        final(state).phase <= GRAB_PHASE_EAT_UP,
+        old(state).phase == GRAB_PHASE_STICKY ==> (
+            final(state).phase == GRAB_PHASE_EAT_UP
+            && r == if same_item && clicks >= 2 { GRAB_ACT_DOUBLE_CLICK } else { GRAB_ACT_DROP }
+        ),
+        (old(state).phase != GRAB_PHASE_STICKY && on_item) ==> (
+            final(state).phase == GRAB_PHASE_PRESSED && r == GRAB_ACT_ARMED
+        ),
+        (old(state).phase != GRAB_PHASE_STICKY && !on_item) ==> (
+            final(state).phase == GRAB_PHASE_IDLE && r == GRAB_ACT_NONE
+        ),
+))]
+pub fn grab_press_left(
+    state: &mut InvGrabState,
+    on_item: bool,
+    same_item: bool,
+    clicks: i32,
+) -> u8 {
+    if state.phase == GRAB_PHASE_STICKY {
+        state.phase = GRAB_PHASE_EAT_UP;
+        if same_item && clicks >= 2 {
+            GRAB_ACT_DOUBLE_CLICK
+        } else {
+            GRAB_ACT_DROP
+        }
+    } else if on_item {
+        state.phase = GRAB_PHASE_PRESSED;
+        GRAB_ACT_ARMED
+    } else {
+        state.phase = GRAB_PHASE_IDLE;
+        GRAB_ACT_NONE
+    }
+}
+
+/// Handle pointer motion in the inventory item grab state machine.
+///
+/// Returns `true` when an item is actively being carried (`GRAB_PHASE_DRAGGING` or `GRAB_PHASE_STICKY`).
+/// A pressed item that crosses drag slop transitions to `GRAB_PHASE_DRAGGING` unless it is ghosted
+/// (in-flight), in which case the press is dropped back to `GRAB_PHASE_IDLE`.
+#[inline]
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(r =>
+    requires
+        old(state).phase <= GRAB_PHASE_EAT_UP,
+    ensures
+        final(state).phase <= GRAB_PHASE_EAT_UP,
+        r == (final(state).phase == GRAB_PHASE_DRAGGING || final(state).phase == GRAB_PHASE_STICKY),
+        (old(state).phase == GRAB_PHASE_PRESSED && crossed_slop && is_ghost) ==> (
+            final(state).phase == GRAB_PHASE_IDLE && !r
+        ),
+        (old(state).phase == GRAB_PHASE_PRESSED && crossed_slop && !is_ghost) ==> (
+            final(state).phase == GRAB_PHASE_DRAGGING && r
+        ),
+        (old(state).phase == GRAB_PHASE_PRESSED && !crossed_slop) ==> (
+            final(state).phase == GRAB_PHASE_PRESSED && !r
+        ),
+        old(state).phase == GRAB_PHASE_STICKY ==> (final(state).phase == GRAB_PHASE_STICKY && r),
+        old(state).phase == GRAB_PHASE_DRAGGING ==> (final(state).phase == GRAB_PHASE_DRAGGING && r),
+))]
+pub fn grab_motion(state: &mut InvGrabState, crossed_slop: bool, is_ghost: bool) -> bool {
+    if state.phase == GRAB_PHASE_PRESSED {
+        if crossed_slop {
+            if is_ghost {
+                state.phase = GRAB_PHASE_IDLE;
+                return false;
+            }
+            state.phase = GRAB_PHASE_DRAGGING;
+            return true;
+        }
+        return false;
+    }
+    grab_is_carrying(state.phase)
+}
+
+/// Handle a left mouse button release in the inventory item grab state machine.
+///
+/// - `GRAB_PHASE_EAT_UP` -> `GRAB_PHASE_IDLE` (`GRAB_ACT_EAT`): swallows release after sticky drop/double-click.
+/// - `GRAB_PHASE_DRAGGING` -> `GRAB_PHASE_IDLE` (`GRAB_ACT_DROP`): finishes a hold-and-drag drop.
+/// - `GRAB_PHASE_PRESSED` -> if `click_grab && can_sticky && !quick_sell_handled`, enters `GRAB_PHASE_STICKY`
+///   (`GRAB_ACT_PICK_UP`); otherwise returns to `GRAB_PHASE_IDLE` (`GRAB_ACT_CLICK`).
+/// - `GRAB_PHASE_STICKY` / `GRAB_PHASE_IDLE` -> unchanged (`GRAB_ACT_NONE`).
+#[inline]
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(r =>
+    requires
+        old(state).phase <= GRAB_PHASE_EAT_UP,
+    ensures
+        final(state).phase <= GRAB_PHASE_EAT_UP,
+        (!click_grab && old(state).phase != GRAB_PHASE_STICKY) ==> final(state).phase != GRAB_PHASE_STICKY,
+        old(state).phase == GRAB_PHASE_EAT_UP ==> (final(state).phase == GRAB_PHASE_IDLE && r == GRAB_ACT_EAT),
+        old(state).phase == GRAB_PHASE_DRAGGING ==> (final(state).phase == GRAB_PHASE_IDLE && r == GRAB_ACT_DROP),
+        (old(state).phase == GRAB_PHASE_PRESSED && !quick_sell_handled && click_grab && can_sticky) ==> (
+            final(state).phase == GRAB_PHASE_STICKY && r == GRAB_ACT_PICK_UP
+        ),
+        (old(state).phase == GRAB_PHASE_PRESSED && (quick_sell_handled || !click_grab || !can_sticky)) ==> (
+            final(state).phase == GRAB_PHASE_IDLE && r == GRAB_ACT_CLICK
+        ),
+        old(state).phase == GRAB_PHASE_STICKY ==> (final(state).phase == GRAB_PHASE_STICKY && r == GRAB_ACT_NONE),
+        old(state).phase == GRAB_PHASE_IDLE ==> (final(state).phase == GRAB_PHASE_IDLE && r == GRAB_ACT_NONE),
+))]
+pub fn grab_release_left(
+    state: &mut InvGrabState,
+    click_grab: bool,
+    can_sticky: bool,
+    quick_sell_handled: bool,
+) -> u8 {
+    if state.phase == GRAB_PHASE_EAT_UP {
+        state.phase = GRAB_PHASE_IDLE;
+        GRAB_ACT_EAT
+    } else if state.phase == GRAB_PHASE_DRAGGING {
+        state.phase = GRAB_PHASE_IDLE;
+        GRAB_ACT_DROP
+    } else if state.phase == GRAB_PHASE_PRESSED {
+        if !quick_sell_handled && click_grab && can_sticky {
+            state.phase = GRAB_PHASE_STICKY;
+            GRAB_ACT_PICK_UP
+        } else {
+            state.phase = GRAB_PHASE_IDLE;
+            GRAB_ACT_CLICK
+        }
+    } else {
+        GRAB_ACT_NONE
+    }
+}
+
+/// Handle a non-left mouse button press (right/middle click): cancels any active press, hold-drag,
+/// or sticky carry (`GRAB_ACT_CANCEL`) and leaves idle / eat-up states untouched (`GRAB_ACT_NONE`).
+#[inline]
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(r =>
+    requires
+        old(state).phase <= GRAB_PHASE_EAT_UP,
+    ensures
+        final(state).phase <= GRAB_PHASE_EAT_UP,
+        (old(state).phase == GRAB_PHASE_PRESSED
+            || old(state).phase == GRAB_PHASE_DRAGGING
+            || old(state).phase == GRAB_PHASE_STICKY) ==> (
+            final(state).phase == GRAB_PHASE_IDLE && r == GRAB_ACT_CANCEL
+        ),
+        (old(state).phase == GRAB_PHASE_IDLE || old(state).phase == GRAB_PHASE_EAT_UP) ==> (
+            final(state).phase == old(state).phase && r == GRAB_ACT_NONE
+        ),
+))]
+pub fn grab_press_other(state: &mut InvGrabState) -> u8 {
+    if state.phase == GRAB_PHASE_PRESSED
+        || state.phase == GRAB_PHASE_DRAGGING
+        || state.phase == GRAB_PHASE_STICKY
+    {
+        state.phase = GRAB_PHASE_IDLE;
+        GRAB_ACT_CANCEL
+    } else {
+        GRAB_ACT_NONE
+    }
+}
+
+/// Cancel any active gesture (Escape, Hide, focus loss, ReadOnly, ClickGrab disabled, item vanished).
+/// Returns `true` iff a press, hold-drag, or sticky carry was active.
+#[inline]
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(r =>
+    requires
+        old(state).phase <= GRAB_PHASE_EAT_UP,
+    ensures
+        final(state).phase == GRAB_PHASE_IDLE,
+        r == (old(state).phase == GRAB_PHASE_PRESSED
+            || old(state).phase == GRAB_PHASE_DRAGGING
+            || old(state).phase == GRAB_PHASE_STICKY),
+))]
+pub fn grab_cancel(state: &mut InvGrabState) -> bool {
+    let active = state.phase == GRAB_PHASE_PRESSED
+        || state.phase == GRAB_PHASE_DRAGGING
+        || state.phase == GRAB_PHASE_STICKY;
+    state.phase = GRAB_PHASE_IDLE;
+    active
 }
 
 #[cfg(test)]
@@ -1539,6 +1827,34 @@ mod tests {
         assert_eq!(out[7], 0x100);
         assert_eq!(out[4], 0x300);
         assert_eq!(out[0], INVALID_OID);
+    }
+
+    #[test]
+    fn a_helmet_taken_off_leaves_the_doll_while_the_creature_still_names_it() {
+        const HELMET: u32 = 0x501;
+        const RING: u32 = 0x502;
+        const TAKEN_OFF: u32 = 0xffff_ffff;
+        let head = HEAD_SLOT_INDEX;
+        let ring = 3;
+        assert_eq!(SLOT_MASKS[head], HEAD_SLOT_MASK);
+        let boxes = [INVALID_OID; SLOT_COUNT];
+        let mut worn = [INVALID_OID; EQUIPPED_ITEMS_COUNT];
+        worn[0] = HELMET;
+        worn[7] = RING;
+
+        let off = resolve_worn_ids(&boxes, &settle_worn_head(worn, TAKEN_OFF));
+        assert_eq!(off[head], INVALID_OID);
+        assert_eq!(off[ring], RING);
+
+        // A container opened first: no box is filled, and the worn helmet still shows.
+        let on = resolve_worn_ids(&boxes, &settle_worn_head(worn, 0x1));
+        assert_eq!(on[head], HELMET);
+        assert_eq!(on[ring], RING);
+
+        // An appearance change took the slot, and the box keeps the helmet.
+        let mut boxed = boxes;
+        boxed[head] = HELMET;
+        assert_eq!(resolve_worn_ids(&boxed, &settle_worn_head(worn, TAKEN_OFF))[head], HELMET);
     }
 
     #[test]
@@ -1642,25 +1958,27 @@ mod tests {
         assert_eq!(classify_inbound_inv_packet(b"P\x0d"), (INBOUND_INV_NONE, -1));
         assert_eq!(classify_inbound_inv_packet(b"X\x0d\x02\x01"), (INBOUND_INV_NONE, -1));
 
-        // Server-forced SelectPanel: exact 4-byte wire frame with page 0..BAG_PAGES-1.
+        // Server-forced SelectPanel as CNWMessage frames it: header, u32 stream end, the page, a fragment byte.
+        let panel = |tail: &[u8]| {
+            let mut v = vec![MSG_FRAME_MARKER, MSG_MAJOR_GUI_INVENTORY, MSG_GUI_INV_SELECT_PANEL];
+            v.extend_from_slice(tail);
+            classify_inbound_inv_packet(&v)
+        };
         for page in 0..BAG_PAGES as u8 {
-            assert_eq!(
-                classify_inbound_inv_packet(&[MSG_FRAME_MARKER, MSG_MAJOR_GUI_INVENTORY, MSG_GUI_INV_SELECT_PANEL, page]),
-                (INBOUND_INV_SELECT_PANEL, page as i32)
-            );
+            assert_eq!(panel(&[8, 0, 0, 0, page, 0x60]), (INBOUND_INV_SELECT_PANEL, page as i32));
+            // ...and with the engine's type tag ahead of the page.
+            assert_eq!(panel(&[9, 0, 0, 0, 3, page, 0x60]), (INBOUND_INV_SELECT_PANEL, page as i32));
         }
-        assert_eq!(
-            classify_inbound_inv_packet(&[MSG_FRAME_MARKER, MSG_MAJOR_GUI_INVENTORY, MSG_GUI_INV_SELECT_PANEL, BAG_PAGES as u8]),
-            (INBOUND_INV_NONE, -1)
-        );
-        assert_eq!(
-            classify_inbound_inv_packet(&[MSG_FRAME_MARKER, MSG_MAJOR_GUI_INVENTORY, MSG_GUI_INV_SELECT_PANEL]),
-            (INBOUND_INV_NONE, -1)
-        );
-        assert_eq!(
-            classify_inbound_inv_packet(&[MSG_FRAME_MARKER, MSG_MAJOR_GUI_INVENTORY, MSG_GUI_INV_SELECT_PANEL, 1, 0]),
-            (INBOUND_INV_NONE, -1)
-        );
+        assert_eq!(panel(&[8, 0, 0, 0, BAG_PAGES as u8, 0x60]), (INBOUND_INV_NONE, -1));
+        // A header alone, the page without its header, a stream end past the frame or off the two shapes.
+        assert_eq!(panel(&[]), (INBOUND_INV_NONE, -1));
+        assert_eq!(panel(&[1]), (INBOUND_INV_NONE, -1));
+        assert_eq!(panel(&[8, 0, 0, 0]), (INBOUND_INV_NONE, -1));
+        assert_eq!(panel(&[8, 0, 0, 0, 1]), (INBOUND_INV_NONE, -1));
+        assert_eq!(panel(&[9, 0, 0, 0, 1, 0x60]), (INBOUND_INV_NONE, -1));
+        assert_eq!(panel(&[7, 0, 0, 0, 1, 0x60]), (INBOUND_INV_NONE, -1));
+        assert_eq!(panel(&[10, 0, 0, 0, 3, 3, 1, 0x60]), (INBOUND_INV_NONE, -1));
+        assert_eq!(panel(&[8, 1, 0, 0, 1, 0x60]), (INBOUND_INV_NONE, -1));
 
         // External mutations: store confirm/close, dialog entry/close, barter accept/close.
         assert_eq!(
@@ -1699,5 +2017,70 @@ mod tests {
             classify_inbound_inv_packet(&[MSG_FRAME_MARKER, MSG_MAJOR_BARTER, 0x02]),
             (INBOUND_INV_NONE, -1)
         );
+    }
+
+    #[test]
+    fn grab_state_machine_supports_hold_drag_and_click_grab() {
+        // ClickGrab off: press + release stays a plain click; press + slop + release drops.
+        let mut st = InvGrabState::default();
+        assert_eq!(grab_press_left(&mut st, true, false, 1), GRAB_ACT_ARMED);
+        assert_eq!(st.phase, GRAB_PHASE_PRESSED);
+        assert!(!grab_motion(&mut st, false, false));
+        assert_eq!(grab_release_left(&mut st, false, true, false), GRAB_ACT_CLICK);
+        assert_eq!(st.phase, GRAB_PHASE_IDLE);
+
+        // Hold-and-drag with ClickGrab on still drops immediately on release.
+        assert_eq!(grab_press_left(&mut st, true, false, 1), GRAB_ACT_ARMED);
+        assert!(grab_motion(&mut st, true, false));
+        assert_eq!(st.phase, GRAB_PHASE_DRAGGING);
+        assert!(grab_is_carrying(st.phase) && !grab_is_sticky(st.phase));
+        assert_eq!(grab_release_left(&mut st, true, true, false), GRAB_ACT_DROP);
+        assert_eq!(st.phase, GRAB_PHASE_IDLE);
+
+        // One-click grab -> move -> second click drops -> release eaten.
+        assert_eq!(grab_press_left(&mut st, true, false, 1), GRAB_ACT_ARMED);
+        assert_eq!(grab_release_left(&mut st, true, true, false), GRAB_ACT_PICK_UP);
+        assert_eq!(st.phase, GRAB_PHASE_STICKY);
+        assert!(grab_is_carrying(st.phase) && grab_is_sticky(st.phase));
+        assert!(grab_motion(&mut st, false, false));
+        assert_eq!(grab_press_left(&mut st, false, false, 1), GRAB_ACT_DROP);
+        assert_eq!(st.phase, GRAB_PHASE_EAT_UP);
+        assert!(!grab_motion(&mut st, true, false));
+        assert_eq!(grab_release_left(&mut st, true, true, false), GRAB_ACT_EAT);
+        assert_eq!(st.phase, GRAB_PHASE_IDLE);
+
+        // Double-click with ClickGrab on: click 1 picks up, click 2 on same item with clicks=2 double-clicks.
+        assert_eq!(grab_press_left(&mut st, true, false, 1), GRAB_ACT_ARMED);
+        assert_eq!(grab_release_left(&mut st, true, true, false), GRAB_ACT_PICK_UP);
+        assert_eq!(grab_press_left(&mut st, true, true, 2), GRAB_ACT_DOUBLE_CLICK);
+        assert_eq!(st.phase, GRAB_PHASE_EAT_UP);
+        assert_eq!(grab_release_left(&mut st, true, true, false), GRAB_ACT_EAT);
+        assert_eq!(st.phase, GRAB_PHASE_IDLE);
+
+        // Quick-sell click suppresses sticky pick-up; ghost/unsticky items do too.
+        assert_eq!(grab_press_left(&mut st, true, false, 1), GRAB_ACT_ARMED);
+        assert_eq!(grab_release_left(&mut st, true, true, true), GRAB_ACT_CLICK);
+        assert_eq!(st.phase, GRAB_PHASE_IDLE);
+        assert_eq!(grab_press_left(&mut st, true, false, 1), GRAB_ACT_ARMED);
+        assert_eq!(grab_release_left(&mut st, true, false, false), GRAB_ACT_CLICK);
+        assert_eq!(st.phase, GRAB_PHASE_IDLE);
+
+        // Ghosted item crossing slop drops back to idle.
+        assert_eq!(grab_press_left(&mut st, true, false, 1), GRAB_ACT_ARMED);
+        assert!(!grab_motion(&mut st, true, true));
+        assert_eq!(st.phase, GRAB_PHASE_IDLE);
+
+        // Right-click or cancel ends sticky carry.
+        assert_eq!(grab_press_left(&mut st, true, false, 1), GRAB_ACT_ARMED);
+        assert_eq!(grab_release_left(&mut st, true, true, false), GRAB_ACT_PICK_UP);
+        assert_eq!(grab_press_other(&mut st), GRAB_ACT_CANCEL);
+        assert_eq!(st.phase, GRAB_PHASE_IDLE);
+        assert_eq!(grab_press_other(&mut st), GRAB_ACT_NONE);
+
+        assert_eq!(grab_press_left(&mut st, true, false, 1), GRAB_ACT_ARMED);
+        assert_eq!(grab_release_left(&mut st, true, true, false), GRAB_ACT_PICK_UP);
+        assert!(grab_cancel(&mut st));
+        assert_eq!(st.phase, GRAB_PHASE_IDLE);
+        assert!(!grab_cancel(&mut st));
     }
 }

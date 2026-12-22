@@ -25,23 +25,25 @@ public sealed unsafe partial class AlloyRenderer
                                             : ContentForwardSets,
         (true, VkPrograms.Id.LitDeferred, _) or (false, _, ContentVariant.Deferred) => GbufSets,
         (true, VkPrograms.Id.LitBlended, _) => BlendedLitSets,
+        (true, VkPrograms.Id.LitOitFoliage, _) => OitFoliageSets,
         (true, VkPrograms.Id.FullbrightGlow or VkPrograms.Id.LitGlow, _) => GlowSets,
         (true, VkPrograms.Id.Depth or VkPrograms.Id.DepthKey, _) => PrepassSets,
         (false, _, ContentVariant.Depth) => ContentDepthSets,
         (true, VkPrograms.Id.DepthFeat, _) => FeatDepthSets,
         (true, VkPrograms.Id.Decal, _) => DecalSets,
-        (true, VkPrograms.Id.HighlightMask, _) => MaskSets,
+        (true, VkPrograms.Id.HighlightMask or VkPrograms.Id.GlowOcclude, _) => MaskSets,
         (true, VkPrograms.Id.Motion, _) => VelocitySets,
         _ => default,
     };
 
     /// <summary>The sets, made once: the switch above runs every frame the hold is up.</summary>
     private static readonly VkTargets[] LitSets =
-        [VkTargets.Colour, VkTargets.ColourDry, VkTargets.ColourRefl, VkTargets.ColourReflDry, VkTargets.Forward, VkTargets.Oit, VkTargets.Cover, VkTargets.Probe],
+        [VkTargets.Colour, VkTargets.ColourDry, VkTargets.ColourRefl, VkTargets.ColourReflDry, VkTargets.Forward, VkTargets.Oit, VkTargets.OitFoliage, VkTargets.Cover, VkTargets.Probe],
         ContentForwardSets = [VkTargets.Forward],
         ContentCoverForwardSets = [VkTargets.Forward, VkTargets.Cover],
         ContentForwardOnlySets = [VkTargets.Colour, VkTargets.ColourDry, VkTargets.ColourRefl, VkTargets.ColourReflDry, VkTargets.Forward, VkTargets.Cover],
-        GbufSets = [VkTargets.Colour, VkTargets.ColourDry, VkTargets.ColourRefl, VkTargets.ColourReflDry], BlendedLitSets = [VkTargets.Oit, VkTargets.Forward],
+        GbufSets = [VkTargets.Colour, VkTargets.ColourDry, VkTargets.ColourRefl, VkTargets.ColourReflDry], BlendedLitSets = [VkTargets.Oit, VkTargets.OitFoliage, VkTargets.Forward],
+        OitFoliageSets = [VkTargets.OitFoliage],
         PrepassSets = [VkTargets.Prepass, VkTargets.OitDepth],
         ContentDepthSets = [VkTargets.Prepass, VkTargets.Mask],
         FeatDepthSets = [VkTargets.Prepass, VkTargets.ForwardDepth, VkTargets.OitDepth], DecalSets = [VkTargets.Decal], MaskSets = [VkTargets.Mask],
@@ -55,11 +57,16 @@ public sealed unsafe partial class AlloyRenderer
         if (!vk.UnderHold) return;
         long since = Stopwatch.GetTimestamp();
         long deadline = since + (long)(VkPrewarmBudgetMs * Stopwatch.Frequency / 1000.0);
-        if (!VkPrewarmMaterials(vk, log, since) || !CasterPass.VkPrewarm(vk, since) || VkPrewarmSpent(since)) return;
+        if (!_capturing && !_planar && _vkc.Dev == vk && !VkPrewarmSpent(since))
+            VkWarmCoverage(vk, log, deadline);
+        if (VkPrewarmSpent(since) || !VkPrewarmMaterials(vk, log, since) || !CasterPass.VkPrewarm(vk, since) || VkPrewarmSpent(since)) return;
         // ponytail: the probe's three stages build in one frame, past the budget on a slow compiler; split it if one stalls
         if (EnvProbe.On) VkProbeEnsure(vk, VkProbeOwner(vk), log);
         if (VkPrewarmSpent(since)) return;
         GuiPassVk.PrewarmWindows(vk, since, log);
+        if (VkPrewarmSpent(since)) return;
+        if (!_capturing && _vkc.Dev == vk && FluidWater.Active && !VkPrewarmSpent(since))
+            VkPrewarmUnderwater(vk, log);
         if (VkPrewarmSpent(since)) return;
         if (!VkWeatherPrewarmStep(vk, deadline, log) || !VkWaterPrewarmStep(vk, deadline, log)
             || !VkGrassPrewarmStep(vk, deadline, log) || !VkPartPrewarmStep(vk, deadline, log))
@@ -125,6 +132,11 @@ public sealed unsafe partial class AlloyRenderer
         if (VkMvEnsure(vk, mv, log) && !VkPrewarmProgram(mv.Prog!, live, since)) return false;
         VkHlState hl = VkHlOwner(vk);
         if (VkHlPrograms(vk, hl, log) && !VkPrewarmProgram(hl.Mask!, live, since)) return false;
+        if (Renderer.GlowHighlight)
+        {
+            VkGlowState glow = VkGlowOwner(vk);
+            if (VkGlowOccluder(vk, glow, log) && !VkPrewarmProgram(glow.Occl!, live, since)) return false;
+        }
         foreach (VkProg? p in s.Content.Values) if (p != null && !VkPrewarmProgram(p, live, since)) return false;
         return true;
     }
@@ -146,7 +158,7 @@ public sealed unsafe partial class AlloyRenderer
             if (!live[f]) continue;
             foreach (VkTargets t in sets)
             {
-                // the coverage pass's sample count is its own, known once it has run
+                // Coverage samples are known once the seed pipeline has been built.
                 if (t == VkTargets.Cover && _vkCover.Samples <= 0) continue;
                 VkPipeline(p, f, t, 0);
                 if (VkPrewarmSpent(since)) return false;

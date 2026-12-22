@@ -25,7 +25,7 @@ Not everything has a custom UI version yet. For now we have a replacers for:
 
 **Sound.** Real 3D positional sound with Steam Audio using HRTF. Reverb is traced from an area's own geometry - a cave will actually echo like a real cave, and walls muffle sound that comes from behind them. Loud soundscapes are much less annoying and grating, and music and ambience crossfade.
 
-**Camera.** Improved camera settings including smoothing, field of view and ability to move the camera's anchor point. You can set up the camera to play like true 3rd person. There's also a new Action Camera inspired by several popular MMO franchises, and a Free Camera mode for screenshots.
+**Camera.** Improved camera settings including smoothing, field of view and ability to move the camera's anchor point. You can set up the camera to play like true 3rd person. There's also a new Action Camera inspired by several popular MMO franchises, and a Photo Mode for screenshots, with a toolset to set the scene's sky.
 
 CX also features various bug and crash fixes. Everything is modular and accessible in the settings panel by typing `/settings` in chat, or by clicking the gear in the lower-left corner of the main menu.
 
@@ -139,7 +139,7 @@ CX writes `cx.log` every time the game runs. Play until the problem happens agai
 
 ## Build from source
 
-On Linux with Nix, `./build.sh` enters the pinned toolchain from `flake.nix` by itself, the same one CI uses:
+On Linux with Nix, `./build.sh` enters the pinned toolchain from `default.nix` (`shell.nix`, pinned in `nix/pins.lock`) by itself, the same one CI uses (there is no `flake.nix`, so Nix never copies the repository into the store):
 
 ```sh
 git clone --recursive https://github.com/nwncxee/cx.git
@@ -149,9 +149,9 @@ cd cx
 ```
 
 Without Nix, install the .NET 10 SDK, rustc 1.95 / cargo, clang 21, gcc 15, ld.lld, zlib, cmake, pkg-config and the
-PipeWire, PulseAudio and ALSA headers yourself. `flake.nix` has the full list.
+PipeWire, PulseAudio and ALSA headers yourself. `default.nix` has the full list.
 
-The Windows build is cross-compiled on Linux with `nix develop .#win -c ./build-win.sh`. That shell
+The Windows build is cross-compiled on Linux with `nix develop -f . win -c ./build-win.sh`. That shell
 downloads the Windows SDK and MSVC libraries from Microsoft, and building it accepts Microsoft's licence. [`ARCHITECTURE.md`](ARCHITECTURE.md) covers the
 architecture and how to add a feature, and [`BUILDING.md`](BUILDING.md) the build in full.
 

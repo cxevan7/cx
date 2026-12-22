@@ -10,7 +10,7 @@ namespace CX.Services.Inventory;
 
 /// <summary>What the player asked the inventory to do; the service turns each into an engine send (or a
 /// <see cref="ServerPolicy"/> route).</summary>
-internal enum InvActKind { Equip, Unequip, Move, Merge, Split, Drop, Use, Radial, Close, Refused, Gold, Take, Put, CloseLoot, Target, Aim, Buy, Refresh }
+internal enum InvActKind { Equip, Unequip, Move, Merge, Split, Drop, Use, Radial, Close, Refused, Gold, Take, Put, CloseLoot, Target, Aim, Buy, Sell, SellMulti, Refresh }
 
 /// <summary>One request out of the window. <see cref="Mask"/>: an equip-slot bitmask (a Drop's source slot, 0 from the
 /// backpack); <see cref="X"/>/<see cref="Y"/>: a cell (global row; <see cref="InventoryWindow.AutoCell"/> when the server
@@ -49,6 +49,9 @@ internal sealed partial class InventoryWindow
     internal const string CannotEquip = "gui_cannotequip";
     /// <summary>Pointer travel before a press becomes a drag (design px).</summary>
     private const float DragSlop = 4f;
+    /// <summary>How long a drag rests on a page tab before the view turns to that page. A drag that only crosses the tab
+    /// strip, as every drag between the grid and a container beside the window does, turns nothing.</summary>
+    private const float TabDwellSec = 0.35f;
     private const int ButtonLeft = 1, ButtonRight = 3;
     /// <summary>The refusal of a drop onto a page the server has not sent yet.</summary>
     private const string Loading = "That page is still loading.";
@@ -81,8 +84,13 @@ internal sealed partial class InventoryWindow
     public Func<uint, string>? TipOf;
     /// <summary>True when a richer card covers item <c>oid</c>, so the plain tooltip stands down.</summary>
     public Func<uint, bool>? SuppressItemTip;
-    /// <summary>Collects other CX window rects at title-drag start for window-to-window snapping.</summary>
-    public Func<(float X, float Y, float W, float H)[]>? GatherSnapRects;
+    /// <summary>True while a merchant store is open (enables quick-sell shortcuts and sell-price tooltips).</summary>
+    public Func<bool> StoreOpen = static () => false;
+    /// <summary>Extra sell-price / shortcut line appended to item tooltips while a merchant store is open.</summary>
+    public Func<uint, string>? StoreTipOf;
+    /// <summary>The title-bar mover (<see cref="NewFrame"/>). Its neighbour snap starts off, so a self-check's window snaps
+    /// to nothing; the service's window turns it on.</summary>
+    public readonly WindowFrame Mover;
     /// <summary>A strref's TLK text, cold (the layout's words). The self-check supplies its own.</summary>
     public Func<uint, string> Word = Native.TlkText;
     /// <summary>TLK strrefs: the quickbar's Inventory; the toolset find dialog's Search, the one entry that means a text
@@ -113,13 +121,21 @@ internal sealed partial class InventoryWindow
     public int PageLimit { get; private set; } = InventoryModel.Pages;
     public bool ReadOnly { get; private set; }
     public bool SearchOn { get; private set; } = true;
-    public bool Dragging => _drag;
-    public bool Moving => _moving;
+    public bool Dragging => _grab.Phase is RustHost.InvGrabDragging or RustHost.InvGrabSticky;
+    /// <summary>True while an item was picked up by a single click (<see cref="ClickGrab"/>) and is following the pointer
+    /// with the button up until the next click places/drops it or Escape/right-click cancels it.</summary>
+    public bool StickyDragging => _grab.Phase == RustHost.InvGrabSticky;
+    public bool Moving => Mover.Placing;
     public string Search { get; private set; } = "";
     public bool SearchFocused { get; private set; }
     /// <summary>A drag held at the top or bottom edge of a scrolled grid scrolls it (<c>inventory.dragscroll</c>); off, only
     /// the wheel moves the view mid-drag.</summary>
     public bool DragScroll { get; set; }
+    /// <summary>Clicking an item once picks it up onto the cursor so a second click places or drops it
+    /// (<c>inventory.clickgrab</c>); holding and dragging still works either way.</summary>
+    public bool ClickGrab { get; set; } = true;
+    /// <summary>Notified when <see cref="StickyDragging"/> (while <see cref="Open"/>) transitions on or off.</summary>
+    internal Action<bool>? StickyChanged;
 
     private float _hDesign, _wDesign = Pad + EquipW + Pad;
     private int _policyEpoch = -1;
@@ -131,32 +147,87 @@ internal sealed partial class InventoryWindow
     private readonly Box[] _slots = new Box[InventoryModel.Slots.Length];
 
     // ---- interaction ----
-    private bool _press, _drag, _moving, _scrolling, _dragFromLoot, _passedRight;
+    private RustInvGrabState _grab;
+    private bool _stickyWas, _scrolling, _dragFromLoot, _passedRight;
     private uint _ownedButtons;
-    private float _pressX, _pressY, _moveDx, _moveDy;
-    private (float X, float Y, float W, float H)[] _snapRects = Array.Empty<(float, float, float, float)>();
+    private float _pressX, _pressY;
+    private int _pressMods;
     private uint _dragOid;
     private int _dragFromSlot = -1, _dragW = 1, _dragH = 1, _grabCx, _grabCy;
     private float _mx = -1f, _my = -1f;
+    private int _tabHover = -1;
+    private long _tabHoverAt;
     private uint _lastClickOid = InventoryModel.Invalid, _hovered = InventoryModel.Invalid;
     private readonly Tooltip _tip = new();
+    private bool _tipHasStore;
     /// <summary>The service's batch for <see cref="DrawTip"/>, kept across frames.</summary>
     internal VertexBatch? TipBatch;
     private readonly HashSet<uint> _dim = new();
     private int _dimEpoch = -1, _dimLootEpoch = -1, _lootEpoch = -1;
     private string _dimFor = "";
 
+    public InventoryWindow() => Mover = NewFrame();
+
+    /// <summary>The mover of the window's origin: a title (or loot title) press moves it at once, with the grid,
+    /// screen-edge and neighbour snap on the window's own size, then <see cref="ClampOnScreen"/> keeps it and the loot
+    /// pane on screen. The alignment grid follows <see cref="InventoryService.Placing"/>, the service's window only.</summary>
+    private WindowFrame NewFrame() => new(() => (X, Y, W, H), (x, y, _, _) => { X = x; Y = y; })
+    {
+        SnapNeighbours = false,
+        SnapOrder = WindowSnap.Order.Inventory,
+        Clamp = false,
+        ShowsGrid = false,
+        Cursor = FrameCursor.None,
+        OnApplied = _ => ClampOnScreen(_vw, _vh),
+    };
+
     // ---- open / layout ----
 
+    private void SyncSticky()
+    {
+        bool s = Open && StickyDragging;
+        if (s == _stickyWas) return;
+        _stickyWas = s;
+        StickyChanged?.Invoke(s);
+    }
+
+    private bool CancelGrab()
+    {
+        bool active = RustHost.InvGrabCancel(ref _grab);
+        SyncSticky();
+        return active;
+    }
+
+    /// <summary>Cancel an active one-click sticky carry without disturbing normal idle state.</summary>
+    internal bool CancelStickyGrab() => StickyDragging && CancelGrab();
+
+    /// <summary>True when a button release belongs to a sticky drop/double-click or a right/other-button sticky cancel.</summary>
+    internal bool NeedsStickyRelease(int button)
+        => (button == ButtonLeft && _grab.Phase == RustHost.InvGrabEatUp)
+        || ((uint)button < 32u && (_ownedButtons & (1u << button)) != 0);
+
     /// <summary>Show the window, first visible page <paramref name="page"/>. Cold.</summary>
-    public void Show(int page = 0) { Open = true; SetPage(page); }
+    public void Show(int page = 0) { Open = true; SetPage(page); SyncSticky(); }
 
     /// <summary>Hide it and drop any gesture in progress.</summary>
     public void Hide()
     {
-        Open = false; _press = _drag = _moving = _scrolling = _lootScrolling = _passedRight = false; _ownedButtons = 0; SearchFocused = false; _tip.Cut();
+        Open = false;
+        CancelGrab();
+        _scrolling = _lootScrolling = _passedRight = false; _ownedButtons = 0; SearchFocused = false; _tip.Cut();
+        Mover.Cancel();
         _takeFrom = _takeOid = InventoryModel.Invalid;
         Hovered(InventoryModel.Invalid);
+    }
+
+    /// <summary>Focus loss (alt-tab, minimise) mid-gesture, whose release never comes: end every gesture as Esc does
+    /// (an item drag drops nothing) and leave the search box as a click away does. A title drag stops where the last
+    /// motion put it; the window stays open.</summary>
+    public void CancelGestures()
+    {
+        CancelGrab();
+        _scrolling = _lootScrolling = _passedRight = false; _ownedButtons = 0; SearchFocused = false;
+        Mover.Cancel();
     }
 
     private void Hovered(uint oid)
@@ -182,6 +253,8 @@ internal sealed partial class InventoryWindow
         SearchOn = search && ServerPolicy.Bool("inventory.search.visible", true);
         TakeAllOn = InventoryKnobs.TakeAll.V && !ReadOnly;
         DragScroll = InventoryKnobs.DragScroll.V;
+        ClickGrab = InventoryKnobs.ClickGrab.V;
+        if (ReadOnly || (!ClickGrab && StickyDragging)) CancelGrab();
         if (!SearchOn) { Search = ""; SearchFocused = false; }
 
         float gridW = Cell * InventoryModel.Cols, gridH = ViewRows * Cell;
@@ -357,6 +430,15 @@ internal sealed partial class InventoryWindow
         }
     }
 
+    /// <summary>Turn to the page whose tab a drag has rested on for <see cref="TabDwellSec"/>; moving to another tab, or
+    /// off the strip, starts the wait again.</summary>
+    private void TabDwellTick(long now)
+    {
+        int over = Dragging && _tabs.On && HitTest(_mx, _my) is { Kind: InvHitKind.Tab } t ? t.Index : -1;
+        if (over != _tabHover) { _tabHover = over; _tabHoverAt = now; return; }
+        if (over >= 0 && over != Page && now - _tabHoverAt >= (long)(TabDwellSec * Stopwatch.Frequency)) SetPage(over);
+    }
+
     /// <summary>Per frame, before the emit: the scrolled view glides toward its target and, with <see cref="DragScroll"/>, runs
     /// while a drag hovers its top or bottom edge; the loot pane's view does the same (<see cref="LootTick"/>). Alloc-free.</summary>
     public void Tick()
@@ -365,7 +447,9 @@ internal sealed partial class InventoryWindow
         float dt = _tickAt == 0 ? 0f : Math.Min(0.1f, (now - _tickAt) / (float)Stopwatch.Frequency);
         _tickAt = now;
         if (!Open) return;
-        if (Targeting()) { _tip.Cut(); Hovered(InventoryModel.Invalid); }
+        if (Targeting()) { _tip.Cut(); Hovered(InventoryModel.Invalid); if (StickyDragging) CancelGrab(); }
+        if (StickyDragging && ((_dragFromLoot && !LootShown) || Info(_dragOid) is var carried && (carried.Oid != _dragOid || carried.Ghost)))
+            CancelGrab();
         if (!Loot.Open) _wornSent = true;
         if (Model.BackpackChanged(out bool equipChanged))
         {
@@ -380,8 +464,9 @@ internal sealed partial class InventoryWindow
         else _lootEpoch = -1;
         TakeAllTick(now);
         LootTick(dt);
+        TabDwellTick(now);
         if (!Scrolled) return;
-        if (DragScroll && _drag && _mx >= Sx(_grid.X0) && _mx < Sx(_grid.X1) && _my >= Sy(_grid.Y0) && _my < Sy(_grid.Y1))
+        if (DragScroll && Dragging && _mx >= Sx(_grid.X0) && _mx < Sx(_grid.X1) && _my >= Sy(_grid.Y0) && _my < Sy(_grid.Y1))
         {
             float edge = Cell * S / 2f;
             int run = _my < Sy(_grid.Y0) + edge ? -1 : _my > Sy(_grid.Y1) - edge ? 1 : 0;
@@ -402,9 +487,9 @@ internal sealed partial class InventoryWindow
     // ---- input ----
 
     /// <summary>A drop released over an open store's item box sells, as the stock box's <c>ProcessItemDrop</c> does with no
-    /// confirm. Backpack items only: which stock drag sources reach that sell for a worn or looted item is not read yet.</summary>
-    internal static bool SellsOn(in InvAction drop, bool overStoreBox)
-        => overStoreBox && drop.Mask == 0 && drop.Other == 0;
+    /// confirm. Backpack items and open player bags (<paramref name="fromItemBag"/>) sell; worn slots stay protected.</summary>
+    internal static bool SellsOn(in InvAction drop, bool overStoreBox, bool fromItemBag = false)
+        => overStoreBox && drop.Mask == 0 && (drop.Other == 0 || fromItemBag);
 
     /// <summary><c>CGuiBarterInvBox::GetGuiObjType</c>'s tag: the player's own side of an open trade.</summary>
     internal const int BarterBoxTag = 0x42617274;   // not-an-offset: 'Bart'
@@ -444,7 +529,41 @@ internal sealed partial class InventoryWindow
     {
         if (!Open) return false;
         _mx = px; _my = py;
-        if (!down) return Release(button, px, py);
+        if (!down) return Release(button, px, py, mods);
+        if (Targeting() && StickyDragging) CancelGrab();
+        if (StickyDragging)
+        {
+            _tip.Cut();
+            if (button != ButtonLeft)
+            {
+                RustHost.InvGrabPressOther(ref _grab);
+                SyncSticky();
+                OwnButton(button);
+                return true;
+            }
+            InvHit sh = HitTest(px, py);
+            uint soid = ItemUnder(sh);
+            byte sact = RustHost.InvGrabPressLeft(
+                ref _grab,
+                onItem: soid != InventoryModel.Invalid,
+                sameItem: soid == _dragOid && soid != InventoryModel.Invalid,
+                clicks: clicks);
+            SyncSticky();
+            if (sact == RustHost.InvGrabActDoubleClick)
+            {
+                _lastClickOid = InventoryModel.Invalid;
+                if (_dragFromLoot) TakeAuto(_dragOid);
+                else if (_dragFromSlot < 0) DoubleClick(_dragOid, px, py);
+                return true;
+            }
+            if (sact == RustHost.InvGrabActDrop)
+            {
+                InvAction? a = Drop(sh, Contains(px, py));
+                if (a is { } act) Act?.Invoke(act);
+                return true;
+            }
+            return true;
+        }
         if (!Contains(px, py)) { if (SearchFocused) SearchFocused = false; return false; }
         _tip.Cut();
         InvHit h = HitTest(px, py);
@@ -465,10 +584,30 @@ internal sealed partial class InventoryWindow
         if (button == ButtonRight)
         {
             OwnButton(button);
-            if (oid != InventoryModel.Invalid) Act?.Invoke(new InvAction(InvActKind.Radial, oid, X: (int)px, Y: (int)py));
+            if (RustHost.InvGrabPressOther(ref _grab) == RustHost.InvGrabActCancel) { SyncSticky(); return true; }
+            if (oid != InventoryModel.Invalid)
+            {
+                byte tradeAct = ClassifyQuickSell(h, oid, rightClick: true, mods);
+                if (tradeAct == RustHost.StoreActRefuseEquipped)
+                {
+                    Act?.Invoke(new InvAction(InvActKind.Refused, oid, Text: "Unequip this item before quick-selling.", Sound: CannotEquip));
+                    return true;
+                }
+                if (tradeAct == RustHost.StoreActSell)
+                {
+                    if (!ReadOnly && !Info(oid).Ghost) Act?.Invoke(new InvAction(InvActKind.Sell, oid));
+                    return true;
+                }
+                if (tradeAct == RustHost.StoreActSellMulti)
+                {
+                    if (!ReadOnly && !Info(oid).Ghost) Act?.Invoke(new InvAction(InvActKind.SellMulti, oid));
+                    return true;
+                }
+                Act?.Invoke(new InvAction(InvActKind.Radial, oid, X: (int)px, Y: (int)py));
+            }
             return true;
         }
-        if (button != ButtonLeft) { OwnButton(button); return true; }
+        if (button != ButtonLeft) { RustHost.InvGrabPressOther(ref _grab); SyncSticky(); OwnButton(button); return true; }
 
         switch (h.Kind)
         {
@@ -490,14 +629,31 @@ internal sealed partial class InventoryWindow
                 return true;
             case InvHitKind.Gold: if (!ReadOnly) { UiSound.PlayButton(); Act?.Invoke(new InvAction(InvActKind.Gold)); } return true;
             case InvHitKind.Title or InvHitKind.LootTitle:
-                _moving = true; _moveDx = px - X; _moveDy = py - Y;
-                _snapRects = Chat.Core.ChatWindow.EdgeThresh > 0 && GatherSnapRects != null
-                    ? GatherSnapRects()
-                    : Array.Empty<(float, float, float, float)>();
+                Mover.Grab(px, py, 0);
                 return true;
         }
         if (oid == InventoryModel.Invalid) return true;
         bool loot = h.Kind == InvHitKind.LootCell;
+
+        if ((mods & (SdlKeymod.Shift | SdlKeymod.Ctrl)) != 0)
+        {
+            byte tradeAct = ClassifyQuickSell(h, oid, rightClick: false, mods);
+            if (tradeAct == RustHost.StoreActRefuseEquipped)
+            {
+                Act?.Invoke(new InvAction(InvActKind.Refused, oid, Text: "Unequip this item before quick-selling.", Sound: CannotEquip));
+                return true;
+            }
+            if (tradeAct == RustHost.StoreActSell)
+            {
+                if (!ReadOnly && !Info(oid).Ghost) Act?.Invoke(new InvAction(InvActKind.Sell, oid));
+                return true;
+            }
+            if (tradeAct == RustHost.StoreActSellMulti)
+            {
+                if (!ReadOnly && !Info(oid).Ghost) Act?.Invoke(new InvAction(InvActKind.SellMulti, oid));
+                return true;
+            }
+        }
 
         if (clicks >= 2 && oid == _lastClickOid)
         {
@@ -519,13 +675,15 @@ internal sealed partial class InventoryWindow
             return true;
         }
 
-        _press = true; _pressX = px; _pressY = py; _dragOid = oid;
+        RustHost.InvGrabPressLeft(ref _grab, onItem: true, sameItem: false, clicks: clicks);
+        _pressX = px; _pressY = py; _pressMods = mods; _dragOid = oid;
         _dragFromLoot = loot;
         _dragFromSlot = h.Kind == InvHitKind.Slot ? h.Index : -1;
         InvItem it = Info(oid);
         _dragW = Math.Max(1, it.W); _dragH = Math.Max(1, it.H);
         if (_dragFromSlot < 0) { _grabCx = h.X - it.X; _grabCy = h.Y - it.Y; }
         else { _grabCx = (_dragW - 1) / 2; _grabCy = (_dragH - 1) / 2; }
+        SyncSticky();
         return true;
     }
 
@@ -535,26 +693,17 @@ internal sealed partial class InventoryWindow
     {
         if (!Open) return false;
         _mx = px; _my = py;
-        if (_moving)
-        {
-            float nx = px - _moveDx, ny = py - _moveDy;
-            Chat.Core.ChatWindow.SnapRect(ref nx, ref ny, W, H);
-            if (Chat.Core.ChatWindow.EdgeThresh > 0 && _snapRects.Length > 0)
-                Chat.Core.ChatWindow.SnapToRects(ref nx, ref ny, W, H, _snapRects);
-            X = nx; Y = ny;
-            ClampOnScreen(_vw, _vh);
-            return true;
-        }
+        if (Mover.Motion(px, py)) return true;   // a title drag: the frame places the window (NewFrame)
         if (_scrolling) { ScrollTo(py); return true; }
         if (_lootScrolling) { LootScrollTo(py); return true; }
-        if (_press && !_drag && (MathF.Abs(px - _pressX) > DragSlop * S || MathF.Abs(py - _pressY) > DragSlop * S))
+        if (_grab.Phase == RustHost.InvGrabPressed
+            && (MathF.Abs(px - _pressX) > DragSlop * S || MathF.Abs(py - _pressY) > DragSlop * S))
         {
-            if (Info(_dragOid).Ghost) _press = false;
-            else _drag = true;
+            RustHost.InvGrabMotion(ref _grab, crossedSlop: true, isGhost: Info(_dragOid).Ghost);
+            SyncSticky();
         }
-        if (_drag)
+        if (Dragging)
         {
-            if (HitTest(px, py) is { Kind: InvHitKind.Tab } t && t.Index != Page) SetPage(t.Index);
             return Contains(px, py);   // outside, the engine hovers as usual: the quickbar button and world object light up
         }
         if (!Contains(px, py)) { _tip.Leave(); Hovered(InventoryModel.Invalid); return false; }
@@ -588,13 +737,13 @@ internal sealed partial class InventoryWindow
         if (key == KeyEscape && Targeting() && !SearchFocused) return false;
         if (key == KeyEscape)
         {
-            if (_drag || _press) { _drag = _press = false; return true; }
+            if (CancelGrab()) return true;
             if (SearchFocused) { SearchFocused = false; return true; }
-            if (LootShown) { Act?.Invoke(new InvAction(InvActKind.CloseLoot, Other: Loot.Oid)); return true; }
+            if (LootShown && InventoryKnobs.EscClosesContainerFirst.V) { Act?.Invoke(new InvAction(InvActKind.CloseLoot, Other: Loot.Oid)); return true; }
             Act?.Invoke(new InvAction(InvActKind.Close));
             return true;
         }
-        if (key == KeyF && (mods & SdlKeymod.Ctrl) != 0 && SearchOn && _search.On) { SearchFocused = true; return true; }
+        if (!Dragging && key == KeyF && (mods & SdlKeymod.Ctrl) != 0 && SearchOn && _search.On) { SearchFocused = true; return true; }
         if (SearchFocused)
         {
             if (key == KeyReturn) SearchFocused = false;
@@ -617,7 +766,27 @@ internal sealed partial class InventoryWindow
         if ((uint)button < 32u) _ownedButtons |= 1u << button;
     }
 
-    private bool Release(int button, float px, float py)
+    private bool TryQuickSellClick(float px, float py, int effMods)
+    {
+        if (!StoreOpen() || Store.StoreKnobs.QuickSellMode != RustHost.QuickSellClick) return false;
+        InvHit rh = HitTest(px, py);
+        uint roid = ItemUnder(rh);
+        if (roid != _dragOid || roid == InventoryModel.Invalid) return false;
+        byte tradeAct = ClassifyQuickSell(rh, roid, rightClick: false, effMods);
+        if (tradeAct == RustHost.StoreActRefuseEquipped)
+        {
+            Act?.Invoke(new InvAction(InvActKind.Refused, roid, Text: "Unequip this item before quick-selling.", Sound: CannotEquip));
+            return true;
+        }
+        if (tradeAct == RustHost.StoreActSell && !ReadOnly && !Info(roid).Ghost)
+        {
+            Act?.Invoke(new InvAction(InvActKind.Sell, roid));
+            return true;
+        }
+        return false;
+    }
+
+    private bool Release(int button, float px, float py, int mods)
     {
         if (button == ButtonRight && _passedRight) { _passedRight = false; return false; }
         if (button != ButtonLeft)
@@ -627,16 +796,33 @@ internal sealed partial class InventoryWindow
             _ownedButtons &= ~bit;
             return true;
         }
-        if (_moving) { _moving = false; return true; }
+        if (Mover.Active) { Mover.Release(px, py); return true; }
         if (_scrolling) { _scrolling = false; return true; }
         if (_lootScrolling) { _lootScrolling = false; return true; }
-        if (!_press) return StoreRelease(px, py);
-        bool wasDrag = _drag;
-        _press = _drag = false;
-        if (!wasDrag) { _lastClickOid = _dragOid; return true; }
-        InvAction? a = Drop(HitTest(px, py), Contains(px, py));
-        if (a is { } act) Act?.Invoke(act);
-        return true;
+        int effMods = _pressMods | mods;
+        _pressMods = 0;
+        if (_grab.Phase == RustHost.InvGrabPressed)
+        {
+            _lastClickOid = _dragOid;
+            bool quickSellHandled = TryQuickSellClick(px, py, effMods);
+            InvItem cur = Info(_dragOid);
+            bool canSticky = !ReadOnly && cur.Oid == _dragOid && !cur.Ghost;
+            byte ract = RustHost.InvGrabReleaseLeft(ref _grab, ClickGrab, canSticky, quickSellHandled);
+            SyncSticky();
+            if (ract == RustHost.InvGrabActPickUp) _tip.Cut();
+            return true;
+        }
+        byte act = RustHost.InvGrabReleaseLeft(ref _grab, ClickGrab, canSticky: false, quickSellHandled: false);
+        SyncSticky();
+        if (act == RustHost.InvGrabActEat) return true;
+        if (act == RustHost.InvGrabActDrop)
+        {
+            InvAction? a = Drop(HitTest(px, py), Contains(px, py));
+            if (a is { } dropAct) Act?.Invoke(dropAct);
+            return true;
+        }
+        if (StickyDragging) return false;
+        return StoreRelease(px, py);
     }
 
     /// <summary>A release with no press of the window's own: over the window during the engine's store drag, a Buy at the
@@ -688,8 +874,12 @@ internal sealed partial class InventoryWindow
             bool other = under >= 0 && below.Oid != oid;
             if (other && Mergeable(below, it)) return new InvAction(InvActKind.Merge, below.Oid, Other: oid);
             if (Model.Blank(y / InventoryModel.Rows)) return new InvAction(InvActKind.Refused, oid, Text: describe ? Loading : "");
-            if (other && below.Container && !it.Container && below.Oid != Loot.Oid)
+            if (other && below.Container && !it.Container)
+            {
+                if (_dragFromLoot && below.Oid == Loot.Oid)
+                    return new InvAction(InvActKind.Refused, oid, Text: describe ? "Already in that container." : "");
                 return new InvAction(_dragFromSlot >= 0 ? InvActKind.Unequip : InvActKind.Put, oid, X: AutoCell, Y: AutoCell, Other: below.Oid);
+            }
             if (!Model.Fits(x, y, _dragW, _dragH, oid, PageLimit))
                 return inBag ? new InvAction(InvActKind.Refused, oid, Text: describe ? "No room there." : "")
                              : new InvAction(toBag, oid, X: AutoCell, Y: AutoCell, Other: from);
@@ -760,6 +950,27 @@ internal sealed partial class InventoryWindow
         return true;
     }
 
+    private byte ClassifyQuickSell(InvHit h, uint oid, bool rightClick, int mods)
+    {
+        if (oid == InventoryModel.Invalid) return RustHost.StoreActNone;
+        bool isEquipped = h.Kind == InvHitKind.Slot;
+        if (!isEquipped && h.Kind != InvHitKind.Cell && !(h.Kind == InvHitKind.LootCell && Loot.IsItem))
+            return RustHost.StoreActNone;
+        bool isContainer = !isEquipped && Info(oid).Container;
+        return RustHost.StoreClassifyInvClick(
+            Store.StoreKnobs.Enabled.V,
+            StoreOpen(),
+            Store.StoreKnobs.QuickSellMode,
+            Store.StoreKnobs.MultiSell.V,
+            Store.StoreKnobs.GuardEquipped.V,
+            isEquipped,
+            isContainer,
+            rightClick,
+            (mods & SdlKeymod.Shift) != 0,
+            (mods & SdlKeymod.Ctrl) != 0,
+            (mods & (SdlKeymod.LAlt | SdlKeymod.RAlt)) != 0);
+    }
+
     /// <summary>The item under a hit, from the backpack, a slot or the loot.</summary>
     private uint ItemUnder(InvHit h)
     {
@@ -784,7 +995,7 @@ internal sealed partial class InventoryWindow
     public bool TryGetHoveredItem(float px, float py, out uint oid, out float x, out float y, out float w, out float h)
     {
         oid = InventoryModel.Invalid; x = y = w = h = 0f;
-        if (!Open || _drag || _moving || _scrolling || _lootScrolling || Targeting() || EngineDragging() || !Contains(px, py))
+        if (!Open || Dragging || Mover.Active || _scrolling || _lootScrolling || Targeting() || EngineDragging() || !Contains(px, py))
             return false;
         InvHit hit = HitTest(px, py);
         if (hit.Kind == InvHitKind.Cell && Model.ItemAt(hit.X, hit.Y) is int i and >= 0)
@@ -831,14 +1042,22 @@ internal sealed partial class InventoryWindow
         if (Targeting()) { _tip.Cut(); Hovered(InventoryModel.Invalid); return; }
         InvHit h = HitTest(px, py);
         uint oid = ItemUnder(h);
-        Hovered(h.Kind is InvHitKind.Cell or InvHitKind.Slot ? oid : InventoryModel.Invalid);
+        bool playerOwnedHit = h.Kind is InvHitKind.Cell or InvHitKind.Slot || (h.Kind == InvHitKind.LootCell && Loot.IsItem);
+        Hovered(playerOwnedHit ? oid : InventoryModel.Invalid);
         if (oid != InventoryModel.Invalid)
         {
             if (SuppressItemTip != null && SuppressItemTip(oid)) { _tip.Cut(); return; }
-            if (_tip.Key is uint k && k == oid) return;
+            bool showStore = playerOwnedHit && StoreOpen() && Store.StoreKnobs.Tooltips.V && StoreTipOf != null;
+            if (_tip.Key is uint k && k == oid && _tipHasStore == showStore) return;
+            _tipHasStore = showStore;
             InvItem it = Info(oid);
             string raw = (TipOf ?? NameOf)?.Invoke(oid) ?? "";
             string text = InsertStack(ColorTokens.DecodeEngineText(raw), it.Stack);
+            if (showStore)
+            {
+                string extra = StoreTipOf!(oid);
+                if (extra.Length > 0) text = text.Length > 0 ? $"{text}\n{extra}" : extra;
+            }
             _tip.Hover(oid, text, px, py, py + 16f * S);
             return;
         }
@@ -870,7 +1089,7 @@ internal sealed partial class InventoryWindow
     {
         Touch(a);
         if (a.Kind is not (InvActKind.Move or InvActKind.Unequip or InvActKind.Equip or InvActKind.Merge or InvActKind.Split
-                           or InvActKind.Drop or InvActKind.Take or InvActKind.Put)) return;
+                           or InvActKind.Drop or InvActKind.Take or InvActKind.Put or InvActKind.Sell)) return;
         uint oid = a.Kind == InvActKind.Merge ? a.Other : a.Oid;
         InvItem it = Info(oid);
         if (a.Kind == InvActKind.Equip && it.Unusable) return;
@@ -898,7 +1117,7 @@ internal sealed partial class InventoryWindow
         {
             case InvActKind.Move or InvActKind.Unequip or InvActKind.Take or InvActKind.Put when a.X == AutoCell:
                 TouchAt(a.Oid); Model.Stale(now);
-                if (a.Kind is InvActKind.Take or InvActKind.Put) Loot.Stale(now);
+                if (a.Kind is InvActKind.Take or InvActKind.Put || (Loot.Open && a.Other == Loot.Oid)) Loot.Stale(now);
                 return;
             case InvActKind.Buy when a.X == AutoCell: Model.Stale(now); return;
             case InvActKind.Buy: Model.Touch(a.Y / InventoryModel.Rows); Model.Stale(now); return;
@@ -908,6 +1127,10 @@ internal sealed partial class InventoryWindow
             case InvActKind.Split or InvActKind.Merge or InvActKind.Use or InvActKind.Radial or InvActKind.Aim or InvActKind.Target:
                 TouchAt(a.Oid); Model.Stale(now); return;
             case InvActKind.Drop: TouchAt(a.Oid); Model.Stale(now); return;
+            case InvActKind.Sell:
+                TouchAt(a.Oid); Model.Stale(now);
+                if (Loot.Open) Loot.Stale(now);
+                return;
         }
     }
 

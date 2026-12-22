@@ -56,6 +56,23 @@ internal static unsafe partial class GrassField
     internal const long VkRecordBytes = (long)RecordCap * InstFloats * sizeof(float);
     internal const int VkPushRes = PushRes;
 
+    /// <summary>Area-edge scatter epoch bumped by <see cref="Forget"/> so Vulkan can drop idle grass record buffers.</summary>
+    internal static long VkEpoch => _scatter.Epoch;
+
+    /// <summary>Upper-bound output bytes the last <see cref="StageVk"/> plan can write to the scatter record buffer.</summary>
+    internal static long VkRecordBytesNeeded(in VkFrame f)
+    {
+        long records = (long)f.BladeNear + f.BladeFar;
+        if (f.Slots > 0)
+        {
+            int last = f.Slots - 1;
+            int mat = _slotMat[last];
+            ReadOnlySpan<Vector4> row = MemoryMarshal.Cast<float, Vector4>(_matTable.AsSpan(mat * MatVec4 * 4, MatVec4 * 4));
+            records = Math.Max(records, (long)_slotBase[last] + (long)row[1].Z);
+        }
+        return records * InstFloats * sizeof(float);
+    }
+
     /// <summary>The Vulkan pass draws grass: switched on, the player's option on, not stood down. Off, it builds nothing.</summary>
     internal static bool VkOn => !_off && Grass.Enabled.V && !_down.Failed && !_binBucket.IsNull && *_grassEnabled != 0;
 
@@ -287,6 +304,13 @@ internal static unsafe partial class GrassField
             foreach (bool motion in (ReadOnlySpan<bool>)[false, true])
                 unlit &= VkDepthTexts(k, motion, null)?.Vs.Contains("#define CX_GRASS_UNLIT 1\n") == true;
         check.Expect(unlit, "every depth and velocity variant's vertex stage takes the unlit define");
+        // A blade past uShade is still sun-shadowed: its root asks once in the vertex stage, and the fragment
+        // stage falls back to that answer instead of to "lit" (which left a far field bright on shadowed ground).
+        const string rootAsk = "    if (dist > CX_GRASS_SHADE_LO * uShade)\n        vSun = CxSunShadow(";
+        const string farRead = "vSun, CxGrassRootShade(vDist)) : vSun;";
+        check.Expect(GrassVmain.Contains(rootAsk) && BladeVmain.Contains(rootAsk)
+                  && GrassFsMain.Contains(farRead) && ShaderSource.Get("cx_gblade_fmain.glsl").Contains(farRead),
+            "both grass paths shadow a blade past the shading distance from its root");
         log.Info(check.Ok ? "GrassField.VkSelfCheck: passed" : "GrassField.VkSelfCheck: FAILED");
     }
 }

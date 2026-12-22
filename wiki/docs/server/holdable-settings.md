@@ -8,9 +8,9 @@ In-game, `/knobs` prints every key with its type, `[restart]` status, and allowe
 
 Servers can lock or override almost any **live** setting in **Graphics**, **Interface**, or **Controls**:
 
-- **Graphics:** volumetric fog (`vfog.*`), air & ground mist (`air.*`), fog (`fog.*`), grass (`grass.*`), live weather settings (`weather.*`), shadows (`shadow.*`), lighting (`light.*`), post-processing (`post.*`), 3D color LUTs (`lut.*`, `lut.area.<area_resref>`), ambient occlusion (`ao.*`), depth of field (`dof.*`), particles (`particles.*`), water (`water.*`), animations (`anim.*`), selection highlight & invisibility thickness (`alloy.highlight`, `alloy.ghost`, `alloy.lod`, etc.), and out-of-sight silhouettes (`silhouette.enabled`).
-- **Interface:** look, palette, fonts, and tooltips (`ui.look`, `ui.palette`, `ui.typeface`, `ui.weight`, `ui.style`, `ui.stocktips`, `ui.tipdelay`, `ui.tipfadein`, `ui.tipfadeout`, `<group>.typeface` / `weight` / `style`), inventory (`inventory.*`), spellbook (`spellbook.*`), area map & minimap (`map.*`), dialog (`dialog.*`), chat/snippets (`chat.*`, `snippets.*`), quickbar (`quickbar.*`), nameplates (`nameplate.*`), combat text (`combattext.*`), radial menu (`radial.*`), FPS readout (`fps.*`), NUI (`nui.*`), plus component policy keys (`*.skin.*`, `map.marker.*`, `map.overlay`, `map.ping`, `map.time`, `daynight.server`).
-- **Controls:** server hotkeys (`hotkeys.enabled=0` only — see below), free camera (`free.enabled=0` / `free.*`), Interact (`interact.*`), Tab-target (`tabtarget.*`), camera modes (`chase.*`, `topdown.*`, `driving.*`), and `actioncam.*`.
+- **Graphics:** volumetric fog (`vfog.*`), air & ground mist (`air.*`), fog (`fog.*`), grass (`grass.*`), live weather settings (`weather.*`), shadows (`shadow.*`), lighting (`light.*`), post-processing (`post.*`), 3D color LUTs (`lut.*`, `lut.area.<area_resref>`), ambient occlusion (`ao.*`), depth of field (`dof.*`), particles (`particles.*`), water (`water.*`), animations (`anim.*`), model detail (`lod.*`), selection highlight (`alloy.highlight`: `glow`, `outline`, `outlineonly` or `mixed`) & invisibility thickness (`alloy.ghost`), level of detail (`alloy.lod`, etc.), and out-of-sight silhouettes (`silhouette.enabled`).
+- **Interface:** look, palette, fonts, and tooltips (`ui.look`, `ui.palette`, `ui.typeface`, `ui.weight`, `ui.style`, `ui.stocktips`, `ui.tipdelay`, `ui.tipfadein`, `ui.tipfadeout`, `<group>.typeface` / `weight` / `style`), inventory (`inventory.*`), spellbook (`spellbook.*`), area map & minimap (`map.*`), dialog (`dialog.*`), chat/snippets (`chat.*`, `snippets.*`), quickbar (`quickbar.*`), action queue (`actionqueue.*`) and effects list (`activeeffects.*`) except their session-only `preview`, nameplates (`nameplate.*`), combat text (`combattext.*`), radial menu (`radial.*`), FPS readout (`fps.*`), NUI (`nui.*`), plus component policy keys (`*.skin.*`, `map.marker.*`, `map.overlay`, `map.ping`, `map.time`, `daynight.server`).
+- **Controls:** server hotkeys (`hotkeys.enabled=0` only — see below), photo mode (`photo.enabled=0` / `photo.*`; the old `free.*` keys still work and hold the same settings), Interact (`interact.*`), Tab-target (`tabtarget.*`), camera modes (`chase.*`, `topdown.*`, `driving.*`), and `actioncam.*`.
 
 ## What stays the player's own
 
@@ -18,7 +18,7 @@ Servers cannot override:
 
 - **General** and **Audio** settings (`general.*`, `sound.*`).
 - **Restart-only (`[restart]`)** settings, hardware quality ladders (`quality.*`, `mdl.*`, `models.*`, `dbtiles.*`), saved window coordinates/state (`*.x`, `*.y`, `*.placed`), and local diagnostic keys (`nui.cardfile`, `ui.customname`, `hotkeys.keydiag`, etc.).
-- **Forcing hotkeys or map exploration assists on:** A server can turn `hotkeys.enabled` and exploration-assist map knobs (`map.minimap`, `map.coords`, `map.transitions`, `map.trail`, `map.clickwalk`) **off (`0`)** or release them, never force them on against a player's preference. `map.lock`, `map.clickthrough`, and `map.minimapkey` stay strictly the player's own.
+- **Forcing hotkeys or map exploration assists on:** A server can turn `hotkeys.enabled` and exploration-assist map knobs (`map.minimap`, `map.coords`, `map.trail`, `map.clickwalk`) **off (`0`)** or release them, never force them on against a player's preference. `map.lock`, `map.clickthrough`, and `map.minimapkey` stay strictly the player's own.
 
 ## Volumetric fog (`vfog.*`)
 
@@ -36,7 +36,9 @@ Servers cannot override:
 | `vfog.noise` | float `0`–`1` | `0.6` | Patchiness of fog density |
 | `vfog.noisesize` | float `2`–`64` | `16` | Patch scale (`m`) |
 | `vfog.wind` | float `0`–`8` | `1.5` | Drift speed along area wind (`m/s`) |
-| `vfog.top` | float `2`–`100` | `15` | Top height above camera where fog thins into sky (`m`) |
+| `vfog.top` | float `2`–`100` | `15` | Height above the player's feet where fog starts thinning into sky (`m`); areas with fog ending past 60 m raise it automatically |
+| `vfog.aerial` | float `0`–`1` | `0.5` | Thin distance haze above the fog bank that fades hills, treetops and the low sky |
+| `vfog.farview` | float `0`–`1000` | `300` | Distance (`m`) out to which things rising above the fog bank stay drawn; `0` cuts at the fog's end |
 | `vfog.temporal` | float `0`–`0.98` | `0.9` | Temporal smoothing blend factor |
 | `vfog.lightshadows` | bool (`0` / `1`) | `1` | Lamp shadow casting through volumetric fog |
 | `vfog.quality` | `low` / `medium` / `high` / `ultra` | `medium` | Grid resolution (usually best left to the player's hardware) |
@@ -65,8 +67,9 @@ Servers cannot override:
 | `water.caustics` | float `0`–`2` | `1.0` | Underwater refracted caustic brightness (`0` = off) |
 | `water.foam` | float `0`–`2` | `1.0` | Shore, obstacle, wake, river, and breaking-wave foam intensity (`0` = off) |
 | `water.clarity` | float `0.2`–`3` | `1.0` | Water clarity / light absorption depth (`0.2` murky, `3.0` crystal clear) |
+| `water.area` | string (resref) | `""` | Optional template area resref for instanced areas (`CreateArea`/`CopyArea`) so they inherit `cx_water.2da` rows |
 
-See [Fluid Simulation](../assets/fluid-simulation.md) for opt-in `.mtr` river flow parameters (`cx_fluid_*` and `texture12`).
+See [Fluid Simulation](../assets/fluid-simulation.md) for `cx_water.2da` per-body overrides, `placeables.2da` (`CxBuoyancy`), per-instance `CxBuoyancy`, and `.mtr` fallback flow parameters (`cx_fluid_*`, `texture12`).
 
 ## Color grading LUTs (`lut.*`)
 
@@ -88,6 +91,18 @@ Servers can also ship a static `cx_lut.2da` table (`Area`, `Lut`, optional `Stre
 | `ui.tipdelay` | float `0`–`2` | `0.45` | Seconds the pointer rests on an element before a CX tooltip shows |
 | `ui.tipfadein` | float `0`–`1` | `0.12` | Seconds a CX tooltip takes to fade in (`0` is instant) |
 | `ui.tipfadeout` | float `0`–`1` | `0.15` | Seconds a CX tooltip takes to fade out after the pointer leaves (`0` is instant) |
+
+## Single-player area variables and Moonglow plugin
+
+In single-player or locally hosted modules, an area's `.git` `VarTable` can hold settings directly as local variables named `cx.<knob key>` (the prefix is case-insensitive):
+
+- **Types:** switches are `int` (`0` / `1`), dials are `float` (or `int`), and choices are `string`.
+- **Common examples:** `cx.fog.enabled`, `cx.fog.extintensity` / `intintensity`, `cx.fog.extdensity` / `intdensity` (`0`–`3`), `cx.vfog.*`, `cx.air.*`, `cx.lut.name`, `cx.lut.strength`, and `cx.lut.fade`.
+- **Whole-group rule:** naming any key of a group holds the whole group while the player is in that area — the master switch is held on unless named, and unnamed dials are held at their defaults. Quality presets (`vfog.quality`, `air.quality`) stay unlocked unless named.
+- **Load-time snapshot:** CX reads variables from the `.git` when the area loads; script calls like `SetLocalFloat` at runtime do not reach the client. Invalid or unholdable variables appear under `refused:` in `/policy`.
+- **Single-player only:** remote multiplayer clients never receive area local variables. On multiplayer servers, send holds via `cx_policy` or `PolicySet` on area entry instead.
+
+**Moonglow Toolset plugin:** `moonglow/nwncx/` in the repository adds **Plugins → NWNCX:EE Area Settings...** (for Enhanced fog `cx.fog.*` and Volumetric fog `cx.vfog.*`) and a **Build → Verify Module** check. Install it by copying `moonglow/nwncx/` to `~/.local/share/moonglow/plugins/` (Linux) or `%APPDATA%\Moonglow\plugins\` (Windows), or pack it with `mg plugin pack`.
 
 ## Component properties
 

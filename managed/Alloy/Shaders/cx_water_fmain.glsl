@@ -232,17 +232,9 @@ float CxWaterBodyShadow(float tr)
 
 // cx.shader slot "water": the open-water look terms a plugin may add over the stock port (each a no-op by default)
 #include "cx_plug_water.glsl"
-// cx.shader slot "wake": a plugin's surface simulation (rings, wakes, crest foam); the default adds nothing
-#include "cx_plug_wake.glsl"
 
 void main()
 {
-    // the moving grid and the flat water split each pixel between them; neither draws the other's
-#ifdef CX_WATER_GRID
-    if (!CxGridOwns(vWorld.xy)) discard;
-#else
-    if (CxGridOwns(vWorld.xy)) discard;
-#endif
     CxDraw d = uDraw[vDraw];
     // /alloy viz 4 is the coverage view: cyan is Alloy lit and magenta owned-fullbright, so
     // water takes BLUE.
@@ -309,19 +301,12 @@ void main()
     int waveIter = vDepth > 25.0 ? 2 : CX_WAVE_ITERATIONS;
     vec3 N = CxWaterNormal(vWaterSurfaceCoords, fMainWaveNoise0, fLastMainWave, vLastShiftedPos, dispConverged, waveIter);
     N = CxPlugWaterNormal(N, vWaterSurfaceCoords.xy, fTick, vSurfaceNormalWorld);
-    float fWakeFoam = 0.0;
-    N = CxPlugWakeNormal(N, vWaterSurfaceCoords.xy, vSurfaceNormalWorld, fWakeFoam);
     // rain rings the surface too (weather.splash), on a level one; the same world-sized rings the puddles carry
     float fSplashFade = 0.0;
     if (uSplash > 0.0 && vSurfaceNormalWorld.z > 0.9)
         N = normalize(N + vec3(CxWeatherRipple(vWaterSurfaceCoords.xy, uSplash, CxWeatherImpactPx(vWorld, V), fSplashFade), 0.0));
     // cx_plug_ice: x ice, y frost over the water's thickness; ice stills the waves
-#ifdef CX_WATER_GRID
-    // ice forms on the water's rest depth: a passing trough must not freeze the shallows
-    vec2 fIce = CxPlugIceCover(vWorld, max(fDepthOffset + CxWaterSurf(vWorld.xy).r - vWorld.z, 0.0));
-#else
     vec2 fIce = CxPlugIceCover(vWorld, fDepthOffset);
-#endif
     if (fIce.x > 0.0) N = normalize(mix(N, vSurfaceNormalWorld, fIce.x));
     vec3 vFragmentNormal = normalize(mat3(uView) * N);
 
@@ -450,7 +435,6 @@ void main()
         CxBorderWaterTerms(vWorld, wDim, wHaze);
         lit = CxBorderHaze(lit * wDim, wHaze);
     }
-    if (uCapture == 0 && fWakeFoam > 0.0) lit = CxPlugWakeFoam(lit, fWakeFoam, fIce.x, uAreaAmbient + DiffuseLight);
 
     // #129's term views, kept: water composites four things that can each be wrong on their own and
     // look identical in the sum. 9 = what is seen THROUGH the surface, 10 = the reflection,

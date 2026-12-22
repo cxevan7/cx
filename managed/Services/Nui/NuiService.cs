@@ -46,7 +46,7 @@ public sealed unsafe class NuiService : IExtenderService
     {
         _s.Log = log;
         UiCategory.Declare();
-        _ = (NuiKnobs.Enabled, NuiKnobs.Cull);
+        _ = (NuiKnobs.Enabled, NuiKnobs.Cull, NuiKnobs.Loader);
         NuiKnobs.G.Status = Status;
         SelfCheckGuard.Run("NuiService", log, () =>
         {
@@ -83,6 +83,7 @@ public sealed unsafe class NuiService : IExtenderService
         NuiColorHooks.Init(log, hooks);
         CxWindows.Init(log, hooks);
         NuiHitTest.Init(log, hooks);
+        NuiWindowPlace.Init(log, hooks);
         NuiHapticsService.Init(log, hooks);
         RustHost.NuiWidgetInit(hooks, (nuint)(delegate* unmanaged[Cdecl]<byte*, nuint, void>)&OnFailNotice);
     }
@@ -101,6 +102,10 @@ public sealed unsafe class NuiService : IExtenderService
         string s = !hooked
             ? "Off-screen skip is not hooked (see cx.log)."
             : $"Skipped {skipped:N0} of {seen:N0} widget draws since the last /nui.";
-        return s + " " + NuiSolver.Status() + " " + NuiLayoutErrors.Status() + " " + NuiHitTest.Status();
+        RustHost.NuiHydrationStatus(out int hydActive, out ulong hydHeld, out ulong hydOverlay);
+        string hyd = hydHeld > 0 || hydOverlay > 0 || hydActive > 0
+            ? $" Window loader: {hydHeld:N0} held, {hydOverlay:N0} showed overlay ({hydActive} loading)."
+            : "";
+        return s + " " + NuiSolver.Status() + " " + NuiLayoutErrors.Status() + " " + NuiHitTest.Status() + hyd;
     }
 }

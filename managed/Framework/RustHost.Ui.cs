@@ -18,6 +18,7 @@ internal struct UiManagedCallbacks
     public nuint OnCursorPickInputs;
     public nuint OnFocusChanged;
     public nuint OnKeyDiagProbe;
+    public nuint OnSnapModChanged;
 }
 
 public static unsafe partial class RustHost
@@ -67,16 +68,13 @@ public static unsafe partial class RustHost
     private static extern byte cxrs_ui_over_gui_window(byte layer, byte capturesPointer);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-    private static extern byte cxrs_ui_takes_before_nui(byte capturesPointer, byte suppressChords, byte band, byte hit);
-
-    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern byte cxrs_ui_gui_pointer(int mx, int my, int vpW, int vpH, int* outX, int* outY);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern int cxrs_ui_cursor_for(int id, byte overUi, byte targetMode, int held);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-    private static extern byte cxrs_ui_stock_first(byte stockModal, byte cutscene, byte anyOwner, byte engineKeyboard);
+    private static extern byte cxrs_ui_stock_first(byte stockModal, byte cutscene, byte anyOwner, byte engineKeyboard, byte targeting);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern byte cxrs_ui_chord_gate_clear(byte anyOwner, byte anySuppress);
@@ -106,6 +104,9 @@ public static unsafe partial class RustHost
     private static extern byte cxrs_ui_engine_gui_wants_press();
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern byte cxrs_ui_vanilla_radial_open();
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern nint cxrs_ui_exo_input();
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
@@ -131,6 +132,12 @@ public static unsafe partial class RustHost
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern byte cxrs_ui_win_msg_hooked();
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern byte cxrs_ui_snap_suppressed();
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern sbyte cxrs_ui_set_snap_suppressed_override(sbyte mode);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern uint cxrs_ui_gui_tag_u32(nint gui);
@@ -212,8 +219,6 @@ public static unsafe partial class RustHost
     internal static bool UiCoveredByNui(byte band, bool nuiCovers) => cxrs_ui_covered_by_nui(band, nuiCovers ? (byte)1 : (byte)0) != 0;
     internal static bool UiOverGuiWindow(byte layer, bool capturesPointer)
         => cxrs_ui_over_gui_window(layer, capturesPointer ? (byte)1 : (byte)0) != 0;
-    internal static bool UiTakesBeforeNui(bool capturesPointer, bool suppressChords, byte band, bool hit)
-        => cxrs_ui_takes_before_nui(capturesPointer ? (byte)1 : (byte)0, suppressChords ? (byte)1 : (byte)0, band, hit ? (byte)1 : (byte)0) != 0;
 
     internal static (int X, int Y) UiGuiPointer(int mx, int my, int vpW, int vpH)
     {
@@ -225,8 +230,13 @@ public static unsafe partial class RustHost
     internal static int UiCursorFor(int id, bool overUi, bool targetMode, int held)
         => cxrs_ui_cursor_for(id, overUi ? (byte)1 : (byte)0, targetMode ? (byte)1 : (byte)0, held);
 
-    internal static bool UiStockFirst(bool stockModal, bool cutscene, bool anyOwner, bool engineKeyboard)
-        => cxrs_ui_stock_first(stockModal ? (byte)1 : (byte)0, cutscene ? (byte)1 : (byte)0, anyOwner ? (byte)1 : (byte)0, engineKeyboard ? (byte)1 : (byte)0) != 0;
+    internal static bool UiStockFirst(bool stockModal, bool cutscene, bool anyOwner, bool engineKeyboard, bool targeting = false)
+        => cxrs_ui_stock_first(
+            stockModal ? (byte)1 : (byte)0,
+            cutscene ? (byte)1 : (byte)0,
+            anyOwner ? (byte)1 : (byte)0,
+            engineKeyboard ? (byte)1 : (byte)0,
+            targeting ? (byte)1 : (byte)0) != 0;
 
     internal static bool UiChordGateClear(bool anyOwner, bool anySuppress)
         => cxrs_ui_chord_gate_clear(anyOwner ? (byte)1 : (byte)0, anySuppress ? (byte)1 : (byte)0) != 0;
@@ -243,6 +253,7 @@ public static unsafe partial class RustHost
     internal static bool UiNuiOver(nint ctx, nuint hoveredFn, int mx, int my) => cxrs_ui_nui_over(ctx, hoveredFn, mx, my) != 0;
     internal static bool UiNuiHovered() => cxrs_ui_nui_hovered() != 0;
     internal static bool UiEngineGuiWantsPress() => cxrs_ui_engine_gui_wants_press() != 0;
+    internal static bool UiVanillaRadialOpen() => cxrs_ui_vanilla_radial_open() != 0;
     internal static nint UiExoInput() => cxrs_ui_exo_input();
     internal static bool UiNuiEditFocused() => cxrs_ui_nui_edit_focused() != 0;
     internal static bool UiKeyboardModeActive() => cxrs_ui_keyboard_mode_active() != 0;
@@ -252,6 +263,8 @@ public static unsafe partial class RustHost
     internal static bool UiKeyDiag() => cxrs_ui_key_diag() != 0;
     internal static void UiSetKeyDiag(bool on) => cxrs_ui_set_key_diag(on ? (byte)1 : (byte)0);
     internal static bool UiWinMsgHooked() => cxrs_ui_win_msg_hooked() != 0;
+    internal static bool UiSnapSuppressed() => cxrs_ui_snap_suppressed() != 0;
+    internal static sbyte UiSetSnapSuppressedOverride(sbyte mode) => cxrs_ui_set_snap_suppressed_override(mode);
     internal static uint UiGuiTagU32(nint gui) => cxrs_ui_gui_tag_u32(gui);
     internal static nint UiVanillaGuiAt(int mask) => cxrs_ui_vanilla_gui_at(mask);
     internal static bool UiMouseState(out int mx, out int my)

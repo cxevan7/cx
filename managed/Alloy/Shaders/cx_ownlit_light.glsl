@@ -55,12 +55,18 @@
     // The wrap is a DIFFUSE fix, so the highlight takes the softened dot unwrapped (CxSunLight).
     float sunFade = CxSurfFade(uAreaDir);
     vec3 sunSpec;
+#ifdef CX_DEFERRED_SUN
+    vec3 sun = CxTranslucent(uAreaDiffuse, 1.0, dot(N, uAreaDir));
+    sunSpec = vec3(0.0);
+    vec3 sunSss = vec3(0.0);
+#else
     vec3 sun = CxSunLight(N, sunVis, sunFade, sunSpec);
     vec3 sunSss = uAreaDiffuse * (sunVis * max(dot(N, uAreaDir) + uSss.x, 0.0) * uSss.y);
     // cx.shader slots: a look plugin's foliage terms (transmission, canopy shading, viz 55) and a creature's rim light
     vec4 leafViz;
     if (CxPlugLeaf(d, N, V, sunVis, sunFade, sun, sunSpec, sunSss, occl, leafViz)) { frag = leafViz; return; }
     sunSss += CxPlugRim(d, N, V, sunVis);
+#endif
     vec3 pointSpec;
     // #308 follow-up: 1 on a creature fragment (skinmesh, or the dangly marker in feat.w) -- the
     // local receiver's carrier-band gate, so a creature takes no dyn-pool self-shadow up close.
@@ -150,8 +156,12 @@
     // /ao direct is the chat-only dial, 1 as shipped. A material's AO map and the height map stay on the ambient
     // term alone (inc_lighting.shd:599-601). The probe term below picks it up through `diffuse` at no extra cost.
     float dirOcc = mix(1.0, screenAo, uAoDirect);
+#ifdef CX_DEFERRED_SUN
+    vec3 specLight = pointSpec * dirOcc;
+#else
     vec3 specLight = (sunSpec * CxLoopSpec(CxSpecLobe(N, V, uAreaDir, rough, spec), N, V, uAreaDir) + pointSpec)
                      * dirOcc;
+#endif
     // R4: the film's own highlights from the baked statics, cold and hot -- the loop gives a matte base the
     // image of neither -- on the coat's lobe, capped at one cube tap. A glossy base's mirror path already
     // walks every static with the coat in its lobe, so it takes none here.

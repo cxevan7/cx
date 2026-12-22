@@ -73,6 +73,12 @@ public abstract class Knob
     /// <summary>Key rows sharing one non-null name bind one key between them with no clash: each camera mode's cursor
     /// key, as only the mode in use reads its own.</summary>
     internal string? KeyPeers;
+    /// <summary>When non-null, a modal key scope (e.g. <c>"free"</c>) that only clashes with other keys in the same
+    /// scope or the same <see cref="Group"/>, rather than normal-play keybinds.</summary>
+    internal string? KeyScope;
+    /// <summary>The key this knob had before its group was renamed (<see cref="KnobGroup.Formerly"/>), or null: a
+    /// server's policy line may still name it.</summary>
+    internal string? FormerKey;
     /// <summary>A press-to-bind row that takes keys only: a thumb button leaves it waiting, for a reader that reads no mouse button.</summary>
     internal bool KeysOnly;
     /// <summary>A press-to-bind row that accepts modifier chords (Ctrl/Shift/Alt + key or Mouse1-5): holding a modifier
@@ -176,6 +182,12 @@ public abstract class Knob
     /// <summary>The SelfCheck's witness that <c>Boot</c> never moved: it is a public field by the spec's
     /// shape, so "immutable after a set" is checked rather than enforced.</summary>
     internal abstract bool BootIntact { get; }
+    /// <summary>Slot index in the Rust live scalar knob store, or -1 if unbound / non-scalar.</summary>
+    internal virtual int RustSlot => -1;
+    /// <summary>True for registered scalar knobs mirrored into the Rust live knob store.</summary>
+    internal virtual bool ExpectsRustSlot => false;
+    /// <summary>True when this knob's Rust slot is bound and its live/boot bits match C#.</summary>
+    internal virtual bool RustStoreSynced() => true;
     /// <summary>Captures this knob's live and persisted state for <see cref="SelfCheckGuard"/>.</summary>
     internal abstract object? CaptureState();
     /// <summary>Compares against <paramref name="saved"/>; restores silently and names any drift.</summary>
@@ -276,7 +288,11 @@ public sealed class Knob<T> : Knob
         if (raw != null && TryParse(raw, out T p)) v = p;
         _v = _boot = _bound = v;
         if (group.Registered && TryEncodeScalarKind(out byte scalarKind))
+        {
             _rustSlot = RustHost.KnobStoreBind(Key, scalarKind, EncodeScalar(_v), EncodeScalar(_boot));
+            if (_rustSlot < 0)
+                group.Refuse($"{Key}: Rust live knob store refused bind (used {RustHost.KnobStoreCount()}/{RustHost.KnobStoreCapacity()} slots)");
+        }
     }
 
     private static bool TryEncodeScalarKind(out byte kind)
@@ -429,6 +445,19 @@ public sealed class Knob<T> : Knob
     public override bool IsDefault => EqualityComparer<T>.Default.Equals(V, Default);
     public override bool BootMoved => !EqualityComparer<T>.Default.Equals(V, Boot);
     internal override bool BootIntact => EqualityComparer<T>.Default.Equals(Boot, _bound);
+    internal override int RustSlot => _rustSlot;
+    internal override bool ExpectsRustSlot => Group.Registered && TryEncodeScalarKind(out _);
+
+    internal override bool RustStoreSynced()
+    {
+        if (!ExpectsRustSlot) return true;
+        if (_rustSlot < 0) return false;
+        if (RustHost.KnobStoreLookup(Key) != _rustSlot) return false;
+        return RustHost.KnobStoreGetLive(_rustSlot, out ulong live)
+            && RustHost.KnobStoreGetBoot(_rustSlot, out ulong boot)
+            && live == EncodeScalar(_v)
+            && boot == EncodeScalar(_boot);
+    }
 
     private sealed record SavedState(T V, T User, bool Enforced, T Boot, T Default, bool Disabled, string[] Choices, T[] Values);
 
@@ -602,6 +631,9 @@ public sealed class KnobButton : ValuelessKnob
     /// <summary>When set and false, the panel greys the row and ignores its press (spec §4.5's Bind row outside a
     /// session); chat still presses, so the action guards itself. Read per frame: must not allocate.</summary>
     public Func<bool>? Enabled;
+    /// <summary>The button is the panel's alone: <c>/&lt;group&gt; &lt;button&gt;</c> does not press it and no listing of
+    /// the group's words names it. For an action with a command of its own.</summary>
+    public bool PanelOnly;
 
     internal KnobButton(KnobGroup group, string name, string label, Tier tier, string section, string help, Action press, bool confirm)
         : base(group, name, label, KnobKind.Button, tier, section, help)

@@ -1,12 +1,12 @@
 # Building and running CX
 
 
-    nix develop         # flake.nix: the pinned toolchain (.#ci is what CI builds in, .#gates the gate jobs)
-    ./build.sh          # enters `nix develop` itself where nix exists; sizes the AOT threads to free memory. Else needs: .NET 10 SDK, rustc 1.95 / cargo, clang 21, gcc 15, ld.lld, zlib, cmake, pkg-config, audio headers, glslang
+    nix-shell           # default.nix / shell.nix: the pinned toolchain (`direnv allow` opens it automatically; `nix develop -f . ci` is what CI builds in, `nix develop -f . gates` the gate jobs; `tools/update-pins.sh` updates `nix/pins.lock`)
+    ./build.sh          # enters `nix develop -f shell.nix` itself where nix exists; sizes the AOT threads to free memory. Else needs: .NET 10 SDK, rustc 1.95 / cargo, clang 21, gcc 15, ld.lld, zlib, cmake, pkg-config, audio headers, glslang
     ./run-demo.sh       # boots the framework in a stub host + proves the rot refusal (no game needed; CX_NO_BUILD=1 skips rebuilding; CI runs it on every PR)
     tools/selfcheck/run.sh --build-only  # fast C# IL compile + analyzers without booting suites
     tools/selfcheck/run.sh  # boots self-checks in a JIT host (CI runs both this and run-demo.sh on every ready PR)
-    cargo test --manifest-path rust/Cargo.toml --offline  # Rust unit tests (.cargo/config.toml sets target-dir to build/rust-target; CI also runs Miri over rust/)
+    cargo test --manifest-path rust/Cargo.toml --offline  # Rust unit tests (.cargo/config.toml sets target-dir to build/rust-target; CI also runs Miri over rust/); --offline needs the crates once: `cargo fetch --locked --manifest-path rust/Cargo.toml`
     tools/verify-verus.sh   # Verus deductive proofs over rust/cx_core (Kani runs on demand via kani.yml)
     ./sym.sh [-m] <pat> # search client symbols; -m = mangled (for Install)
     tools/live/run-live.sh  # boots the REAL client headless into a playable area and grades the session
@@ -40,6 +40,22 @@ Every report of code work that sits in a worktree or a branch the user has not c
 First build fetches the funchook submodule and its nested diStorm if missing, then builds it. It also fetches AMD's FidelityFX SDK
 source (about 200 MB, pinned in `tools/deps.json`) once, for FSR 3.1 and depth of field.
 
+`rust/` takes crates from crates.io (`rust/cx_vk`: ash and a few no_std helpers), pinned with their checksums by
+`rust/Cargo.lock`; the repository holds no `vendor/` directory. Every Nix shell but `gates` sets `CX_CARGO_VENDOR` to
+a store copy of exactly those crates (`importCargoLock` in `default.nix`, `nix build -f . cargoVendor`), and
+`tools/cargo-src.sh`, sourced by every script that runs cargo, turns it into `--config` source replacement plus
+`--locked`, so builds stay `--offline`. Without Nix (`build-win-native.sh`, a release runner, Miri) the scripts run
+`cargo fetch --locked` first. The renderer's native libraries come the same way: the Nix shells fetch
+`libshaderc_shared.so` / `libvma.so` (`CX_VK_NATIVE`, and `shaderc_shared.dll` / `vma.dll` as `CX_VK_NATIVE_WIN`
+in `win`) out of their NuGet packages, pinned by `tools/nuget-native.sha256`; without Nix they come from the
+`dotnet publish` output, checked against the same digests. That file is where the four libraries' bytes are pinned,
+and for VMA it is the only pin: its package is a `PackageDownload`, which `managed/packages.lock.json` does not
+record. `build.sh`, `build-win.sh` and `build-win-native.sh` check each library against it as they stage it, and
+`default.nix` takes its fetch hashes from it; `tools/selfcheck/run.sh` loads what the IL build dropped without
+checking, so a digest is proven by a staged build, not by a self-check run. The two package versions are written
+in both `default.nix` and `managed/cx_managed.csproj`, held equal by `tools/gates/vk-native-versions.sh`; a bump
+changes both, and the digests.
+
 Local worktrees share a content-addressed build cache in `${XDG_CACHE_HOME:-$HOME/.cache}/cx-build` (`tools/build-cache.sh`) for funchook, xatlas, FidelityFX SDK/shaders/objects, and unchanged Rust builds (`libcx_rs.a`, `libcxrs.so`), and serialize `dotnet` (`csc`/`ilc`) across worktrees via a host-wide `flock` (`tools/build-lock.sh`) with Workstation GC (`DOTNET_gcServer=0`) so parallel sessions never spin-livelock or race on RAM. Override the cache path with `CX_BUILD_CACHE`, disable it with `CX_BUILD_CACHE=0` (it is off automatically when `CI` is set, so CI keeps `actions/cache` and releases build from scratch), and disable locking with `CX_NO_LOCK=1`.
 
 Every version-bound number (EngineLayout offsets, SymbolMap `At()` RVAs, build keys) lives in
@@ -50,8 +66,8 @@ runbook `docs/update-day.md`. Snapshot each shipped build
 
 Windows leg (#48), cross-built on Linux -- no Windows box involved (dev loop only):
 
-    nix develop .#win -c ./build-win.sh  # version.dll (the AOT image IS the proxy) + the audio runtime -> cx-windows-x64/
+    nix develop -f . win -c ./build-win.sh  # version.dll (the AOT image IS the proxy) + the audio runtime -> cx-windows-x64/
     ./build-win-native.sh  # same, natively under MSVC + Git Bash: what the release workflow ships (#504)
     ./run-proton.sh     # drops them beside bin/win32/nwmain.exe, runs it under Proton (throwaway prefix)
 
-`.#win` is the default shell plus a pinned Windows 10 SDK + MSVC lib tree (`.#winsdk`, fetched by xwin). For new hooks or offsets, run `tools/abi/check-win-symbols.py` (<1s) locally; CI's `windows` job builds `build-win-native.sh` on every ready PR, so `build-win.sh` is only needed locally when touching `#if WINDOWS` / `bootstrap_win.c` / Windows linker code, testing under Proton, or explicitly requested. `SDK`/`MSVC` override. Alloy renders on Windows too (#456); its Windows refusal, if any, is `EngineLayout.Require` -- an unresolved offset row anywhere stands it down.
+`win` (`nix develop -f . win`) is the default shell plus a pinned Windows 10 SDK + MSVC lib tree (`nix build -f . winsdk`, fetched by xwin). For new hooks or offsets, run `tools/abi/check-win-symbols.py` (<1s) locally; CI's `windows` job builds `build-win-native.sh` on every ready PR, so `build-win.sh` is only needed locally when touching `#if WINDOWS` / `bootstrap_win.c` / Windows linker code, testing under Proton, or explicitly requested. `SDK`/`MSVC` override. Alloy renders on Windows too (#456); its Windows refusal, if any, is `EngineLayout.Require` -- an unresolved offset row anywhere stands it down.

@@ -1,3 +1,4 @@
+using CX.Rhi;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -5,7 +6,6 @@ using CX.Alloy;
 using CX.Framework;
 using CX.Graphics;
 using CX.Graphics.Rhi;
-using Vortice.ShaderCompiler;
 
 namespace CX.Services.Plugins.Host;
 
@@ -44,16 +44,15 @@ internal static unsafe class PluginShadersSelfCheck
         new("meshsmooth", [], []),
         new("snow", [], [("coat", "coat_slot")], Pass: ("snowlayer", "snow_vs", "snow_fs", "uSnowGround")),
         new("transitions", [], []),
-        new("wake", ["wake", "wakelook", "wakez", "wakesea", "wakefa", "wakefb", "wakeba", "wakebb", "wakebr"], [("wake", "wake_slot"), ("wakelit", "wake_paint"), ("wavez", "wake_z")], Compute: ("wake", "wake_cs", "wake")),
     ];
 
     /// <summary>The embedded stages that reach a slot and are not themselves a library of another stage, each built
     /// below; a new one fails <see cref="Coverage"/> until it is.</summary>
     private static readonly string[] Stages =
     [
-        "cx_own_vs", "cx_ownlit_vs", "cx_ownlit_fs", "cx_depth_v", "cx_depthkey_v", "cx_motion_v", "cx_water_fs", "cx_water_gvs", "cx_grass_fs",
+        "cx_own_vs", "cx_ownlit_vs", "cx_ownlit_fs", "cx_depth_v", "cx_depthkey_v", "cx_motion_v", "cx_water_fs", "cx_grass_fs",
         "cx_gblade_fs", "cx_cast_vs", "cx_castmask_v", "cx_castlayer_v", "cx_castlaymask_v", "cx_airdust_cs", "cx_airpart_f",
-        "cx_airribbon_f", "cx_bake_f", "cx_part_f", "cx_resolve_fs", "cx_ssrhist_f", FluidWater.ShdWaterFs, FluidWater.ShdPartFs,
+        "cx_airribbon_f", "cx_bake_f", "cx_part_f", "cx_resolve_fs", "cx_ssrhist_f", FluidWater.ShdWaterFs, FluidWater.ShdPartFs, AlloyRenderer.ShdOitFolCs,
     ];
 
     [SelfCheckSuite(SuitePhase.BeforeServices)]
@@ -249,11 +248,13 @@ internal static unsafe class PluginShadersSelfCheck
         Graphics(check, "caster masked depth", CasterPass.VkCastText(CasterPass.CastMaskVs, CasterPass.CastMaskFs), b);
         if (AlloyRenderer.VkDefText(AirScene.ShdCs, AlloyRenderer.VkAirDiv, "air dust", log) is ({ } dust, _)) Compute(check, "air dust", dust, b);
         else check.Expect(false, "air dust: its record contract holds");
+        if (AlloyRenderer.VkDefText(AlloyRenderer.ShdOitFolCs, null, "oit foliage light", log) is ({ } fol, _)) Compute(check, "oit foliage light", fol, b);
+        else check.Expect(false, "oit foliage light translates");
         Graphics(check, "air particles", AlloyRenderer.VkAirGfxText(AirScene.PartVs, AirScene.PartFs), b);
         Graphics(check, "air ribbons", AlloyRenderer.VkAirGfxText(AirScene.RibbonVs, AirScene.RibbonFs), b);
         VkProgramText bake = AlloyRenderer.VkLmText(log, out string gs);
         if (Graphics(check, "lightmap bake", bake, b))
-            check.Expect(VulkanToolchain.Compile(VkBackend.Translate(gs), "lightmap bake gs", ShaderKind.GeometryShader, out string ge) != null,
+            check.Expect(VulkanToolchain.Compile(VkBackend.Translate(gs), "lightmap bake gs", ShaderStage.Geometry, out string ge) != null,
                          $"lightmap bake's geometry stage compiles ({Clip(ge)})");
         Graphics(check, "particles", AlloyRenderer.VkPartText(), b);
         Graphics(check, "fluid splash", WorldDepth.Translate(ShaderResource.Tokens(ShaderSource.Get(FluidWater.ShdPartVs + ".glsl")),
@@ -283,8 +284,8 @@ internal static unsafe class PluginShadersSelfCheck
     private static bool Graphics(Checker check, string what, VkProgramText t, Built b)
     {
         if (t.Error != null) { check.Expect(false, $"{what} translates ({Clip(t.Error)})"); return false; }
-        byte[]? v =VulkanToolchain.Compile(VkBackend.Translate(t.Vs), what + " vs", ShaderKind.VertexShader, out string ve);
-        byte[]? f = VulkanToolchain.Compile(VkBackend.Translate(t.Fs), what + " fs", ShaderKind.FragmentShader, out string fe);
+        byte[]? v =VulkanToolchain.Compile(VkBackend.Translate(t.Vs), what + " vs", ShaderStage.Vertex, out string ve);
+        byte[]? f = VulkanToolchain.Compile(VkBackend.Translate(t.Fs), what + " fs", ShaderStage.Fragment, out string fe);
         check.Expect(v != null, $"{what}'s vertex stage compiles ({Clip(ve)})");
         check.Expect(f != null, $"{what}'s fragment stage compiles ({Clip(fe)})");
         b.Texts.Add(t.Vs);
@@ -297,7 +298,7 @@ internal static unsafe class PluginShadersSelfCheck
     private static void Compute(Checker check, string what, VkProgramText t, Built b)
     {
         if (t.Error != null) { check.Expect(false, $"{what} translates ({Clip(t.Error)})"); return; }
-        byte[]? c = VulkanToolchain.Compile(VkBackend.Translate(t.Cs), what, ShaderKind.ComputeShader, out string ce);
+        byte[]? c = VulkanToolchain.Compile(VkBackend.Translate(t.Cs), what, ShaderStage.Compute, out string ce);
         check.Expect(c != null, $"{what}'s compute stage compiles ({Clip(ce)})");
         b.Texts.Add(t.Cs);
         if (c != null) Bound(check, what, t, b, c);

@@ -15,7 +15,7 @@ namespace CX.Services.Spellbook;
 /// prepared two-column / spontaneous single-column spell lists, drag-and-drop, right-click
 /// context menu requests, and spell tooltips.
 /// </summary>
-internal sealed class SpellbookWindow
+internal sealed partial class SpellbookWindow
 {
     private const float DesignW = 720f;
     private const float DesignH = 520f;
@@ -47,8 +47,8 @@ internal sealed class SpellbookWindow
 
     public bool Open { get; set; }
     public float X, Y, W, H;
-    public bool Placing => _dragging;
-    public bool WantsKeyboard => _searchFocused || _newLoadoutModal;
+    public bool Placing => Mover is { Placing: true };
+    public bool WantsKeyboard => _searchFocused || _newLoadoutModal || _buffKeyCapture;
     public bool HasOverlay => _loadoutDrop.Open || _newLoadoutModal;
     public int SelectedLevel => _selectedLevel;
     public byte SelectedMeta => _selectedMeta;
@@ -66,7 +66,10 @@ internal sealed class SpellbookWindow
     public Action<CasterClassView, string>? OnApplyMemLoadout;
     public Action<CasterClassView, string>? OnDeleteMemLoadout;
     public Action<float, float>? OnMoved;
-    public Func<(float X, float Y, float W, float H)[]>? GatherSnapRects;
+
+    /// <summary>The framework mover the title-bar drag runs on, null until <see cref="AttachFrame"/>: the book decides
+    /// what is its title bar and presses it, the frame snaps the move, and the book clamps it to its own viewport.</summary>
+    public WindowFrame? Mover { get; private set; }
 
     /// <summary>Optional resolver for static <see cref="SpellInfo"/> by spell ID; falls back to the snapshot's ready list.</summary>
     public Func<uint, SpellInfo?>? LookupSpell;
@@ -86,6 +89,17 @@ internal sealed class SpellbookWindow
         ClearLevel,
         KnownRow,
         MemSlot,
+        BuffTab,
+        BuffSeq,
+        BuffNew,
+        BuffRun,
+        BuffDel,
+        BuffUp,
+        BuffDown,
+        BuffRemove,
+        BuffKey,
+        BuffAdd,
+        BuffRow,
     }
 
     private readonly record struct HitRect(
@@ -129,9 +143,6 @@ internal sealed class SpellbookWindow
     private float _s = 1f;
     private bool _positioned;
 
-    private bool _dragging;
-    private float _dragOffX, _dragOffY;
-    private (float X, float Y, float W, float H)[] _snapRects = Array.Empty<(float, float, float, float)>();
     private float _mx, _my;
     private int _pressBtn;
     private bool _hasPressed;
@@ -207,7 +218,7 @@ internal sealed class SpellbookWindow
     private int _memHdrReady = -1;
     private int _memHdrTotal = -1;
 
-    private long _openTick;
+    private readonly WindowOpenFade _fade = new();
     private long _lastFrameTick;
     private float _openAlpha = 1f;
     private float _bgAlpha = 1f;
@@ -228,7 +239,7 @@ internal sealed class SpellbookWindow
     public void NotifyOpened()
     {
         long now = Stopwatch.GetTimestamp();
-        _openTick = now;
+        _fade.Start(now);
         _lastFrameTick = now;
         _loadoutDrop.Close();
         _newLoadoutModal = false;
@@ -248,6 +259,7 @@ internal sealed class SpellbookWindow
 
         if (SpellbookKnobs.BookPlacement.IsPlaced || !_positioned)
         {
+            SpellbookKnobs.BookPlacement.EnsureAnchored(_vw, _vh, W, H);
             SpellbookKnobs.BookPlacement.ResolvePosition(_vw, _vh, W, H,
                 MathF.Floor(MathF.Max(0f, (_vw - W) * 0.5f)),
                 MathF.Floor(MathF.Max(0f, (_vh - H) * 0.5f)),
@@ -259,9 +271,11 @@ internal sealed class SpellbookWindow
             X = Window.ClampAxis(X, W, _vw);
             Y = Window.ClampAxis(Y, H, _vh);
         }
+        SyncMoverRect();
 
         _knownScroll.Scale = _s;
         _memScroll.Scale = _s;
+        _buffScroll.Scale = _s;
         _loadoutDrop.List.Scale = _s;
     }
 
@@ -274,6 +288,12 @@ internal sealed class SpellbookWindow
 
     public bool DragIcon(out SpellIconQuad quad)
     {
+        if (Open && _buffDragActive && _buffDragIcon.Length > 0)
+        {
+            float sz = 28f * _s;
+            quad = new SpellIconQuad(_buffDragIcon, _mx - sz * 0.5f, _my - sz * 0.5f, sz, sz, 0.92f, Meta: _buffDragMeta);
+            return true;
+        }
         if (Open && _dragActive && !string.IsNullOrEmpty(_dragIcon))
         {
             float sz = 28f * _s;
@@ -363,6 +383,16 @@ internal sealed class SpellbookWindow
             if (button == ButtonLeft)
             {
                 _hasPressed = false;
+                if (_buffDragArmed || _buffDragActive)
+                {
+                    bool drop = _buffDragActive;
+                    int from = _buffDragFrom;
+                    _buffDragArmed = false;
+                    _buffDragActive = false;
+                    if (drop) HandleBuffDrop(x, y, from);
+                    CancelBuffDrag();
+                    return true;
+                }
                 if (_dragActive)
                 {
                     _dragArmed = false;
@@ -376,14 +406,14 @@ internal sealed class SpellbookWindow
                     HandleSpellClick();
                     return true;
                 }
-                if (_dragging)
+                if (Mover is { Active: true } mover)
                 {
-                    _dragging = false;
-                    OnMoved?.Invoke(X, Y);
+                    mover.Release();
                     handled = true;
                 }
                 if (_knownScroll.MouseUp()) handled = true;
                 if (_memScroll.MouseUp()) handled = true;
+                if (_buffScroll.MouseUp()) handled = true;
                 if (_searchInput.Dragging) { _searchInput.MouseUp(); handled = true; }
             }
             return handled;
@@ -401,7 +431,7 @@ internal sealed class SpellbookWindow
 
         if (button == ButtonLeft)
         {
-            if (_knownScroll.MouseDown(x, y) || _memScroll.MouseDown(x, y))
+            if (_knownScroll.MouseDown(x, y) || _memScroll.MouseDown(x, y) || _buffScroll.MouseDown(x, y))
             {
                 _confirmClearLevel = -1;
                 return true;
@@ -428,10 +458,8 @@ internal sealed class SpellbookWindow
 
         if (button == ButtonLeft && y < Y + TitleHPx * _s)
         {
-            _dragging = true;
-            _dragOffX = x - X;
-            _dragOffY = y - Y;
-            _snapRects = GatherSnapRects?.Invoke() ?? Array.Empty<(float, float, float, float)>();
+            SyncMoverRect();
+            Mover?.Press(x, y);
         }
         return true;
     }
@@ -464,6 +492,17 @@ internal sealed class SpellbookWindow
             return true;
         }
 
+        if (_buffDragArmed && !_buffDragActive)
+        {
+            float bdx = x - _buffDragX, bdy = y - _buffDragY, bt = 5f * _s;
+            if (bdx * bdx + bdy * bdy > bt * bt)
+            {
+                _buffDragActive = true;
+                _tooltip.Cut();
+            }
+        }
+        if (_buffDragActive) return true;
+
         if (_dragArmed && !_dragActive)
         {
             float dx = x - _dragStartX;
@@ -477,19 +516,16 @@ internal sealed class SpellbookWindow
         }
         if (_dragActive) return Contains(x, y);
 
-        if (_dragging)
+        if (Mover is { Active: true } mover)
         {
-            float nx = x - _dragOffX;
-            float ny = y - _dragOffY;
-            Chat.Core.ChatWindow.SnapRect(ref nx, ref ny, W, H);
-            if (Chat.Core.ChatWindow.EdgeThresh > 0)
-                Chat.Core.ChatWindow.SnapToRects(ref nx, ref ny, W, H, _snapRects);
-            X = Window.ClampAxis(nx, W, _vw);
-            Y = Window.ClampAxis(ny, H, _vh);
+            mover.Motion(x, y);
+            X = Window.ClampAxis(mover.Window.X, W, _vw);
+            Y = Window.ClampAxis(mover.Window.Y, H, _vh);
+            SyncMoverRect();
             return true;
         }
 
-        if (_knownScroll.MouseMove(x, y) || _memScroll.MouseMove(x, y))
+        if (_knownScroll.MouseMove(x, y) || _memScroll.MouseMove(x, y) || _buffScroll.MouseMove(x, y))
             return true;
 
         return Contains(x, y);
@@ -525,12 +561,20 @@ internal sealed class SpellbookWindow
             _memScroll.MouseWheel(notch, step);
             return true;
         }
+        if (_buffScroll.Contains(_mx, _my))
+        {
+            _buffScroll.Smooth = smooth;
+            _buffScroll.MouseWheel(notch, step);
+            return true;
+        }
         return true;
     }
 
     public bool Key(int sdlKey, int sdlMods)
     {
         if (!Open) return false;
+
+        if (_buffKeyCapture && BuffKeyCaptureKey(sdlKey, sdlMods)) return true;
 
         if (_newLoadoutModal)
         {
@@ -556,10 +600,11 @@ internal sealed class SpellbookWindow
 
         if (sdlKey == SdlKEscape)
         {
-            if (_dragActive || _dragArmed)
+            if (_dragActive || _dragArmed || _buffDragActive || _buffDragArmed)
             {
                 _dragArmed = false;
                 _dragActive = false;
+                CancelBuffDrag();
                 return true;
             }
             if (_searchFocused)
@@ -615,6 +660,7 @@ internal sealed class SpellbookWindow
             _tooltip.Leave();
             _loadoutDrop.Close();
             _newLoadoutModal = false;
+            _buffKeyCapture = false;
             _lastFrameTick = 0;
             return;
         }
@@ -625,6 +671,7 @@ internal sealed class SpellbookWindow
         _memColRect = default;
         _knownScroll.Native = skin != null;
         _memScroll.Native = skin != null;
+        _buffScroll.Native = skin != null;
 
         long now = Stopwatch.GetTimestamp();
         float dt = _lastFrameTick != 0
@@ -637,21 +684,10 @@ internal sealed class SpellbookWindow
         _memScroll.Smooth = smoothScroll;
         _knownScroll.TickSmooth(dt);
         _memScroll.TickSmooth(dt);
+        _buffScroll.Smooth = smoothScroll;
+        _buffScroll.TickSmooth(dt);
 
-        _openAlpha = 1f;
-        float fadeSec = anim ? UiMotion.ScaleSec(OpenFadeSec) : 0f;
-        if (fadeSec > 0f && _openTick != 0)
-        {
-            double elapsed = (double)(now - _openTick) / Stopwatch.Frequency;
-            if (elapsed < fadeSec)
-                _openAlpha = SpellChrome.EaseOutCubic((float)(elapsed / fadeSec));
-            else
-                _openTick = 0;
-        }
-        else
-        {
-            _openTick = 0;
-        }
+        _openAlpha = _fade.Tick(now, OpenFadeSec, anim);
         _bgAlpha = Math.Clamp(SpellbookKnobs.Opacity.V, 0.25f, 1f) * _openAlpha;
 
         float pad = PadPx * _s;
@@ -667,10 +703,14 @@ internal sealed class SpellbookWindow
         float curY = Y + titleH + gap;
         if (snap.Classes.Count == 0)
         {
-            string emptyMsg = "No spellcasting classes on this character.";
-            float mw = UiText.Measure(text, emptyMsg);
-            UiText.Draw(fg, text, emptyMsg, X + (W - mw) * 0.5f, curY + 40f * _s + text.Ascent, Tx2, X + W - pad, _openAlpha);
-            _tooltip.Leave();
+            // No class casts spells: the book is its Buffs tab, where feats and spell-like abilities still sequence.
+            ShowBuffTab(true);
+            float tabH = ClassBarHPx * _s;
+            DrawBuffTabPill(skin, bg, fg, small, X + pad, curY, tabH, X + W - pad, CenterBaseline(curY, tabH, small),
+                5f * _s, MathF.Max(1f, 1.25f * _s));
+            bool hoveredRow = DrawBuffsTab(snap, skin, bg, fg, text, small, icons, curY + tabH + gap, pad, gap);
+            if (!hoveredRow || Placing || HasOverlay)
+                _tooltip.Leave();
             return;
         }
 
@@ -689,6 +729,15 @@ internal sealed class SpellbookWindow
         float classH = ClassBarHPx * _s;
         DrawClassAndLoadoutBar(snap, cv, skin, bg, fg, small, curY, classH, pad, gap);
         curY += classH + gap;
+
+        if (_buffTab)
+        {
+            bool hoveredStep = DrawBuffsTab(snap, skin, bg, fg, text, small, icons, curY, pad, gap);
+            if (!hoveredStep || Placing || HasOverlay)
+                _tooltip.Leave();
+            return;
+        }
+        _buffScroll.SetRect(0f, 0f, 0f, 0f);
 
         // Row 3: Global Search bar (above spell level strip)
         float searchH = SearchBarHPx * _s;
@@ -746,7 +795,7 @@ internal sealed class SpellbookWindow
             }
         }
 
-        if (!hoveredSpell || _dragging || _dragActive || HasOverlay)
+        if (!hoveredSpell || Placing || _dragActive || HasOverlay)
             _tooltip.Leave();
     }
 
@@ -817,7 +866,7 @@ internal sealed class SpellbookWindow
 
         float tabsMaxX = xRight;
 
-        if (activeClass.MemorizesSpells)
+        if (!_buffTab && activeClass.MemorizesSpells)
         {
             float delW = UiText.Measure(small, "Del") + 10f * _s;
             float appW = UiText.Measure(small, "Apply") + 10f * _s;
@@ -872,7 +921,7 @@ internal sealed class SpellbookWindow
             if (x + pw > tabsMaxX && i > 0) break;
             float x1 = MathF.Min(x + pw, tabsMaxX);
 
-            bool sel = i == _selectedClassIdx;
+            bool sel = !_buffTab && i == _selectedClassIdx;
             bool hov = !_dragActive && !HasOverlay && InRect(_mx, _my, x, y0, x1, y0 + h);
             bool pressed = hov && IsPressed(HitKind.ClassTab, index: i);
             SpellChrome.DrawTab(bg, skin, x, y0, x1, y0 + h, active: sel, hot: hov, alpha: _bgAlpha, pressed: pressed);
@@ -884,6 +933,7 @@ internal sealed class SpellbookWindow
             _hits.Add(new HitRect(HitKind.ClassTab, x, y0, x1, y0 + h, Index: i));
             x = x1 + gap;
         }
+        DrawBuffTabPill(skin, bg, fg, small, x, y0, h, tabsMaxX, baseY, bracketArm, bracketThick);
     }
 
     private void DrawSearchBar(Skin? skin, VertexBatch bg, VertexBatch fg, GlyphAtlas small, float y0, float h, float pad)
@@ -1093,14 +1143,14 @@ internal sealed class SpellbookWindow
         SpellChrome.DrawBrackets(b, ml.CardX0, ml.CardY0, ml.CardX1, ml.CardY1, 10f * _s, MathF.Max(1.5f, 1.5f * _s), Accent, 0.92f);
 
         float pad = 12f * _s;
-        UiText.Draw(b, text, "New Loadout", ml.CardX0 + pad, ml.CardY0 + 10f * _s + text.Ascent, Hi, ml.CardX1 - pad);
+        UiText.Draw(b, text, _modalForBuff ? "New Buff Sequence" : "New Loadout", ml.CardX0 + pad, ml.CardY0 + 10f * _s + text.Ascent, Hi, ml.CardX1 - pad);
 
         SpellChrome.DrawEdit(b, skin, ml.EditX0, ml.EditY0, ml.EditX1, ml.EditY1, focused: true, alpha: modalAlpha);
         _smallAtlas = small;
         float textX = ml.EditX0 + 6f * _s;
         float textRight = ml.EditX1 - 6f * _s;
         float editBase = CenterBaseline(ml.EditY0, ml.EditY1 - ml.EditY0, small);
-        _newLoadoutInput.Draw(b, small, textX, textRight, ml.EditY0, ml.EditY1, editBase, 1f, focused: true, "Enter loadout name...");
+        _newLoadoutInput.Draw(b, small, textX, textRight, ml.EditY0, ml.EditY1, editBase, 1f, focused: true, _modalForBuff ? "Enter sequence name..." : "Enter loadout name...");
 
         bool hasName = !string.IsNullOrWhiteSpace(_newLoadoutInput.Text);
         bool createHot = InRect(_mx, _my, ml.CreateX0, ml.CreateY0, ml.CreateX1, ml.CreateY1);
@@ -1207,7 +1257,7 @@ internal sealed class SpellbookWindow
             float rx0 = colX + 1f;
             float rx1 = colX + contentW;
             bool inView = InRect(_mx, _my, rx0, MathF.Max(ry0, listY), rx1, MathF.Min(ry1, listY + listH));
-            bool hov = !HasOverlay && !_dragging && !_dragActive && !_knownScroll.Dragging && !_memScroll.Dragging && inView;
+            bool hov = !HasOverlay && !Placing && !_dragActive && !_knownScroll.Dragging && !_memScroll.Dragging && inView;
 
             bool excluded = exclusions.Contains(item.SpellId);
             byte relevance = ClassifyRelevance(snap, info);
@@ -1350,7 +1400,7 @@ internal sealed class SpellbookWindow
 
             SpellInfo info = ResolveSpell(snap, slot.SpellId);
             bool inView = InRect(_mx, _my, rx0, MathF.Max(ry0, listY), rx1, MathF.Min(ry1, listY + listH));
-            bool hov = !HasOverlay && !_dragging && !_dragActive && !_knownScroll.Dragging && !_memScroll.Dragging && inView;
+            bool hov = !HasOverlay && !Placing && !_dragActive && !_knownScroll.Dragging && !_memScroll.Dragging && inView;
             bool searchMatch = MatchesSearch(info);
 
             float rowAlpha = slot.Readied ? 1f : 0.58f;
@@ -1580,6 +1630,7 @@ internal sealed class SpellbookWindow
         _searchFocused = h.Kind == HitKind.SearchBox;
         if (h.Kind != HitKind.ClearLevel)
             _confirmClearLevel = -1;
+        if (HandleBuffHit(h, button, x, y)) return;
 
         if (h.Kind == HitKind.KnownRow)
         {
@@ -1631,8 +1682,9 @@ internal sealed class SpellbookWindow
                 CloseInternal();
                 break;
             case HitKind.ClassTab:
-                if (_selectedClassIdx != h.Index)
+                if (_selectedClassIdx != h.Index || _buffTab)
                 {
+                    _buffTab = false;
                     _selectedClassIdx = h.Index;
                     _loadoutDrop.Close();
                     _knownScroll.Reset();
@@ -1745,6 +1797,41 @@ internal sealed class SpellbookWindow
         }
     }
 
+    /// <summary>Puts the title-bar drag on a framework mover attached to <paramref name="w"/> (cold, once) and answers
+    /// it. The book shows no move cursor, so the window drops the frame's cursor zones; the frame neither clamps (the book
+    /// clamps to the viewport it was laid out in) nor waits for a threshold (the press grabs, and every release saves).</summary>
+    public WindowFrame AttachFrame(Window w)
+    {
+        Mover = new WindowFrame(w) { MoveAnywhere = true, Clamp = false, Cursor = FrameCursor.None, OnPlaced = _ => OnMoved?.Invoke(X, Y) };
+        SyncMoverRect();
+        return Mover;
+    }
+
+    /// <summary>The mover's window carries the book's rect: the frame grabs and snaps from it, and it is the rect the
+    /// book registers as a snap target.</summary>
+    private void SyncMoverRect()
+    {
+        if (Mover is not { } mover) return;
+        Window w = mover.Window;
+        w.X = X; w.Y = Y; w.W = W; w.H = H;
+    }
+
+    /// <summary>Ends a title-bar drag where it stands with nothing saved (a close the book did not run itself).</summary>
+    public void CancelPlacement() => Mover?.Cancel();
+
+    /// <summary>The game window lost focus (an Alt-Tab with a button held): the title-bar and scrollbar drags end where
+    /// they stand with nothing saved, and the search field lets go of the keyboard as a click away from it does. The press
+    /// stays the book's, so the late release is still swallowed.</summary>
+    public void FocusLost()
+    {
+        Mover?.Cancel();
+        _knownScroll.MouseUp();
+        _memScroll.MouseUp();
+        _searchInput.MouseUp();
+        _newLoadoutInput.MouseUp();
+        _searchFocused = false;
+    }
+
     private void CloseInternal()
     {
         Open = false;
@@ -1752,9 +1839,10 @@ internal sealed class SpellbookWindow
         _loadoutDrop.Close();
         _newLoadoutModal = false;
         _newLoadoutInput.Clear();
-        _dragging = false;
+        Mover?.Cancel();
         _dragArmed = false;
         _dragActive = false;
+        CancelBuffDrag();
         _pressBtn = 0;
         _hasPressed = false;
         _modalPress = 0;
@@ -1800,6 +1888,7 @@ internal sealed class SpellbookWindow
     {
         _loadoutDrop.Close();
         _newLoadoutModal = true;
+        _modalForBuff = false;
         _newLoadoutInput.Clear();
         _searchFocused = false;
         _confirmClearLevel = -1;
@@ -1818,6 +1907,12 @@ internal sealed class SpellbookWindow
         CasterClassView? cv = CurrentClass();
         _newLoadoutModal = false;
         _newLoadoutInput.Clear();
+        if (_modalForBuff)
+        {
+            _modalForBuff = false;
+            OnBuffNew?.Invoke(clean);
+            return;
+        }
         if (cv != null && cv.MemorizesSpells)
         {
             OnSaveMemLoadout?.Invoke(cv, clean);
@@ -1960,6 +2055,11 @@ internal sealed class SpellbookWindow
 
     private void HandleSpellDrop(float x, float y)
     {
+        if (_buffPillRect.Contains(x, y))
+        {
+            OnBuffDropSpell?.Invoke(x, y, _dragSpellId, _dragClassIdx, _dragDomainLevel, _dragMeta, _dragSpontaneous);
+            return;
+        }
         long packed = RustHost.SpellPackId(
             (ushort)_dragSpellId, _dragClassIdx, _dragDomainLevel, _dragMeta, _dragSpontaneous);
         if (OnDropQuickbar?.Invoke(x, y, packed) == true)

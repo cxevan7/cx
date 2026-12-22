@@ -157,16 +157,17 @@ internal static unsafe partial class Weather
             _mapArrive = fresh && Arrive.V && rain;
             if (fresh && Arrive.V) { arrived = true; _wet = rain ? 1f : 0f; _snow = snow ? 1f : 0f; _puddle = rain && PuddleThreshold.V < 1f ? 1f : 0f; settled = snow; }
         }
-        _wet = Math.Clamp(_wet + (rain ? Density / AccumSec.V : -1f / DrySec.V) * dt, 0f, 1f);
-        _snow = Math.Clamp(_snow + (snow ? Density / AccumSec.V : -(rain ? 3f : 1f) / MeltSec.V) * dt, 0f, 1f);
+        RustP18SurfaceIntegrators next = RustHost.P18EnvSurfaceTickStep(
+            new RustP18SurfaceIntegrators { Wet = _wet, Snow = _snow, Puddle = _puddle },
+            dt, rain, snow, Density, AccumSec.V, DrySec.V, MeltSec.V, PuddleThreshold.V);
+        _wet = next.Wet;
+        _snow = next.Snow;
+        _puddle = next.Puddle;
         // a plugin keeping lying snow may hold the ground white (a server's depth says snow lies, snowing or not)
         _snow = SurfacePoint(dt, snow, rain, settled, Density, (rain ? 3f : 1f) / MeltSec.V, _snow);
         // cx.water: whatever freezes the area's water reads the weather as it stands once the snow has integrated
         PublishWater(dt, WaterHost.FlagActive | (rain ? WaterHost.FlagRain : 0) | (snow ? WaterHost.FlagSnow : 0)
                          | (arrived ? WaterHost.FlagSettled : 0), frame);
-        float th = PuddleThreshold.V;
-        float fill = th < 1f && _wet > th ? (_wet - th) / (1f - th) / AccumSec.V : -0.5f / DrySec.V;
-        _puddle = Math.Clamp(_puddle + fill * dt, 0f, 1f);
     }
 
     /// <summary>cx.water's seam: the integration's weather, for a plugin on <c>cx.water.tick</c>.</summary>
@@ -208,7 +209,7 @@ internal static unsafe partial class Weather
     {
         if (locEdge < 0) return;
         float radius = MathF.Max(CoverRange.V, 1f);
-        LooseBlock.Set(locEdge, cover ? 0.5f / radius : 0f, MathF.Max(CoverSoft.V * EdgeKernelShare, EdgeKernelMinM), EdgeBreak.V, Math.Clamp(EdgeTaps.V, 1, EdgeTapsMax));
+        LooseBlock.Set(locEdge, cover ? 0.5f / radius : 0f, MathF.Max(CoverSoft.V * EdgeKernelShare, EdgeKernelMinM), EdgeBreak.V, RustHost.P18EnvWeatherEdgeTapsClamp(EdgeTaps.V));
     }
 
     /// <summary>The grass programs' shelter read: the cover view, its layer and the kernel, so a blade
@@ -349,6 +350,13 @@ internal static unsafe partial class Weather
         finally { _log = wasLog; }
         AreaEdgeSelfCheck(check);
         StepSelfCheck(check);
+        check.Expect(RustHost.cxrs_alloy_weather_abi_size(0) == (nuint)System.Runtime.CompilerServices.Unsafe.SizeOf<RustAlloyWeatherBegin>()
+                     && RustHost.cxrs_alloy_weather_abi_size(1) == (nuint)System.Runtime.CompilerServices.Unsafe.SizeOf<RustAlloyWeatherOut>(),
+                     "the precipitation cull's begin and record answers are the size Rust writes");
+        check.Expect(RustHost.cxrs_alloy_wx_surface_abi_size(0) == (nuint)System.Runtime.CompilerServices.Unsafe.SizeOf<RustAlloyWxSurfaceBegin>()
+                     && RustHost.cxrs_alloy_wx_surface_abi_size(1) == (nuint)System.Runtime.CompilerServices.Unsafe.SizeOf<RustAlloyWxSurfaceOut>()
+                     && RustHost.cxrs_alloy_wx_surface_abi_size(2) == (nuint)System.Runtime.CompilerServices.Unsafe.SizeOf<RustAlloyWxStep>(),
+                     "the weather surface's begin, record answer and dispatch are the size Rust reads and writes");
         float d = Density; Kind k = CurrentKind; bool en = Enabled.V;
         // the rates are the player's cx.cfg (weather.accum=5 reads 20x faster): pin the declared ones
         float accum = AccumSec.V, dry = DrySec.V, melt = MeltSec.V;

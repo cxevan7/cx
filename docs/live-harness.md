@@ -12,7 +12,7 @@ runs the framework in a stub host with no GPU and no engine, cannot tell you.
     tools/live/run-live.sh --ladder                    # the scripted ladder below (70 s)
 
 Options: `--module NAME` `--seconds N` `--cfg 'key=value'` (repeatable) `--out DIR` `--keys SCRIPT`
-`--char NAME` `--width W` `--height H` `--boot-timeout N` `--min-lit N` `--keep` `--beside-client` `--ladder` `--camera-mode N` (0 chase, 1 top-down, 2 driving).
+`--char NAME` `--width W` `--height H` `--boot-timeout N` `--min-lit N` `--keep` `--beside-client` `--long-slot SECONDS` `--ladder` `--camera-mode N` (0 chase, 1 top-down, 2 driving).
 `--beside-client` lets a run start when another game client (`nwmain-linux` or `nwmain.exe`) the harness did not launch is already running, such as a developer's own open game. Harness runs still queue on the machine-wide `live.lock`, and only the run's own tagged processes are ever signalled or cleaned up; because the two clients share the GPU, the run notes at start and in `summary.txt` that its timing and perf numbers are not comparable.
 `--move-alias NAME` (repeatable) moves the run's folder for that `nwn.ini` alias (`NWSYNC`, `OVERRIDE`) to `$OUT/moved/` and points
 the alias there, as a player who keeps it off the default drive does. `--stage DIR` runs another staged `cx-linux-x64/`, such as an
@@ -25,27 +25,45 @@ under the player name `CX Harness` when `settings.tml` has none. It is graded as
 A `--keys` step `waitlog:<regex>:<timeout ms>` blocks until a `cx.log` line after the last match matches, so a login with uneven timing waits on the client rather than a guess; a timeout stops the script. `perf-save.sh --connect HOST:PORT --login SCRIPT` measures on a server.
 In a `--connect` run the start camera differs per login, so a fixed `scroll:` can land inside the character or do nothing. Frame a shot with several `hold:Left:700` turns and zoom notches, one shot each. Never send `key:Escape` to close chat: with chat already closed it opens the Options panel over every later shot.
 Exit code 0 is PASS, 1 is FAIL, 2 is a setup problem (no build staged, no client, a client already
-running without `--beside-client`, a stage built before `tools/live` or the runtime sources changed). It works from any worktree: it runs the `cx-linux-x64/` staged next to it, so build first.
+running without `--beside-client`, a stage built before `tools/live` or the runtime sources changed, a run longer than its turn). It works from any worktree: it runs the `cx-linux-x64/` staged next to it, so build first.
 
 ## NixOS outside the Steam runtime
 
-NixOS runs the client through nix-ld. The harness needs two things a NixOS host may not have:
+NixOS runs the client through nix-ld. The harness needs five things a NixOS host may not have:
 
-- `gamescope` from the host's own nixpkgs, not the flake's pin. Its Vulkan driver must match the host's
+- `gamescope` from the host's own nixpkgs, not `nix/pins.lock`'s pin. Its Vulkan driver must match the host's
   glibc, or gamescope stops with "vulkan: failed to find physical device".
 - `libGL.so.1` on the nix-ld library path, from libglvnd.
+- `libvulkan.so.1` on the same path, from vulkan-loader.
+- ICU on the same path. Without it the client dies before its first frame with "Couldn't find a valid ICU package".
+- A `python3` with python-xlib, for keys and screenshots. The dev shell has one; a run without it stops at once (exit 2).
 
 ```sh
 export PATH="$(nix build --no-link --print-out-paths nixpkgs#gamescope)/bin:$PATH"
-export NIX_LD_LIBRARY_PATH="$(nix build --no-link --print-out-paths nixpkgs#libglvnd)/lib:/run/opengl-driver/lib:$NIX_LD_LIBRARY_PATH"
+export NIX_LD_LIBRARY_PATH="$(nix build --no-link --print-out-paths nixpkgs#libglvnd)/lib:$(nix build --no-link --print-out-paths nixpkgs#vulkan-loader)/lib:$(nix build --no-link --print-out-paths nixpkgs#icu.out)/lib:/run/opengl-driver/lib:$NIX_LD_LIBRARY_PATH"
 tools/live/run-live.sh --nui
 ```
 
 The caller's `LD_LIBRARY_PATH` reaches the client and never gamescope, so a run from a dev shell (whose libstdc++ comes
-first on that path) still starts. A run queued behind another run's machine-wide lock says so, then waits up to 40 minutes.
+first on that path) still starts.
+
+## Taking turns
+
+Runs on one machine take turns on `live.lock`, whichever checkout they start from. A queued run waits up to 40 minutes. Once a
+minute it says who holds the lock (pid, the folder it was started in, its output folder), for how long, for about how long in
+all, and how many runs are queued. `CX_LIVE_LABEL` adds a name of your own to that line; without it, an agent's session id is used
+when its tool sets one.
+
+A turn is 5 minutes, counted from getting the lock. A run whose `--seconds` and `--keys` need more is refused before it queues
+(exit 2), and one that runs over is cut (exit 2, no verdict). Split the work into several runs, or pass `--long-slot SECONDS` and
+everyone else waits that long. `perf-save.sh` asks for the slot its `--soak` needs.
+
+A small keeper process holds the lock (`tools/live/live-turn.sh`). When the run is gone, even killed with SIGKILL, the keeper stops
+the client, removes the copied `cdkey.ini` and `nwnplayer.ini`, and frees the lock. INT and TERM end a run at once (exit 130
+and 143).
 
 `tools/live/run-proton-live.sh` and `run-proton.sh` pick Proton the same way (`tools/live/proton.sh`): `PROTON` when set,
-else Steam's Proton Experimental, else the GE-Proton the flake pins (the `.#win` shell's, or fetched with
+else Steam's Proton Experimental, else the GE-Proton `nix/pins.lock` pins (the `win` shell's, or fetched with
 `nix build` outside it). On NixOS they run it under `steam-run`
 (`programs.steam`). Under GE-Proton in the headless harness, the client exits before CX loads: a run there writes no
 `cx.log`, so a Windows live check needs Proton Experimental installed in Steam.
@@ -59,7 +77,7 @@ tools/live/run-proton-live.sh --nui
 ```
 
 `--ladder` and `--showcase NAME` host the same modules as `run-live.sh`, and their marks are in the run's `nwclientLog1.txt`.
-Like `run-live.sh`, `run-proton-live.sh` queues on `live.lock`, refuses by default when `nwmain-linux` or `nwmain.exe` is already running, and accepts `--beside-client` (printing the same perf warning at start and in its summary) and `--stage DIR`.
+Like `run-live.sh`, `run-proton-live.sh` queues on `live.lock`, refuses by default when `nwmain-linux` or `nwmain.exe` is already running, and accepts `--beside-client` (printing the same perf warning at start and in its summary), `--long-slot SECONDS` and `--stage DIR`.
 Under Proton a shot can read back the frame from before the last one the client presented, so take the pair again before two
 shots that match exactly count as evidence.
 
@@ -340,7 +358,7 @@ A round takes about eight minutes. Rain varies from run to run, which is why the
 
 ## Vulkan validation (`tools/vk/validate.sh`)
 
-    nix develop -c ./build.sh          # build in nix
+    nix develop -f shell.nix -c ./build.sh  # build in nix
     tools/vk/validate.sh --out DIR     # run OUTSIDE it
 
 Runs the GPU goldens (`run-demo.sh`) twice under `VK_LAYER_KHRONOS_validation` and exits non-zero on any
@@ -350,17 +368,17 @@ the shaders and checks what they read: a bindless index past the end of the desc
 whose image was destroyed, an out-of-bounds buffer read. That second class is the one NVIDIA reads quietly and
 AMD takes the device down for, so it is worth an instrumented run on NVIDIA hardware.
 
-Run it outside `nix develop`. Inside, the stub host finds no ICD and every golden SKIPs, which the script
+Run it outside the Nix dev shell. Inside, the stub host finds no ICD and every golden SKIPs, which the script
 refuses to call a pass -- it counts the `GpuGolden` lines and fails if any stood down.
 
-The goldens alone, without the layer, are `run-demo.sh` outside `nix develop` with the pinned ICU and Vulkan
+The goldens alone, without the layer, are `run-demo.sh` outside the Nix dev shell with the pinned ICU and Vulkan
 loader on `ICU_LIB`, which `run-demo.sh` puts on the library path; a host with neither aborts on ICU or skips
 every golden:
 
-    ICU_LIB="$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#icu.out)/lib:$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#vulkan-loader)/lib" ./run-demo.sh
+    ICU_LIB="$(nix build --no-link --print-out-paths -f . pkgs.icu.out)/lib:$(nix build --no-link --print-out-paths -f . pkgs.vulkan-loader)/lib" ./run-demo.sh
 
 The layer is on no default loader path. It comes from the repository's own pinned nixpkgs
-(`nix build --inputs-from . nixpkgs#vulkan-validation-layers`), so its version moves with `flake.lock` and
+(`nix build -f . pkgs.vulkan-validation-layers`), so its version moves with `nix/pins.lock` and
 nothing else; `CX_VK_LAYER_DIR` points at another `explicit_layer.d`. `DISABLE_GAMESCOPE_WSI=1` is set because
 gamescope's WSI layer injects extensions into our device and logs errors that are not ours.
 
@@ -402,7 +420,7 @@ Edit that file's `log_filename` to a path of your own first, and count only mess
 passes have positive controls, one line changed at a time, built, run, and put back:
 
     tools/vk/mutants.sh --list                   # the five, and which pass each belongs to
-    tools/vk/mutants.sh --out DIR [--only NAME]  # outside nix develop, from a clean tree
+    tools/vk/mutants.sh --out DIR [--only NAME]  # outside the Nix dev shell, from a clean tree
 
 Four are synchronization validation's, each a piece of the transfer queue: the acquire of a released image at
 the graphics head, the graphics submit's wait on the transfer timeline, the order between repeat fills of one
@@ -421,7 +439,12 @@ dirty baseline already holds reads NOT CAUGHT; run it on a baseline that validat
 A sweep cut short puts its mutant back on the way out, so Ctrl-C does not leave a mutated file for the next
 build to stage.
 
-What the sweep measured on an RTX 3070 under layer 1.4.341: sync validation catches the dropped acquire, the
+The five sites are in `rust/cx_vk` (the acquire in `execute/update.rs`, the wait in `device/sync.rs`, the order and
+the release in `resources/transfer.rs`) and `rust/cx_core` (the translator's guard). The sweep has not been run on
+them yet: the results below were measured on the same five faults when that code was C#, and stand as what a
+sweep is expected to show until one confirms or corrects them.
+
+What that sweep measured on an RTX 3070 under layer 1.4.341: sync validation catches the dropped acquire, the
 dropped timeline wait and the dropped release barrier, and for the acquire and the release it is the only
 thing that does -- `run-demo.sh` passes on both. Two do not trip their pass. The missing order between repeat
 fills of one buffer leaves the layer silent and the transfer golden still reads the later fill, so nothing
@@ -429,7 +452,7 @@ holds that order on this hardware. The bindless-guard mutant is caught by `VkGls
 emitted text before any GPU work, so GPU-assisted validation still has no control of its own: that wants a
 mutant which leaves the translated text alone and reads past the table at runtime.
 
-So the sweep exits non-zero as it stands, on those two. It is the record of which faults each pass sees, not
+So the sweep is expected to exit non-zero, on those two. It is the record of which faults each pass sees, not
 a check to make green by weakening a mutant.
 
 Seven builds and seven passes -- the baseline, which runs both, one per mutant, and the restore build -- so set
@@ -539,6 +562,16 @@ pull-ins, and `yaw jumps` counts frames that turned the camera more than 30 degr
 `airdust` is the floor dust and night mist capture. Its policy holds `air.enabled=1`. The PC jumps to the module's first crypt, dungeon or cave area (tileset `tdc01`, `tde01` or `tdm01`; the default module's is a crypt) at noon. The camera looks across the floor, then down at it, and the PC walks 8 m. Then the PC jumps to the module's first outdoor area at 23:00. Its keys save `1-across.png` through `7-night.png`. A City Interior area such as the default module's starting inn takes no air look, so the dust never shows there. Run it with `--cfg chat.enabled=0`.
 
 `airsky` is the meadow's sky view: its pollen by day and the open sky over it. Its policy holds `air.enabled=1` and `air.place=meadow`, so the module's first outdoor area takes the meadow look whatever its tileset. The PC jumps there at noon; the camera looks across the ground and then up as far as the camera pitches, and at 23:00 it takes the same two views. Its keys save `1-day-across.png` through `4-night-up.png`. Run it with `--cfg chat.enabled=0`.
+
+`skyengine` is the CX sky engine over a stock skybox. The PC jumps to the middle of the module's first rural outdoor area (tileset `ttr01`), else the first outdoor one that is not forest (`ttf01`, whose canopy hides the sky), else the first outdoor one, facing south-west; in a forest it stands at the middle of the west edge instead, where the stock module's only outdoor area, Deadman's Marsh, gives onto a treeless pit, and is made invisible so the up views see past it; the area gets `SetSkyBox`. The camera then takes `airsky`'s views at noon and at 23:00, and the `meadow` mark names the area and its tileset. The policy holds `sky.driver=server`, `sky.clock={"hour":15}`, `sky.scene={"cover":0.6,"storm":0.2}` and `sky.look=avernus`, CX's hell sky from its own `cx_skylooks.2da`: red air, low torn smoke-dark clouds with an orange glow in their cores, red light from below and veins of fire through them (`CLOUD_GLOW`, `CLOUD_UNDERLIGHT`, `VEINS`), and glowing embers drifting up in front of them (`MOTES`), so the engine's dome and its passes build and draw one of CX's looks and the lit-cloud path at three in the afternoon, the sun a dull red glow lowering in the west on the built-in arc, under broken cloud from the scene line (the module's clock does not move it). A sky with no cloud means the scene line or the default cloud layer broke; a sun high in the south means the built-in arc or the clock line did; white clouds under a blue sky mean `sky.look` was refused (the client's `/policy` report names why), CX's looks did not reach the engine, or the lit-cloud fields no longer reach the shader. `cx.log` has one `SkyEngine: looks 10 look(s) from CX's cx_skylooks.2da, 0 refused` line. Run it with `--cfg alloy.gpudebug=1` under the validation layer to have the driver name a binding the engine's programs leave unbound.
+
+`skylooks` is `skyengine` with the module's own looks: `skylooks.res` packs `tools/live/showcase/skylooks.2da` into the module as `cx_skylooks.2da`, holding CX's rows, a look of its own (`violetplane`, the old Avernus cloud fire turned blue-violet under violet air; its name is not one of CX's looks) and a row the client must refuse (`brokenplane`, `STARS` 2). The policy is `skyengine`'s with `sky.look=violetplane`. `cx.log` must say `SkyEngine: looks 8 look(s) from the module's cx_skylooks.2da, 1 refused` and then the refusal, naming row 7 (`brokenplane`) and column `STARS`; the shots show violet air and blue-violet clouds. White clouds under a blue sky mean the module's file was not read, so `sky.look=violetplane` was refused (it is not one of CX's looks; `/policy` names why); red ones mean the colour columns of the file's row did not reach the engine.
+
+`selune` is the engine's own moon and Tears of Selune with nothing sent about either: the policy is only `sky.driver=server` and `sky.clock={"hour":3}`, no look and no `sky.moon` or `sky.tears` line. At 3 the built-in moon stands 41 degrees up at azimuth 249, west-south-west. The PC stands where `skyengine` puts it, hidden, facing her (NWN facing 201), with the module's clock at 3 for the ground's light; the camera looks across the ground (`1-night-across.png`) and then up at her at pitch 131 (`2-moon.png`, and `3-moon-later.png` three seconds on, the Tears glittering in place). Both up shots must show a full moon with the Tears around her. No moon means the default phase or the built-in path broke; a moon with no Tears means the Tears' default or the `TEARS` field did; a dark disc means her light no longer follows her phase. Run it as `--showcase selune --cfg chat.enabled=0`.
+
+`storm` is the CX storm inside the CX sky engine. The PC stands where `skyengine` puts it, hidden, facing south-west, and the module sends its sky over `cx_policy` as a server would (`Sky()` in the script): the policy starts a heavy storm at two in the afternoon (`sky.scene={"cover":0.95,"storm":1}`, the default look), and the script then sends a `sky.flash` bolt and a sheet with the camera across the ground (`01-day-across.png`, the bursts `02-day-bolt-0.png` to `-5` and `03-day-sheet-*`), a bolt with the camera up (`04-day-up.png`, `05-day-up-bolt-*`), the same at 23:00 (`06` to `10`), the `stormplane` and `avernus` looks each with a strike (`11` to `14`), and last a clear sky whose strike is heat lightning low on the horizon (`15-clear.png`, `16-clear-heat-*`). Each burst is six shots about a tenth of a second apart from just before the strike; the storm also strikes on its own, since a storm the server sets brings lightning. A burst with no light in the clouds means the strike request or its light in the volume broke; a bright flat dome means the old flash came back; a light that stays where the strike was after it fades is ghosting. The shots' timing is loose, so record the run (`--record`) to see every frame of a stroke. Run it as `--showcase storm --showcase-late 600 --cfg chat.enabled=0` (the late file would send the policy again at 40 seconds and undo the night).
+
+`photomode` is photo mode's toolset and its Sky tab, driven with the mouse the way a player would. The PC stands where `skyengine` puts it, at noon, hidden, with the camera looking across the ground under open sky; the policy is empty, so the server sends no sky and everything the CX sky shows is the player's own local lines. Its keys enter photo mode with a toggle key rather than `/photomode`, because a command typed into the game's own chat prompt goes out as talk in the harness (`/settings` does too), so run it as `--showcase photomode --seconds 125 --cfg chat.enabled=0 --cfg free.togglekey=F9`. The binding uses the free camera's old key name, so the run also shows `free.togglekey` carrying over to `photo.togglekey`. The keys press F9 (`1-panel.png`: the compact toolset in the bottom-right corner, CX sky off), click the CX sky switch (`2-sky-on.png`: the full panel over the server's sky, its Selune row reading Moon on and Tears on, with the line saying she is below the horizon at noon), and right-drag the camera up past the marsh fog. They then press Free placement and click the sun down to about -60 and the moon to about azimuth 235, elevation 23 (`3-moon.png`: a full moon with her Tears below her, in a gap in the leaves left of the panel), press Shuffle (`4-shuffle.png`: the Tears in another layout), Tears (`5-tears-off.png`: the moon alone), the phase slider near 0.25 (`6-phase.png`: a half moon lit on the right) and Moon (`7-moon-off.png`: stars only). They press Moon again and By hour, step the look forward twice (`8-look.png`: avernus, whose `TEARS` is 0, so its Tears switch reads off), click the hour slider near 6 (`9-hour.png`, the row marked changed and the line saying it is day), press Tears (`10-look-tears-on.png`: Tears on and "1 field changed over avernus", so a look without Tears still lets the player turn them on), scroll down eight notches and press Comet (`11-comet.png`), open Atmosphere and click its first field's slider (`12-field.png`, the section's "1 changed"), press Copy as 2DA row and move the pointer away (`13-copied.png`: the status line; the harness's display has a clipboard, so `cx.log` has a `PhotoMode: copied the sky row to the clipboard` line with the row), press Tab (`14-hidden.png`: no panel), press Tab and Escape to leave (`15-left.png`: the area's own sky and the HUD back), and press F9 again (`16-back.png`: the same look, hour and field as before leaving, the camera back where the game's was). Last they press Saved and type `cx zoo c`, all of it flight keys, into the name box (`17-typing.png`: the view behind has not moved), press Enter and Reset all (`18-saved.png`: the sky in the list, the plain look behind), press Load twice (`19-loaded.png`: the look, hour and fields back; the first press may ask), press Delete once (`20-asks.png`: "Sure?" and the file still there), click the box, press Escape and then Sky (`21-sky.png`: still in photo mode). `cx.log` has a `PhotoMode: saved skies:` line for the save and the load. The clicks are pixel positions at the harness's 1280x720 and UI scale 1; `cx.log`'s `PhotoPanel: at x,y size WxH, row R` lines give the panel's rect and row height to re-aim them by if the layout changes.
 
 `rain` is the fixed rain capture: the PC jumps to the module's first outdoor area, heavy rain at noon there, a snap to one camera angle, then a slow scripted
 pan. Its keys save `still.png` and six frames 250 ms apart during the pan (`pan0.png` to `pan5.png`), so two builds

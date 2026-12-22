@@ -2,7 +2,7 @@ using System;
 using CX.Framework;
 using CX.Graphics;
 using CX.Graphics.Rhi;
-using Vortice.ShaderCompiler;
+using CX.Rhi;
 
 namespace CX.Alloy;
 
@@ -42,7 +42,7 @@ internal static unsafe partial class Unseen
         string why;
         // its declaration lines first, then the file compiled on its own: a look the lit stage cannot compile costs the whole lit world
         if (Declared(file, out why) is { } look
-            && VulkanToolchain.Compile(VkGlsl.Version + "layout(local_size_x = 1) in;\n" + LookText("#line 1\n" + file) + Probe, LookRef + ".shd", ShaderKind.ComputeShader, out why) != null)
+            && VulkanToolchain.Compile(VkGlsl.Version + "layout(local_size_x = 1) in;\n" + LookText("#line 1\n" + file) + Probe, LookRef + ".shd", ShaderStage.Compute, out why) != null)
         {
             _look.File = file;
             _look.Look = look;
@@ -60,23 +60,26 @@ internal static unsafe partial class Unseen
     /// <paramref name="why"/> for a line that is not <c>opacity &lt;0..100&gt;</c> or <c>glow</c>.</summary>
     private static Look? Declared(string file, out string why)
     {
-        Look look = Look.Stock;
-        why = "";
+        RustP18UnseenLookParsed parsed = RustHost.P18SceneUnseenParseLook(file);
+        if (parsed.Valid != 0)
+        {
+            why = "";
+            return new Look(parsed.OpacityPct / 100f, parsed.Glow != 0);
+        }
         foreach (string line in file.Split('\n'))
         {
             string[] t = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
             if (t.Length < 2 || t[0] != "#pragma" || t[1] != LookRef) continue;
-            if (t.Length == 4 && t[2] == "opacity" && int.TryParse(t[3], out int percent) && percent is >= 0 and <= 100)
-                look = look with { Opacity = percent / 100f };
-            else if (t.Length == 3 && t[2] == "glow")
-                look = look with { Glow = true };
-            else
+            bool okOpacity = t.Length == 4 && t[2] == "opacity" && int.TryParse(t[3], out int percent) && percent is >= 0 and <= 100;
+            bool okGlow = t.Length == 3 && t[2] == "glow";
+            if (!okOpacity && !okGlow)
             {
                 why = $"'{line.Trim()}' is not 'opacity <0..100>' or 'glow'";
                 return null;
             }
         }
-        return look;
+        why = "invalid #pragma cx_silhouette directive";
+        return null;
     }
 
     /// <summary>The look file the lit stage splices, or null for the stock one.</summary>

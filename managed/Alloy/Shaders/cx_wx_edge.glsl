@@ -52,7 +52,7 @@ uniform float uWxCache;
 /// live disk and its rise-over-the-kernel lift. Snow reads the bimodal snow field directly across all slopes.
 const float CX_WX_TOP_UP = 0.75;
 /// Bimodal snow shelter field (Weather.Esm), on the snapshot-depth unit (14):
-///   .x = d_top, .y = d_bot, .z = f_open (0..1).
+///   .x = d_top, .y = d_bot, .z = f_open (0..1), .w = conservative 2x2 open-ceiling depth over i0..i0+(1,1).
 /// uCoverEsmP: x = softZ (depth units), y = baseLift (depth units), z = 1 when bound & valid, w = slopeLift (depth units).
 uniform sampler2D uCoverEsm;
 uniform vec4 uCoverEsmP;
@@ -171,7 +171,10 @@ vec4 CxSnowFieldSample(vec3 worldPos, vec3 N, float fallback, bool useField, boo
     vec2 fc = uv * vec2(sz) - 0.5;
     ivec2 i0 = ivec2(floor(fc));
     vec2 f = fc - vec2(i0);
-    float o00 = CxSnowFieldEval(texelFetch(uCoverEsm, clamp(i0, ivec2(0), sz - 1), 0), ref, softZ);
+    vec4 q00 = texelFetch(uCoverEsm, clamp(i0, ivec2(0), sz - 1), 0);
+    // .w holds the conservative 2x2 open-ceiling depth over i0..i0+(1,1); above it all four taps evaluate to 1.0.
+    if (ref <= q00.w - softZ) return vec4(1.0, 0.0, 0.0, 0.0);
+    float o00 = CxSnowFieldEval(q00, ref, softZ);
     float o10 = CxSnowFieldEval(texelFetch(uCoverEsm, clamp(i0 + ivec2(1, 0), ivec2(0), sz - 1), 0), ref, softZ);
     float o01 = CxSnowFieldEval(texelFetch(uCoverEsm, clamp(i0 + ivec2(0, 1), ivec2(0), sz - 1), 0), ref, softZ);
     float o11 = CxSnowFieldEval(texelFetch(uCoverEsm, clamp(i0 + ivec2(1, 1), ivec2(0), sz - 1), 0), ref, softZ);
@@ -185,20 +188,9 @@ vec4 CxSnowFieldSample(vec3 worldPos, vec3 N, float fallback, bool useField, boo
     vec2 dir = vec2(0.0);
     if (bank > 0.005)
     {
-        float om10 = CxSnowFieldEval(texelFetch(uCoverEsm, clamp(i0 + ivec2(-1, 0), ivec2(0), sz - 1), 0), ref, softZ);
-        float op20 = CxSnowFieldEval(texelFetch(uCoverEsm, clamp(i0 + ivec2(2, 0), ivec2(0), sz - 1), 0), ref, softZ);
-        float om11 = CxSnowFieldEval(texelFetch(uCoverEsm, clamp(i0 + ivec2(-1, 1), ivec2(0), sz - 1), 0), ref, softZ);
-        float op21 = CxSnowFieldEval(texelFetch(uCoverEsm, clamp(i0 + ivec2(2, 1), ivec2(0), sz - 1), 0), ref, softZ);
-        float o0m1 = CxSnowFieldEval(texelFetch(uCoverEsm, clamp(i0 + ivec2(0, -1), ivec2(0), sz - 1), 0), ref, softZ);
-        float o1m1 = CxSnowFieldEval(texelFetch(uCoverEsm, clamp(i0 + ivec2(1, -1), ivec2(0), sz - 1), 0), ref, softZ);
-        float o0p2 = CxSnowFieldEval(texelFetch(uCoverEsm, clamp(i0 + ivec2(0, 2), ivec2(0), sz - 1), 0), ref, softZ);
-        float o1p2 = CxSnowFieldEval(texelFetch(uCoverEsm, clamp(i0 + ivec2(1, 2), ivec2(0), sz - 1), 0), ref, softZ);
-        float gx00 = 0.5 * (o10 - om10), gx10 = 0.5 * (op20 - o00);
-        float gx01 = 0.5 * (o11 - om11), gx11 = 0.5 * (op21 - o01);
-        float gy00 = 0.5 * (o01 - o0m1), gy10 = 0.5 * (o11 - o1m1);
-        float gy01 = 0.5 * (o0p2 - o00), gy11 = 0.5 * (o1p2 - o10);
-        dir = -vec2(mix(mix(gx00, gx10, f.x), mix(gx01, gx11, f.x), f.y),
-                    mix(mix(gy00, gy10, f.x), mix(gy01, gy11, f.x), f.y));
+        float gx = mix(o10 - o00, o11 - o01, f.y);
+        float gy = mix(o01 - o00, o11 - o10, f.x);
+        dir = -vec2(gx, gy);
     }
     return vec4(open, bank, dir);
 }

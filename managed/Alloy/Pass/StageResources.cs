@@ -100,6 +100,9 @@ internal static unsafe partial class StageResources
         public Img[] Images = [];
         public Pass[] Passes = [];
         public bool Failed;
+        /// <summary>Put away, not failed: its host stopped drawing it (the sky engine switched off), so its images went
+        /// back and its passes stopped. Declaring it again brings it back.</summary>
+        public bool Retired;
         public string Reason = "";
         public bool Said;
         public bool Made;
@@ -117,6 +120,9 @@ internal static unsafe partial class StageResources
         /// <summary>The <c>cx_overlay</c> image, -1 for none, and its name as declared.</summary>
         public int OverlayImage = -1;
         public string OverlayRef = "";
+        /// <summary>The <c>cx_shade</c> image, -1 for none, and its name as declared.</summary>
+        public int ShadeImage = -1;
+        public string ShadeRef = "";
     }
 
     /// <summary>Every stage declaration plus the main view's frame, in one object: a device loss replaces it, so no
@@ -145,7 +151,15 @@ internal static unsafe partial class StageResources
         public int FogSeq;
         public Vector3 Fog;
         public bool HaveFog;
+        /// <summary>The one <c>cx_shade</c> grid a module may have: the stage that declared it (-1: none), the last one
+        /// read back, and how many have been (0: none yet).</summary>
+        public int ShadeStage = -1, ShadeSeq;
+        public readonly float[] Shade = new float[ShadeW * ShadeH];
+        public string ShadeMiss = "";
     }
+
+    /// <summary>A <c>cx_shade</c> image's extent: 32 x 32 cells and the row that places them (cx_core's <c>fill_shade</c>).</summary>
+    internal const int ShadeW = 32, ShadeH = 33;
 
     private static ResourcesState _gl = new();
 
@@ -172,7 +186,7 @@ internal static unsafe partial class StageResources
 
     /// <summary>Can a stage have a native version at all? <see cref="Prefix"/> plus the stage name has to fit a
     /// resref, since the native stage is a file in a hak like any other.</summary>
-    internal static bool Fits(string stage) => Prefix.Length + stage.Length <= ShaderResource.ResRefBytes;
+    internal static bool Fits(string stage) => RustHost.P19TailsStageResFits(stage.Length);
 
     /// <summary>Is <paramref name="resref"/> one of ALLOY's own resrefs -- a stage or a library? A content stage
     /// called <c>sky_fs</c> would name <c>cx_sky_fs</c>, which is an override of Alloy's own wrapper, not a native
@@ -197,7 +211,21 @@ internal static unsafe partial class StageResources
     }
 
     /// <summary>Is this id a native stage that may run? A failed one is a stage whose host runs the plain one.</summary>
-    internal static bool Live(int id) => At(id) is { Failed: false };
+    internal static bool Live(int id) => At(id) is { Failed: false, Retired: false };
+
+    /// <summary>Put stage <paramref name="id"/> away: its images and passes released at the next frame's head, its fog
+    /// texel and overlay given up, its budget freed for the stages that still run. Not a failure: a later
+    /// <see cref="Declare"/> of the same resref brings it back. Cold: an on/off edge.</summary>
+    internal static void Retire(int id)
+    {
+        if (At(id) is not { Failed: false } s) return;
+        var g = _gl;
+        s.Retired = true;
+        Release(s);
+        if (g.FogStage == id) { g.FogStage = -1; g.HaveFog = false; }
+        if (g.OverlayStage == id) g.OverlayStage = -1;
+        if (g.ShadeStage == id) { g.ShadeStage = -1; g.ShadeSeq = 0; }
+    }
 
     private static Stage? At(int id)
     {
@@ -232,7 +260,7 @@ internal static unsafe partial class StageResources
 
     /// <summary>Is frame <paramref name="now"/> the one after <paramref name="last"/>? Anything else -- including the
     /// first ever -- is a gap, and history across a gap is not one frame old.</summary>
-    private static bool Gap(int last, int now) => last == int.MinValue || last != now - 1;
+    private static bool Gap(int last, int now) => RustHost.P19TailsStageResGap(last, now);
 
     /// <summary>The frame as program built from stages <paramref name="a"/> and <paramref name="b"/> reads it: fresh
     /// when either one's history is garbage this frame.</summary>
@@ -263,6 +291,7 @@ internal static unsafe partial class StageResources
             if (g.Stages[i] is not { } s) continue;
             if (i > 0) sb.Append("; ");
             if (s.Failed) { sb.Append(s.Ref).Append(" FELL BACK: ").Append(s.Reason); continue; }
+            if (s.Retired) { sb.Append(s.Ref).Append(" (put away: its host stopped drawing it)"); continue; }
             sb.Append(s.Ref).Append($" ({s.Passes.Length} pass(es), {s.Runs} ran this period, {s.FreshRuns} frame(s) with no history, "
                                      + $"{s.Images.Length} image(s), ")
               .Append($"{s.Bytes / (1024.0 * 1024.0):F1} MiB");
@@ -271,6 +300,10 @@ internal static unsafe partial class StageResources
                         : g.HaveFog ? $", fog colour ({g.Fog.X:F3},{g.Fog.Y:F3},{g.Fog.Z:F3}) from {s.FogRef}({s.FogX},{s.FogY})"
                         : $", fog colour from {s.FogRef}({s.FogX},{s.FogY}) not read back yet");
             if (g.OverlayStage == i) sb.Append(", overlay ").Append(s.OverlayRef);
+            if (g.ShadeStage == i)
+                sb.Append(g.ShadeMiss.Length > 0 ? $", cloud shadow NOT READ: {g.ShadeMiss}"
+                        : g.ShadeSeq > 0 ? $", cloud shadow from {s.ShadeRef}{(g.Shade.AsSpan(ShadeW * ShadeW)[2] > 0f ? "" : " (none cast now)")}"
+                        : $", cloud shadow from {s.ShadeRef} not read back yet");
             sb.Append(')');
         }
         return sb.ToString();
@@ -282,10 +315,27 @@ internal static unsafe partial class StageResources
     {
         var g = _gl;
         c = default;
-        if (!g.HaveFog || At(g.FogStage) is not { Failed: false } s || s.RanFrame < AlloyRenderer.FrameSeq - 1) return false;
+        if (!g.HaveFog || At(g.FogStage) is not { Failed: false } s
+            || !RustHost.P19TailsStageResFogFresh(s.RanFrame, AlloyRenderer.FrameSeq)) return false;
         c = g.Fog;
         return true;
     }
+
+    /// <summary>How many shadow grids have been read back, 0 while no live stage has one: the pass block's reuse key,
+    /// which a newer grid must break.</summary>
+    internal static int ShadeGen
+    {
+        get
+        {
+            var g = _gl;
+            return g.ShadeSeq > 0 && At(g.ShadeStage) is { Failed: false } s
+                && RustHost.P19TailsStageResFogFresh(s.RanFrame, AlloyRenderer.FrameSeq) ? g.ShadeSeq : 0;
+        }
+    }
+
+    /// <summary>The clouds' shadow on the ground, the texels of the live stage's <c>cx_shade</c> image as last read back;
+    /// empty with none.</summary>
+    internal static ReadOnlySpan<float> Shade() => ShadeGen > 0 ? _gl.Shade : default;
 
     /// <summary>Latch a failure: said once with the reason, the stage's GL objects released and its fog texel and
     /// overlay given up, and its host runs the plain stage from here on. The latch lives as long as this state object
@@ -299,6 +349,7 @@ internal static unsafe partial class StageResources
         Release(s);
         if (g.FogStage == id) { g.FogStage = -1; g.HaveFog = false; }
         if (g.OverlayStage == id) g.OverlayStage = -1;
+        if (g.ShadeStage == id) { g.ShadeStage = -1; g.ShadeSeq = 0; }
         if (s.Said) return;
         s.Said = true;
         log?.Always($"StageResources: {s.Ref}.shd is not run -- {reason}. Its host runs {s.Ref[Prefix.Length..]}.shd, "
@@ -308,11 +359,21 @@ internal static unsafe partial class StageResources
     /// <summary>Parse a native stage's own <c>#pragma cx_*</c> lines, take the budgets, give its images their units and
     /// build its passes. Always hands back an id (so the period line can name a refusal), -1 only when the table is
     /// full. The declarations are read from the stage's TOP-LEVEL text alone: an include is a library.</summary>
-    internal static int Declare(string nativeRef, ExtenderLog? log)
+    /// <paramref name="embedded"/>: one of CX's own stages (the sky engine), whose text is embedded and so reads as a
+    /// library to <see cref="Reserved"/>; it is declared all the same.
+    internal static int Declare(string nativeRef, ExtenderLog? log, bool embedded = false)
     {
         var g = _gl;
         for (int i = 0; i < g.Count; i++)
-            if (g.Stages[i] is { } have && string.Equals(have.Ref, nativeRef, StringComparison.Ordinal)) return i;
+            if (g.Stages[i] is { } have && string.Equals(have.Ref, nativeRef, StringComparison.Ordinal))
+            {
+                if (have.Retired && !have.Failed)
+                {
+                    have.Retired = false;
+                    if (!Claim(i, have, out string refused)) Fail(i, refused, log);
+                }
+                return i;
+            }
         if (g.Count >= MaxStages)
         {
             if (!g.SaidFull)
@@ -324,7 +385,7 @@ internal static unsafe partial class StageResources
         int id = g.Count++;
         var s = new Stage { Ref = nativeRef };
         g.Stages[id] = s;
-        if (Reserved(nativeRef))
+        if (!embedded && Reserved(nativeRef))
         { Fail(id, $"{nativeRef} is one of Alloy's own resrefs, not a native stage", log); return id; }
         string? text = VanillaShader.ChainText(nativeRef);
         if (text == null) { Fail(id, "the resource chain has no such file (or alloy.vanillabridge=0)", log); return id; }
@@ -347,8 +408,11 @@ internal static unsafe partial class StageResources
         { why = $"it names a cx_fog texel, and {fog.Ref} already does: a module has one fog colour"; return false; }
         if (s.OverlayImage >= 0 && At(g.OverlayStage) is { Failed: false } over)
         { why = $"it names a cx_overlay, and {over.Ref} already does: a frame has one overlay"; return false; }
+        if (s.ShadeImage >= 0 && At(g.ShadeStage) is { Failed: false } shade)
+        { why = $"it names a cx_shade, and {shade.Ref} already does: a module has one cloud shadow"; return false; }
         if (s.FogImage >= 0) { g.FogStage = id; g.HaveFog = false; }
         if (s.OverlayImage >= 0) g.OverlayStage = id;
+        if (s.ShadeImage >= 0) { g.ShadeStage = id; g.ShadeSeq = 0; }
         return true;
     }
 
@@ -364,17 +428,20 @@ internal static unsafe partial class StageResources
         {
             g.UnitLimit = int.MaxValue;
         }
-        uint next = g.NextUnit;
-        foreach (Img im in s.Images)
+        uint histCount = 0;
+        foreach (Img im in s.Images) if (im.History) histCount++;
+        if (!RustHost.P19TailsStageResAllocUnits(g.NextUnit, (uint)s.Images.Length, histCount, g.UnitLimit, out uint next))
         {
-            im.Unit = next++;
-            im.UnitPrev = im.History ? next++ : 0u;
-        }
-        if (next > (uint)g.UnitLimit)
-        {
-            why = $"its images would need texture units up to {next - 1}, past the {g.UnitLimit} this driver combines "
+            long needEnd = (long)g.NextUnit + s.Images.Length + histCount - 1L;
+            why = $"its images would need texture units up to {needEnd}, past the {g.UnitLimit} this driver combines "
                 + "(every native stage declared this module holds its own, a refused one included)";
             return false;
+        }
+        uint cursor = g.NextUnit;
+        foreach (Img im in s.Images)
+        {
+            im.Unit = cursor++;
+            im.UnitPrev = im.History ? cursor++ : 0u;
         }
         g.NextUnit = next;
         return true;
@@ -386,7 +453,7 @@ internal static unsafe partial class StageResources
     {
         var images = new List<Img>();
         var passes = new List<Pass>();
-        string fogLine = "", overLine = "";
+        string fogLine = "", overLine = "", shadeLine = "";
         why = "";
         foreach (string raw in text.Split('\n'))
         {
@@ -422,6 +489,12 @@ internal static unsafe partial class StageResources
                     s.OverlayRef = tok[2];
                     overLine = line;
                     break;
+                case "cx_shade":
+                    if (shadeLine.Length > 0) { why = $"a second cx_shade, `{line}`: a module has one cloud shadow"; return false; }
+                    if (tok.Length != 3 || !Identifier(tok[2])) { why = $"cx_shade takes one image name: `{line}`"; return false; }
+                    s.ShadeRef = tok[2];
+                    shadeLine = line;
+                    break;
                 default:
                     why = $"unknown declaration `{tok[1]}` on `{line}`";
                     return false;
@@ -442,6 +515,13 @@ internal static unsafe partial class StageResources
             if (s.OverlayImage < 0) { why = $"`{overLine}` names `{s.OverlayRef}`, which no cx_image declares"; return false; }
             if (images[s.OverlayImage].Shape == Shape.Tex3d)
             { why = $"`{overLine}` names `{s.OverlayRef}`, a volume: the frame takes a 2d image"; return false; }
+        }
+        if (shadeLine.Length > 0)
+        {
+            s.ShadeImage = images.FindIndex(im => string.Equals(im.Name, s.ShadeRef, StringComparison.Ordinal));
+            if (s.ShadeImage < 0) { why = $"`{shadeLine}` names `{s.ShadeRef}`, which no cx_image declares"; return false; }
+            if (images[s.ShadeImage] is not { Shape: Shape.Tex2d, W: ShadeW, H: ShadeH, Format: 0x822E })
+            { why = $"`{shadeLine}` names `{s.ShadeRef}`, which is not `tex2d {ShadeW} {ShadeH} r32f`"; return false; }
         }
         s.Images = images.ToArray();
         s.Passes = passes.ToArray();
@@ -530,53 +610,20 @@ internal static unsafe partial class StageResources
     /// <summary>A declaration token the GLSL preprocessor will not choke on: an identifier or a decimal
     /// integer, and nothing else. NVIDIA tokenises the <c>#pragma</c> line, so `tex3d:128x128x128` is a
     /// compile error in the stage itself, which is why the grammar spends a token per number.</summary>
-    private static bool PlainToken(string s)
-    {
-        if (s.Length == 0) return false;
-        bool digits = char.IsAsciiDigit(s[0]);
-        if (!digits && !char.IsAsciiLetter(s[0]) && s[0] != '_') return false;
-        foreach (char c in s)
-        {
-            if (digits ? !char.IsAsciiDigit(c) : !char.IsAsciiLetterOrDigit(c) && c != '_') return false;
-        }
-        return true;
-    }
+    private static bool PlainToken(string s) => RustHost.P19TailsStageResPlainToken(s);
 
     /// <summary>A decimal extent inside its budget -- <see cref="PlainToken"/>'s integer arm, bounded.</summary>
     private static bool Side(string s, int max, out int v)
-    {
-        v = 0;
-        return PlainToken(s) && char.IsAsciiDigit(s[0]) && int.TryParse(s, out v) && v >= 1 && v <= max;
-    }
+        => RustHost.P19TailsStageResParseBoundedDec(s, 1, max, out v);
 
     /// <summary>A texel coordinate: <see cref="PlainToken"/>'s integer arm, 0 up to the largest 2d side.</summary>
     private static bool Coord(string s, out int v)
-    {
-        v = 0;
-        return PlainToken(s) && char.IsAsciiDigit(s[0]) && int.TryParse(s, out v) && v >= 0 && v < Max2dSide;
-    }
+        => RustHost.P19TailsStageResParseBoundedDec(s, 0, Max2dSide - 1, out v);
 
     /// <summary>A GLSL identifier short enough to carry a <c>_prev</c> half, and not in the reserved
     /// <c>gl_</c> space -- <see cref="PlainToken"/>'s identifier arm, bounded.</summary>
-    private static bool Identifier(string s)
-        => PlainToken(s) && !char.IsAsciiDigit(s[0]) && s.Length <= MaxNameChars
-        && !s.StartsWith("gl_", StringComparison.Ordinal);
+    private static bool Identifier(string s) => RustHost.P19TailsStageResIsIdent(s);
 
     private static bool ParseFormat(string s, out uint fmt, out int bpp)
-    {
-        (fmt, bpp) = s switch
-        {
-            "rgba8" => (EngineTokens.RGBA8, 4),
-            "rgba16f" => (EngineTokens.RGBA16F, 8),
-            "rgba32f" => (EngineTokens.RGBA32F, 16),
-            "rg16f" => (EngineTokens.RG16F, 4),
-            "rg8" => (EngineTokens.RG8, 2),
-            "r16f" => (EngineTokens.R16F, 2),
-            "r32f" => (EngineTokens.R32F, 4),
-            "r8" => (EngineTokens.R8, 1),
-            "r11f_g11f_b10f" => (EngineTokens.R11F_G11F_B10F, 4),
-            _ => (0u, 0),
-        };
-        return bpp != 0;
-    }
+        => RustHost.P19TailsStageResParseFormat(s, out fmt, out bpp);
 }

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using CX.Alloy.Mdl;
+using CX.Framework;
 
 namespace CX.Alloy.Db;
 
@@ -17,7 +18,10 @@ public static partial class TileBuild
     /// @0x481000 BSP visitor holds the engine's.</summary>
     private sealed class TileFadeListState
     {
+        /// <summary>A tile's reveal moved since the spanning statics were last brought to their cells'.</summary>
+        public bool RevealMoved;
         public int[] Active = new int[256];
+        public int[] Valid = new int[256];
         public int Count;
         public long TilesMarkClock = -1;
         public int TilesHigh = -1, TilesLive = -1;
@@ -42,7 +46,13 @@ public static partial class TileBuild
                 || SceneDb.TileReveal[t] < 1f || SceneDb.TileFade[t] < 1f
                 || _published[t] != SceneDb.TileFade[t] || _publishedReveal[t] != SceneDb.TileReveal[t])
             {
-                if (n == fl.Active.Length) Array.Resize(ref fl.Active, fl.Active.Length * 2);
+                if (n == fl.Active.Length)
+                {
+                    int nextCap = RustHost.P19TailsStageRingGrowCap(fl.Active.Length, n + 1, SceneDb.MaxTiles);
+                    if (nextCap <= n) break;
+                    Array.Resize(ref fl.Active, nextCap);
+                    Array.Resize(ref fl.Valid, nextCap);
+                }
                 fl.Active[n++] = t;
             }
         }
@@ -65,6 +75,7 @@ public static partial class TileBuild
         _fadeList.Dirty = true;
         SceneDb.Tiles.Mark(t, Dirty.Visible);
         Publish(t);
+        RefreshSpanning();
     }
 
     /// <summary>Linux <c>Scene</c> +0x80 / Windows +0x78, <c>CAurScene::ResetAreaTileFading()</c>: every tile
@@ -81,6 +92,7 @@ public static partial class TileBuild
             if (reveal < 1f) _veiled = Math.Max(_veiled, 1);
             Publish(t);
         }
+        RefreshSpanning();
         _fadeList.Dirty = true;
     }
 
@@ -141,47 +153,46 @@ public static partial class TileBuild
         _culling = cull;
         SyncActiveTiles(scene);
         int[] active = _fadeList.Active;
+        int[] valid = _fadeList.Valid;
         int activeCount = _fadeList.Count;
+        int validCount = 0;
         for (int k = 0; k < activeCount; k++)
         {
             int t = active[k];
-            if (!SceneDb.Tiles.LiveAt(t) || SceneDb.TileScene[t] != scene) continue;
-            int nb = SceneDb.TileFadeBoxN[t];
-            bool inView = !cull || !BoxBehind(SceneDb.TileBmin[t], SceneDb.TileBmax[t], camPos, fwd);
-            if (live && inView)
+            if (SceneDb.Tiles.LiveAt(t) && SceneDb.TileScene[t] == scene)
+                valid[validCount++] = t;
+        }
+        if (validCount > 0)
+        {
+            var fp = new RustTailsTileFadeBatchParams
             {
-                if (nb > 0) classified++;
-                // CheckFadePlane @0x47bf30 walks the tile's tilefade-1 parts and fades it when ANY ONE of
-                // them is not entirely beyond the plane -- part by part, never their union. A union box has
-                // corners no part occupies, and those corners straddle planes every real part is clear of:
-                // measured on the stock inn, the union faded 3 roof tiles where the engine faded 1.
-                int baseAt = t * SceneDb.TileFadeBoxStride;
-                bool fadingOut = always && nb > 0;
-                if (!always)
-                    for (int f = 0; f < nb; f++)
-                    {
-                        Vector3 lo = SceneDb.TileFadeBoxLo[baseAt + f], hi = SceneDb.TileFadeBoxHi[baseAt + f];
-                        if (TileFadeRamp.TwoDBoxAbovePlane(lo.X, lo.Y, hi.X, hi.Y, nx, ny, d)) continue;
-                        fadingOut = true;
-                        break;
-                    }
-                if (fadingOut) out_++;
-                TileFadeRamp.Step(ref SceneDb.TileFade[t], ref SceneDb.TileFadeAcc[t], fadingOut, dt);
-            }
-            else if (!live && SceneDb.TileFade[t] != 1f) { SceneDb.TileFade[t] = 1f; SceneDb.TileFadeAcc[t] = 0f; }
-
-            float reveal = SceneDb.TileReveal[t];
-            float want = SceneDb.TileFogged[t] ? 0f : 1f;
-            if (reveal != want)
-            {
-                float step = dt * RevealRate;
-                SceneDb.TileReveal[t] = want > reveal ? MathF.Min(want, reveal + step) : MathF.Max(want, reveal - step);
-            }
-            // Last, so a reveal that moved this tick reaches the parts this tick: publishing before the
-            // reveal step left every fog-of-war ramp one frame behind its own value.
-            Publish(t);
-            if (SceneDb.TileFade[t] < 1f) fading++;
-            if (SceneDb.TileReveal[t] < 1f) veiled++;
+                Dt = dt,
+                Nx = nx,
+                Ny = ny,
+                D = d,
+                CamX = camPos.X,
+                CamY = camPos.Y,
+                CamZ = camPos.Z,
+                FwdX = fwd.X,
+                FwdY = fwd.Y,
+                FwdZ = fwd.Z,
+                BoxStride = SceneDb.TileFadeBoxStride,
+                Live = live ? (byte)1 : (byte)0,
+                Always = always ? (byte)1 : (byte)0,
+                Cull = cull ? (byte)1 : (byte)0,
+            };
+            RustTailsTileFadeBatchStats stats = RustHost.P19TailsTileFadeTickBatch(
+                in fp, valid.AsSpan(0, validCount),
+                SceneDb.TileBmin, SceneDb.TileBmax, SceneDb.TileFadeBoxN, SceneDb.TileFogged,
+                SceneDb.TileFade, SceneDb.TileFadeAcc, SceneDb.TileReveal,
+                SceneDb.TileFadeBoxLo, SceneDb.TileFadeBoxHi);
+            for (int k = 0; k < validCount; k++)
+                Publish(valid[k]);
+            RefreshSpanning();
+            fading = stats.Fading;
+            veiled = stats.Veiled;
+            classified = stats.Classified;
+            out_ = stats.FadingOut;
         }
         _fading = fading;
         _veiled = veiled;
@@ -191,18 +202,6 @@ public static partial class TileBuild
         _planeOk = planeOk;
         _fadeTarget = target;
         if (fading > _fadingPeak) _fadingPeak = fading;
-    }
-
-    /// <summary>Is the world box entirely BEHIND the camera? The box's most forward corner is the one with
-    /// the largest <c>dot(forward, corner - eye)</c>; when even that is negative, nothing of the box is in
-    /// front of the eye.</summary>
-    private static bool BoxBehind(Vector3 lo, Vector3 hi, Vector3 eye, Vector3 fwd)
-    {
-        float best = (fwd.X > 0f ? hi.X : lo.X) * fwd.X
-                   + (fwd.Y > 0f ? hi.Y : lo.Y) * fwd.Y
-                   + (fwd.Z > 0f ? hi.Z : lo.Z) * fwd.Z
-                   - Vector3.Dot(fwd, eye);
-        return best < 0f;
     }
 
     private static int _fadeTicks, _fading, _fadingPeak, _veiled, _fadeMode, _classified, _fadingOut, _fadeBoxSpill;
@@ -321,26 +320,100 @@ public static partial class TileBuild
     /// <c>tilefade 1</c> parts alone (<c>RenderDrawBucket</c> fades only its fade bucket); floors and walls stay
     /// solid. The fog-of-war reveal is FOG (<c>reveal^2</c> on the fog colour) and reaches every part of the tile,
     /// its cell's static placeables (<c>ProcessStaticParts</c> attaches them to the cell's <c>TileData</c>), and
-    /// its source-light flames (<c>SetTileFlames</c> sets their <c>Gob+0x1a8</c> to the same <c>TileData</c>).</summary>
+    /// its source-light flames (<c>SetTileFlames</c> sets their <c>Gob+0x1a8</c> to the same <c>TileData</c>).
+    /// A static's <c>&lt;model&gt;a</c> subtree goes by its own cells: see <see cref="RevealOf"/>.</summary>
     private static void Publish(int t)
     {
         float fade = SceneDb.TileFade[t], reveal = SceneDb.TileReveal[t];
         // the common case: a still tile costs two compares, not a part walk
         if (_published[t] == fade && _publishedReveal[t] == reveal) return;
+        if (_publishedReveal[t] != reveal && _spanning.Count > 0) _fadeList.RevealMoved = true;
         _published[t] = fade;
         _publishedReveal[t] = reveal;
-        PublishObject(SceneDb.TileObj[t], fade, reveal);
+        PublishObject(SceneDb.TileObj[t], fade, reveal, placed: true);
         var cell = CellKey(SceneDb.TileScene[t], SceneDb.TileGridX[t], SceneDb.TileGridY[t]);
         if (_statics.TryGetValue(cell, out List<DbId>? statics))
         {
             for (int i = 0; i < statics.Count; i++)
-                PublishObject(statics[i], fade, reveal);
+                PublishObject(statics[i], fade, reveal, placed: true);
         }
         PublishObject(SceneDb.TileFlame1[t], fade, reveal);
         PublishObject(SceneDb.TileFlame2[t], fade, reveal);
     }
 
-    private static void PublishObject(DbId obj, float fade, float reveal)
+    /// <summary>The fog-of-war reveal part <paramref name="p"/> of a static takes. The engine fogs a part
+    /// through the tile link <c>ProcessStaticParts</c> @0x470970 gives it, and on a non-border spawn
+    /// <c>CollapsePartTree</c> @0x462ff0 leaves the <c>&lt;model&gt;a</c> subtree with the animated object, whose
+    /// parts reach the draw buckets with no tile link: vanilla never fogs them, which shows what stands in
+    /// unexplored cells. CX fogs them on purpose. The collapsed parts take the origin cell's reveal as the
+    /// engine's do; a part of the kept subtree takes the reveal of the cell ITS OWN centre stands over, so a
+    /// multi-tile water sheet is black exactly over its unexplored tiles instead of whole with one unexplored
+    /// origin cell. After <c>PartTree</c>'s collapse the kept subtree is exactly the parts that still have a
+    /// parent. A tile's own kept subtree lies inside the tile and takes the tile's reveal whole.</summary>
+    private static float RevealOf(int o, int p, float reveal)
+    {
+        if (SceneDb.PartParent[p] < 0 || (SceneDb.ObjFlags[o] & ObjFlag.Tile) != 0) return reveal;
+        Cell(SceneDb.ObjPos[o], out int ox, out int oy);
+        KeptCell(o, p, out int gx, out int gy);
+        if (gx == ox && gy == oy) return reveal;
+        int t = At(SceneDb.ObjScene[o], gx, gy);
+        return t >= 0 ? SceneDb.TileReveal[t] : 1f;
+    }
+
+    /// <summary>The cell under a kept-subtree part's centre: its mesh box centre carried up the part chain
+    /// (the kept subtree keeps its local poses) and through the object's placement.</summary>
+    private static void KeptCell(int o, int p, out int gx, out int gy)
+    {
+        Vector3 at = SceneDb.PartMeshDef[p] is MeshDef m ? (m.BMin + m.BMax) * 0.5f : Vector3.Zero;
+        int hop = 0;
+        for (int q = p; q >= 0 && hop < 64; q = SceneDb.PartParent[q], hop++)
+            at = SceneDb.PartPos[q] + Vector3.Transform(at, SceneDb.PartRot[q]);
+        Cell(Vector3.Transform(at, SceneDb.ObjWorld[o]), out gx, out gy);
+    }
+
+    /// <summary>Statics with a kept-subtree part over a cell other than their origin's: the only ones a
+    /// reveal change in SOMEONE ELSE's cell has to reach. Pruned lazily; a dead handle is skipped.</summary>
+    private static readonly List<DbId> _spanning = new();
+
+    /// <summary>File <paramref name="obj"/> as spanning when it is one. Cold: a spawn or a hot reload.</summary>
+    private static void NoteSpanning(DbId obj)
+    {
+        if (!SceneDb.Objects.Valid(obj) || _spanning.Contains(obj)) return;
+        int o = obj.Index, first = SceneDb.ObjPartFirst[o], n = SceneDb.ObjPartCount[o];
+        Cell(SceneDb.ObjPos[o], out int ox, out int oy);
+        for (int p = first; p < first + n; p++)
+        {
+            if (SceneDb.PartParent[p] < 0) continue;
+            KeptCell(o, p, out int gx, out int gy);
+            if (gx != ox || gy != oy) { _spanning.Add(obj); _fadeList.RevealMoved = true; return; }
+        }
+    }
+
+    /// <summary>After any tile's reveal moved: bring every spanning static's kept parts to their own cells'.</summary>
+    private static void RefreshSpanning()
+    {
+        if (!_fadeList.RevealMoved) return;
+        _fadeList.RevealMoved = false;
+        for (int i = _spanning.Count - 1; i >= 0; i--)
+        {
+            DbId obj = _spanning[i];
+            if (!SceneDb.Objects.Valid(obj)) { _spanning.RemoveAt(i); continue; }
+            int o = obj.Index, first = SceneDb.ObjPartFirst[o], n = SceneDb.ObjPartCount[o];
+            Cell(SceneDb.ObjPos[o], out int ox, out int oy);
+            int origin = At(SceneDb.ObjScene[o], ox, oy);
+            float originReveal = origin >= 0 ? SceneDb.TileReveal[origin] : 1f;
+            for (int p = first; p < first + n; p++)
+            {
+                if (SceneDb.PartParent[p] < 0) continue;
+                float r = RevealOf(o, p, originReveal);
+                if (SceneDb.PartReveal[p] != r) { SceneDb.PartReveal[p] = r; SceneDb.TouchPart(p, Dirty.Material); }
+            }
+        }
+    }
+
+    /// <summary><paramref name="placed"/>: the object came through the tile spawn (a tile or a static), so its
+    /// kept subtree goes through <see cref="RevealOf"/>; a flame is a plain object tree and takes the reveal whole.</summary>
+    private static void PublishObject(DbId obj, float fade, float reveal, bool placed = false)
     {
         if (obj.IsNull || !SceneDb.Objects.Valid(obj)) return;
         int o = obj.Index, first = SceneDb.ObjPartFirst[o], n = SceneDb.ObjPartCount[o];
@@ -350,7 +423,8 @@ public static partial class TileBuild
             bool moved = false;
             float partFade = SceneDb.PartMtl[p].TileFade == TileFadeFades ? fade : 1f;
             if (SceneDb.PartFade[p] != partFade) { SceneDb.PartFade[p] = partFade; moved = true; }
-            if (SceneDb.PartReveal[p] != reveal) { SceneDb.PartReveal[p] = reveal; moved = true; }
+            float partReveal = placed ? RevealOf(o, p, reveal) : reveal;
+            if (SceneDb.PartReveal[p] != partReveal) { SceneDb.PartReveal[p] = partReveal; moved = true; }
             if (moved) SceneDb.TouchPart(p, Dirty.Material);
         }
     }

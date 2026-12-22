@@ -13,6 +13,8 @@ using CX.Alloy.Seam;
 using CX.Engine;
 using CX.Framework;
 using CX.Graphics;
+using CX.Services.ActionQueue;
+using CX.Services.Effects;
 using CX.Services.NuiItems;
 using CX.Ui;
 
@@ -279,7 +281,7 @@ public sealed unsafe partial class WorkshopService : IExtenderService
         };
         _s.Win.OnTestToast = static () =>
             HudToast.Push("HUD Toast Ready", "Live reloads, shader errors & mod actions appear here", ToastKind.Success);
-        _s.Win.OnMoved = static (x, y) => WorkshopKnobs.Placement.SavePosition(x, y);
+        _s.Win.OnMoved = static (x, y) => WorkshopKnobs.Placement.SavePosition(x, y, _s.Win.W, _s.Win.H, TextRig.ViewportW, TextRig.ViewportH);
         _s.Win.OnRefresh = RefreshNow;
         _s.Win.OnFetchMetadata = static () => StartMetadataFetch(includeCached: true);
         _s.Win.OnCopyText = static text =>
@@ -300,6 +302,8 @@ public sealed unsafe partial class WorkshopService : IExtenderService
         _s.HostWin = NewWindow();
         _s.ModsIconWin = NewModsIconWindow();
         _s.ToastWin = NewToastWindow();
+        // Read without the UI gate: another window's press asks it, and a stale float only shifts that one snap.
+        _s.Win.Frame.RegisterSnapTarget(WindowSnap.Order.Workshop, static () => _s.Win.Open && Visible);
         AlloyRenderer.OnPassShaderFallback = static pass =>
         {
             if (WorkshopKnobs.Enabled.Boot && WorkshopKnobs.DevReloadToast.V)
@@ -587,6 +591,7 @@ public sealed unsafe partial class WorkshopService : IExtenderService
             Layer = UiLayer.AboveNui,
             Focusable = false,
             CapturesPointer = true,
+            RaiseOnPress = true,
             AboveScreenFade = true,
             DrawContent = Draw,
             OnMouseButton = (down, button, x, y) => OnMouseButton(w, down, button, x, y),
@@ -609,6 +614,10 @@ public sealed unsafe partial class WorkshopService : IExtenderService
             {
                 lock (_s.UiGate) return _s.Win.Open && Visible && (_s.Win.Dragging || _s.Win.ProfileDrop.Open || _s.Win.ConflictDrop.Open || _s.Win.Tip.Alpha > 0f);
             },
+            OnFocusLost = static () =>
+            {
+                lock (_s.UiGate) _s.Win.FocusLost();
+            },
         };
         return w;
     }
@@ -629,6 +638,7 @@ public sealed unsafe partial class WorkshopService : IExtenderService
         OnMouseMotion = OnModsIconMotion,
         HitTestOverride = static (px, py) => ModsIconInteractive() && _s.ModsIcon.Contains(px, py),
         PopupOpen = static () => _s.ModsIconTip.Alpha > 0f,
+        OnFocusLost = static () => _s.IconPressedBtn = 0,
     };
 
     private static Window NewToastWindow() => new(0, 0, 0, 0)
@@ -640,6 +650,7 @@ public sealed unsafe partial class WorkshopService : IExtenderService
         OnMouseButton = OnToastButton,
         OnMouseMotion = OnToastMotion,
         DrawContent = DrawToasts,
+        OnFocusLost = static () => _s.ToastPressedBtn = 0,
     };
 
     private static bool OnModsIconButton(bool down, int button, int x, int y)
@@ -806,6 +817,15 @@ public sealed unsafe partial class WorkshopService : IExtenderService
                 float? savedX = WorkshopKnobs.Placement.IsPlaced ? WorkshopKnobs.Placement.X.V : null;
                 float? savedY = WorkshopKnobs.Placement.IsPlaced ? WorkshopKnobs.Placement.Y.V : null;
                 _s.Win.OpenAt(vw, vh, _s.FacePx, _s.BodyFace, _s.SmallFace, savedX, savedY);
+                if (WorkshopKnobs.Placement.IsPlaced)
+                {
+                    WorkshopKnobs.Placement.EnsureAnchored((int)vw, (int)vh, _s.Win.W, _s.Win.H);
+                    WorkshopKnobs.Placement.ResolvePosition((int)vw, (int)vh, _s.Win.W, _s.Win.H,
+                        _s.Win.X, _s.Win.Y, out float rx, out float ry);
+                    _s.Win.X = rx;
+                    _s.Win.Y = ry;
+                    _s.Win.Rebase(vw, vh, _s.FacePx, _s.BodyFace, _s.SmallFace);
+                }
             }
             else
                 _s.Win.Relayout();
@@ -874,6 +894,14 @@ public sealed unsafe partial class WorkshopService : IExtenderService
             bool vp = vpW > 0 && (vpW != (int)_s.Win.VpW || vpH != (int)_s.Win.VpH);
             if (!face && !vp) return;
             if (face) RequestFaces(vw, vh);
+            if (vp && WorkshopKnobs.Placement.IsPlaced && !_s.Win.Moving)
+            {
+                WorkshopKnobs.Placement.EnsureAnchored((int)vw, (int)vh, _s.Win.W, _s.Win.H);
+                WorkshopKnobs.Placement.ResolvePosition((int)vw, (int)vh, _s.Win.W, _s.Win.H,
+                    _s.Win.X, _s.Win.Y, out float rx, out float ry);
+                _s.Win.X = rx;
+                _s.Win.Y = ry;
+            }
             _s.Win.Rebase(vw, vh, _s.FacePx, _s.BodyFace, _s.SmallFace);
             SyncRect(_s.HostWin);
         }
@@ -892,6 +920,7 @@ public sealed unsafe partial class WorkshopService : IExtenderService
         Refit();
         bool stillOpen;
         bool textEditing = false;
+        bool moving = false;
         lock (_s.UiGate)
         {
             if (!_s.Win.Open || !Visible) return false;
@@ -900,6 +929,7 @@ public sealed unsafe partial class WorkshopService : IExtenderService
             if (stillOpen)
             {
                 textEditing = _s.Win.TextEditing;
+                moving = _s.Win.Moving;
                 SyncRect(w);
                 SyncKeyboardLocked(w);
             }
@@ -911,6 +941,13 @@ public sealed unsafe partial class WorkshopService : IExtenderService
         }
         if (stillOpen && textEditing && EngineFn.SdlStartTextInput != null)
             EngineFn.SdlStartTextInput();
+        // A header press starts a move: gather the other windows' rects outside the UI gate, since their sources
+        // take their own locks.
+        if (moving && WindowSnap.EdgeThresh > 0f)
+        {
+            NuiSnapRect[] rects = _s.Win.Frame.GatherSnapRects();
+            lock (_s.UiGate) _s.Win.SetSnapRects(rects);
+        }
         return true;
     }
 
@@ -1255,6 +1292,11 @@ public sealed unsafe partial class WorkshopService : IExtenderService
             IntPtr rules = slot == IntPtr.Zero ? IntPtr.Zero : *(IntPtr*)slot;
             if (rules != IntPtr.Zero)
                 EngineFn.RulesReloadAll(rules);
+        }
+        if (need2da || fullRefresh || anyArchive)
+        {
+            ActionQueueService.InvalidateText();
+            EffectsService.InvalidateText();
         }
 
         _ = GetSnapshot();
